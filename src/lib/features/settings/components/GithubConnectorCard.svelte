@@ -1,27 +1,46 @@
-<script>
+<script lang="ts">
   import { onDestroy } from "svelte";
   import {
     createGithubDeviceFlow,
     disconnectGithubAccount,
     pollGithubDeviceFlow,
     startGithubDeviceFlow,
+    type GithubAccountStatus,
+    type GithubDeviceFlowStart,
   } from "$lib/features/connectors";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
 
-  let { open = false, githubAccounts = [], onGithubAccountsChange } = $props();
+  interface DisconnectConfirmState {
+    connectorId: string;
+    affectedProjects: number;
+  }
+
+  interface Props {
+    open?: boolean;
+    githubAccounts?: GithubAccountStatus[];
+    onGithubAccountsChange?: (() => Promise<unknown> | void) | undefined;
+  }
+
+  let {
+    open = false,
+    githubAccounts = [],
+    onGithubAccountsChange = undefined,
+  }: Props = $props();
 
   let ghStarting = $state(false);
-  let ghFlow = $state(null);
+  let ghFlow = $state<GithubDeviceFlowStart | null>(null);
   let ghError = $state("");
-  let ghBusyId = $state(null);
-  let ghDisconnectConfirm = $state(null);
+  let ghBusyId = $state<string | null>(null);
+  let ghDisconnectConfirm = $state<DisconnectConfirmState | null>(null);
   let disposed = false;
 
   const ghDeviceFlow = createGithubDeviceFlow({
     startFlow: (clientId) => startGithubDeviceFlow(clientId ?? null),
     pollFlow: (deviceCode, clientId) =>
       pollGithubDeviceFlow(deviceCode, clientId),
-    onConnected: () => onGithubAccountsChange?.(),
+    onConnected: async () => {
+      await onGithubAccountsChange?.();
+    },
     onStateChange: (next) => {
       if (disposed) return;
       ghStarting = next.starting;
@@ -46,15 +65,18 @@
     }
   });
 
-  function handleStartGithubFlow() {
+  function handleStartGithubFlow(): void {
     ghDeviceFlow.start(null);
   }
 
-  function handleCancelGithubFlow() {
+  function handleCancelGithubFlow(): void {
     ghDeviceFlow.cancel();
   }
 
-  async function handleDisconnectGithub(connectorId, force = false) {
+  async function handleDisconnectGithub(
+    connectorId: string,
+    force = false,
+  ): Promise<void> {
     ghBusyId = connectorId;
     ghError = "";
     try {
@@ -192,6 +214,7 @@
 
   {#if ghFlow}
     {@const verificationUrl = safeHttpUrl(ghFlow.verification_uri)}
+    {@const userCode = ghFlow.user_code}
     <div
       class="mt-4 rounded-lg border border-accent-border bg-accent-subtle p-3.5 text-xs"
     >
@@ -232,7 +255,7 @@
         </code>
         <button
           type="button"
-          onclick={() => navigator.clipboard?.writeText(ghFlow.user_code)}
+          onclick={() => navigator.clipboard?.writeText(userCode)}
           class="cursor-pointer rounded-ui-sm border border-border-default bg-surface-elevated px-2.5 py-1 text-caption text-text-secondary hover:bg-surface-hover"
         >
           Copy

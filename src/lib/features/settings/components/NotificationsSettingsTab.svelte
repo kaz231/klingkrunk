@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { onDestroy } from "svelte";
   import {
     Alert,
@@ -17,7 +17,11 @@
     setPrReadyNotificationsEnabled,
   } from "$lib/desktop/notifications.js";
 
-  let { open = false } = $props();
+  interface Props {
+    open?: boolean;
+  }
+
+  let { open = false }: Props = $props();
 
   let prReadyNotificationsEnabled = $state(true);
   let prMergedNotificationsEnabled = $state(true);
@@ -33,7 +37,7 @@
 
   let isOpen = $derived(Boolean(open));
 
-  async function loadNotificationSettings() {
+  async function loadNotificationSettings(): Promise<void> {
     const seq = ++loadSeq;
     notificationsLoading = true;
     notificationsError = "";
@@ -61,7 +65,7 @@
     loadNotificationSettings();
   });
 
-  async function togglePrReadyNotifications() {
+  async function togglePrReadyNotifications(): Promise<void> {
     if (notificationsSaving) return;
     const next = !prReadyNotificationsEnabled;
     notificationsSaving = true;
@@ -82,7 +86,7 @@
     }
   }
 
-  async function togglePrMergedNotifications() {
+  async function togglePrMergedNotifications(): Promise<void> {
     if (notificationsSaving) return;
     const next = !prMergedNotificationsEnabled;
     notificationsSaving = true;
@@ -103,7 +107,7 @@
     }
   }
 
-  async function sendTestNotification() {
+  async function sendTestNotification(): Promise<void> {
     notificationsError = "";
     try {
       await sendTestNotificationApi();

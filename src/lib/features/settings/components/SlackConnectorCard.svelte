@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { onDestroy } from "svelte";
   import {
     Alert,
@@ -14,14 +14,30 @@
   import {
     connectSlackMcp,
     disconnectSlackAccount,
+    type SlackAccountStatus,
   } from "$lib/features/connectors";
 
-  let { open = false, slackAccounts = [], onSlackAccountsChange } = $props();
+  interface DisconnectConfirmState {
+    connectorId: string;
+    affectedProjects: number;
+  }
+
+  interface Props {
+    open?: boolean;
+    slackAccounts?: SlackAccountStatus[];
+    onSlackAccountsChange?: (() => Promise<unknown> | void) | undefined;
+  }
+
+  let {
+    open = false,
+    slackAccounts = [],
+    onSlackAccountsChange = undefined,
+  }: Props = $props();
 
   let slackConnecting = $state(false);
   let slackError = $state("");
-  let slackBusyId = $state(null);
-  let slackDisconnectConfirm = $state(null);
+  let slackBusyId = $state<string | null>(null);
+  let slackDisconnectConfirm = $state<DisconnectConfirmState | null>(null);
   let slackShowAdvanced = $state(false);
   let slackCustomClientId = $state("");
   let slackCustomClientSecret = $state("");
@@ -41,7 +57,7 @@
     }
   });
 
-  async function handleConnectSlack() {
+  async function handleConnectSlack(): Promise<void> {
     slackConnecting = true;
     slackError = "";
     try {
@@ -58,7 +74,10 @@
     }
   }
 
-  async function handleDisconnectSlack(connectorId, force = false) {
+  async function handleDisconnectSlack(
+    connectorId: string,
+    force = false,
+  ): Promise<void> {
     slackBusyId = connectorId;
     slackError = "";
     try {

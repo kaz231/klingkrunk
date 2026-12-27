@@ -1,22 +1,39 @@
-<script>
+<script lang="ts">
   import { onDestroy } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { getGithubIssue, searchGithubIssues } from "$lib/features/connectors";
-  import { listProjectGithubRepos } from "$lib/features/projects";
+  import {
+    getGithubIssue,
+    searchGithubIssues,
+    type GithubAccountStatus,
+    type GithubIssueDetail as GithubIssueDetailType,
+    type GithubIssueSummary,
+  } from "$lib/features/connectors";
+  import {
+    listProjectGithubRepos,
+    type Project,
+    type ProjectGithubRepo,
+  } from "$lib/features/projects";
   import { GH_ASSIGNED_TO_ME } from "$lib/shared/utils/issueHosting.js";
   import GithubIssueDetail from "./GithubIssueDetail.svelte";
 
   const ASSIGNED_TO_ME_QUERY = GH_ASSIGNED_TO_ME;
   const CREATED_BY_ME_QUERY = "is:open author:@me";
 
+  interface Props {
+    githubAccounts?: GithubAccountStatus[];
+    projects?: Array<Pick<Project, "id">>;
+    onOpenSettings?: (() => void) | undefined;
+    onSelectProjects?: (() => void) | undefined;
+  }
+
   let {
     githubAccounts = [],
     projects = [],
-    onOpenSettings,
-    onSelectProjects,
-  } = $props();
+    onOpenSettings = undefined,
+    onSelectProjects = undefined,
+  }: Props = $props();
 
-  let projectRepos = $state([]);
+  let projectRepos = $state<ProjectGithubRepo[]>([]);
   let loadingRepos = $state(false);
   let selectedRepoKey = $state(""); // "owner/repo"
   let selectedConnectorId = $state("");
@@ -24,13 +41,13 @@
   let query = $state("");
   let searching = $state(false);
   let searchError = $state("");
-  let issues = $state([]);
+  let issues = $state<GithubIssueSummary[]>([]);
   let hasSearched = $state(false);
 
-  let selectedNumber = $state(null);
+  let selectedNumber = $state<number | null>(null);
   let loadingDetail = $state(false);
   let detailError = $state("");
-  let issueDetail = $state(null);
+  let issueDetail = $state<GithubIssueDetailType | null>(null);
 
   let reposReqSeq = 0;
   let searchReqSeq = 0;
@@ -49,7 +66,7 @@
     projectRepos.find((r) => r.full_name === selectedRepoKey) ?? null,
   );
 
-  function resetRepoIssueState() {
+  function resetRepoIssueState(): void {
     searchReqSeq += 1;
     detailReqSeq += 1;
     issues = [];
@@ -62,15 +79,15 @@
     detailError = "";
   }
 
-  async function loadProjectRepos() {
+  async function loadProjectRepos(): Promise<void> {
     const seq = ++reposReqSeq;
     loadingRepos = true;
     try {
       const repos = await listProjectGithubRepos();
       if (disposed || seq !== reposReqSeq) return;
       // Deduplicate by full_name while preserving first project's connector
-      const seen = new SvelteSet();
-      const unique = [];
+      const seen = new SvelteSet<string>();
+      const unique: ProjectGithubRepo[] = [];
       for (const r of repos) {
         if (!seen.has(r.full_name)) {
           seen.add(r.full_name);
@@ -130,14 +147,14 @@
     }
   });
 
-  function handleRepoChange() {
+  function handleRepoChange(): void {
     if (selectedRepo?.github_connector_id) {
       selectedConnectorId = selectedRepo.github_connector_id;
     }
     resetRepoIssueState();
   }
 
-  async function handleSearch(event) {
+  async function handleSearch(event?: Event): Promise<void> {
     event?.preventDefault();
     if (!isConnected || !selectedRepo) return;
     const seq = ++searchReqSeq;
@@ -165,12 +182,12 @@
     }
   }
 
-  function applyQuickFilter(nextQuery) {
+  function applyQuickFilter(nextQuery: string): void {
     query = nextQuery;
     handleSearch();
   }
 
-  async function openIssue(issue) {
+  async function openIssue(issue: GithubIssueSummary): Promise<void> {
     if (!isConnected || !selectedRepo || !issue) return;
     const seq = ++detailReqSeq;
     selectedNumber = issue.number;

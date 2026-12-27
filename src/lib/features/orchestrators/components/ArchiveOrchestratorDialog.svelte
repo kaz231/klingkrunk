@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { tick } from "svelte";
   import {
     Alert,
@@ -8,8 +8,26 @@
     BUTTON_VARIANT,
     Dialog,
   } from "$lib/ui";
+  import type { Orchestrator } from "../types.js";
 
-  let { open = false, orchestrator = null, onConfirm, onClose } = $props();
+  interface Props {
+    open?: boolean;
+    orchestrator?: Pick<Orchestrator, "id" | "parent_issue_key"> | null;
+    onConfirm?:
+      | ((
+          orchestrator: Pick<Orchestrator, "id" | "parent_issue_key">,
+          forceWorktree: boolean,
+        ) => Promise<unknown> | void)
+      | undefined;
+    onClose?: (() => void) | undefined;
+  }
+
+  let {
+    open = false,
+    orchestrator = null,
+    onConfirm = undefined,
+    onClose = undefined,
+  }: Props = $props();
 
   let forceWorktree = $state(false);
   let archiving = $state(false);
@@ -23,7 +41,7 @@
     }
   });
 
-  async function handleConfirm(close) {
+  async function handleConfirm(close: () => void): Promise<void> {
     if (!orchestrator || archiving) return;
     archiving = true;
     archiveError = "";

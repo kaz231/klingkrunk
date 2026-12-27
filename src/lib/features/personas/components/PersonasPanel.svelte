@@ -1,12 +1,4 @@
-<script module>
-  export const PERSONAS_PANEL_MODE = Object.freeze({
-    LIST: "list",
-    CREATE: "create",
-    EDIT: "edit",
-  });
-</script>
-
-<script>
+<script lang="ts">
   import {
     Alert,
     ALERT_SIZE,
@@ -16,42 +8,59 @@
     BUTTON_VARIANT,
     ChevronRightIcon,
   } from "$lib/ui";
+  import {
+    PERSONAS_PANEL_MODE,
+    type Persona,
+    type PersonaInput,
+    type PersonasPanelMode,
+  } from "../types.js";
   import PersonaEditor from "./PersonaEditor.svelte";
 
   const PANEL_MODE = PERSONAS_PANEL_MODE;
+
+  interface Props {
+    personas?: Persona[];
+    loading?: boolean;
+    error?: string;
+    onCreatePersona?:
+      ((input: PersonaInput) => Promise<unknown> | void) | undefined;
+    onUpdatePersona?:
+      | ((id: number, input: PersonaInput) => Promise<unknown> | void)
+      | undefined;
+  }
 
   let {
     personas = [],
     loading = false,
     error = "",
-    onCreatePersona,
-    onUpdatePersona,
-  } = $props();
+    onCreatePersona = undefined,
+    onUpdatePersona = undefined,
+  }: Props = $props();
 
-  let mode = $state(PANEL_MODE.LIST);
-  let editingPersonaId = $state(null);
+  let mode = $state<PersonasPanelMode>(PANEL_MODE.LIST);
+  let editingPersonaId = $state<number | null>(null);
   let saving = $state(false);
 
   let editingPersona = $derived(
     personas.find((p) => p.id === editingPersonaId) ?? null,
   );
 
-  function openCreate() {
+  function openCreate(): void {
     editingPersonaId = null;
     mode = PANEL_MODE.CREATE;
   }
 
-  function openEdit(id) {
+  function openEdit(id: number): void {
     editingPersonaId = id;
     mode = PANEL_MODE.EDIT;
   }
 
-  function closeEditor() {
+  function closeEditor(): void {
     editingPersonaId = null;
     mode = PANEL_MODE.LIST;
   }
 
-  async function handleSave(input) {
+  async function handleSave(input: PersonaInput): Promise<void> {
     saving = true;
     try {
       if (mode === PANEL_MODE.EDIT && editingPersona) {

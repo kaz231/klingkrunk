@@ -1,8 +1,12 @@
-<script>
+<script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import { pollGithubDeviceFlow, startGithubDeviceFlow } from "../api.js";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import { createGithubDeviceFlow } from "../githubDeviceFlow.js";
+  import type {
+    GithubDeviceFlowPollResult,
+    GithubDeviceFlowStart,
+  } from "../types.js";
   import {
     Alert,
     ALERT_VARIANT,
@@ -13,10 +17,22 @@
     Dialog,
   } from "$lib/ui";
 
-  let { open = false, onConnected, onClose } = $props();
+  interface Props {
+    open?: boolean;
+    onConnected?:
+      | ((res: GithubDeviceFlowPollResult) => Promise<unknown> | void)
+      | undefined;
+    onClose?: (() => void) | undefined;
+  }
+
+  let {
+    open = false,
+    onConnected = undefined,
+    onClose = undefined,
+  }: Props = $props();
 
   let starting = $state(false);
-  let flow = $state(null);
+  let flow = $state<GithubDeviceFlowStart | null>(null);
   let error = $state("");
   let disposed = false;
 
@@ -56,7 +72,7 @@
     }
   });
 
-  function handleDialogClose() {
+  function handleDialogClose(): void {
     deviceFlow.cancel();
     onClose?.();
   }

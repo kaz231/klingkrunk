@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { onDestroy } from "svelte";
   import {
     Alert,
@@ -14,9 +14,20 @@
   import {
     connectAtlassianMcp,
     disconnectAtlassianMcp,
+    type ConnectorStatus,
   } from "$lib/features/connectors";
 
-  let { open = false, connectorStatus = null, onConnectorChange } = $props();
+  interface Props {
+    open?: boolean;
+    connectorStatus?: ConnectorStatus | null;
+    onConnectorChange?: ((status: ConnectorStatus) => void) | undefined;
+  }
+
+  let {
+    open = false,
+    connectorStatus = null,
+    onConnectorChange = undefined,
+  }: Props = $props();
 
   let connecting = $state(false);
   let disconnecting = $state(false);
@@ -35,7 +46,7 @@
     }
   });
 
-  async function handleConnectAtlassian() {
+  async function handleConnectAtlassian(): Promise<void> {
     connecting = true;
     connectorError = "";
     try {
@@ -48,7 +59,7 @@
     }
   }
 
-  async function handleDisconnectAtlassian() {
+  async function handleDisconnectAtlassian(): Promise<void> {
     disconnecting = true;
     connectorError = "";
     try {
@@ -127,11 +138,11 @@
         Connected Account
       </span>
       <span class="mt-ui-1 block font-medium text-text-primary">
-        {connectorStatus.account_name ??
-          connectorStatus.account_email ??
+        {connectorStatus?.account_name ??
+          connectorStatus?.account_email ??
           "Atlassian User"}
       </span>
-      {#if connectorStatus.account_email && connectorStatus.account_name}
+      {#if connectorStatus?.account_email && connectorStatus?.account_name}
         <span class="block text-text-muted">
           {connectorStatus.account_email}
         </span>

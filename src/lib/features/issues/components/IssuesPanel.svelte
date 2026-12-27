@@ -1,8 +1,11 @@
-<script>
+<script lang="ts">
   import { onDestroy } from "svelte";
   import {
     getAtlassianIssue,
     searchAtlassianIssues,
+    type ConnectorStatus,
+    type JiraIssueDetail,
+    type JiraIssueSummary,
   } from "$lib/features/connectors";
   import {
     formatRelativeTime,
@@ -13,18 +16,23 @@
   const MY_OPEN_JQL =
     "assignee = currentUser() AND statusCategory != Done ORDER BY created DESC";
 
-  let { connectorStatus = null, onOpenSettings } = $props();
+  interface Props {
+    connectorStatus?: ConnectorStatus | null;
+    onOpenSettings?: (() => void) | undefined;
+  }
+
+  let { connectorStatus = null, onOpenSettings = undefined }: Props = $props();
 
   let query = $state("");
   let searching = $state(false);
   let searchError = $state("");
-  let issues = $state([]);
+  let issues = $state<JiraIssueSummary[]>([]);
   let hasSearched = $state(false);
 
-  let selectedKey = $state(null);
+  let selectedKey = $state<string | null>(null);
   let loadingDetail = $state(false);
   let detailError = $state("");
-  let issueDetail = $state(null);
+  let issueDetail = $state<JiraIssueDetail | null>(null);
 
   let searchReqSeq = 0;
   let detailReqSeq = 0;
@@ -37,7 +45,7 @@
   let isConnected = $derived(connectorStatus?.status === "connected");
   let safeIssueUrl = $derived(safeHttpUrl(issueDetail?.url));
 
-  async function handleSearch(event) {
+  async function handleSearch(event?: Event): Promise<void> {
     event?.preventDefault();
     if (!isConnected) return;
     const seq = ++searchReqSeq;
@@ -58,12 +66,12 @@
     }
   }
 
-  function applyQuickFilter(jql) {
+  function applyQuickFilter(jql: string): void {
     query = jql;
     handleSearch();
   }
 
-  async function openIssue(issueKey) {
+  async function openIssue(issueKey: string): Promise<void> {
     if (!isConnected || !issueKey) return;
     const seq = ++detailReqSeq;
     selectedKey = issueKey;
@@ -94,11 +102,11 @@
         Atlassian Issues
       </h1>
       {#if isConnected}
-        {#if connectorStatus.account_email || connectorStatus.account_name}
+        {#if connectorStatus?.account_email || connectorStatus?.account_name}
           <p class="mt-1 text-xs text-text-muted">
             Connected as
             <span class="font-medium text-text-secondary">
-              {connectorStatus.account_email ?? connectorStatus.account_name}
+              {connectorStatus?.account_email ?? connectorStatus?.account_name}
             </span>
           </p>
         {/if}

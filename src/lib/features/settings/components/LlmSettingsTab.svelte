@@ -1,5 +1,6 @@
-<script>
+<script lang="ts">
   import { onDestroy } from "svelte";
+  import type { ActionReturn } from "svelte/action";
   import {
     cancelLlmDownload,
     clearLlmUsageLogs,
@@ -7,6 +8,9 @@
     downloadLlmModel,
     listLlmUsageLogs,
     onLlmUsageRecorded,
+    type LlmDownloadProgressEvent,
+    type LlmModelInfo,
+    type LlmUsageLog,
   } from "$lib/features/connectors";
   import { formatBytes, formatDurationMs } from "$lib/shared/utils/format.js";
   import {
@@ -15,24 +19,31 @@
     summarizeUsageLogs,
   } from "../llmUsage.js";
 
+  interface Props {
+    open?: boolean;
+    llmModels?: LlmModelInfo[];
+    llmDownload?: LlmDownloadProgressEvent | null;
+    onLlmChange?: (() => Promise<unknown> | void) | undefined;
+  }
+
   let {
     open = false,
     llmModels = [],
     llmDownload = null,
-    onLlmChange,
-  } = $props();
+    onLlmChange = undefined,
+  }: Props = $props();
 
   let llmActionError = $state("");
-  let busyModelId = $state(null);
-  let usageLogs = $state([]);
+  let busyModelId = $state<string | null>(null);
+  let usageLogs = $state<LlmUsageLog[]>([]);
   let loadingUsage = $state(false);
   let usageReqSeq = 0;
   let disposed = false;
 
-  function progressWidth(node, pct) {
+  function progressWidth(node: HTMLElement, pct: number): ActionReturn<number> {
     node.style.setProperty("--progress-pct", `${pct}%`);
     return {
-      update(nextPct) {
+      update(nextPct: number) {
         node.style.setProperty("--progress-pct", `${nextPct}%`);
       },
     };
@@ -45,7 +56,7 @@
   let isOpen = $derived(Boolean(open));
   let usageSummary = $derived(summarizeUsageLogs(usageLogs));
 
-  async function loadUsageLogs() {
+  async function loadUsageLogs(): Promise<void> {
     const seq = ++usageReqSeq;
     loadingUsage = true;
     try {
@@ -63,7 +74,7 @@
     }
   }
 
-  async function handleClearUsageLogs() {
+  async function handleClearUsageLogs(): Promise<void> {
     const clearSeq = ++usageReqSeq;
     loadingUsage = false;
     try {
@@ -86,7 +97,7 @@
     });
   });
 
-  async function handleDownloadModel(modelId) {
+  async function handleDownloadModel(modelId: string): Promise<void> {
     busyModelId = modelId;
     llmActionError = "";
     try {
@@ -99,7 +110,7 @@
     }
   }
 
-  async function handleCancelDownload(modelId) {
+  async function handleCancelDownload(modelId: string): Promise<void> {
     llmActionError = "";
     try {
       await cancelLlmDownload(modelId);
@@ -108,7 +119,7 @@
     }
   }
 
-  async function handleDeleteModel(modelId) {
+  async function handleDeleteModel(modelId: string): Promise<void> {
     busyModelId = modelId;
     llmActionError = "";
     try {
