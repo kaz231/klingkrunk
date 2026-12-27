@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     Alert,
     ALERT_SIZE,
@@ -8,6 +8,21 @@
     BUTTON_VARIANT,
     Dialog,
   } from "$lib/ui";
+  import type { ManualSubWorkflowDefinition } from "../../timeline.js";
+
+  export interface ManualSubWorkflowSubmitPayload {
+    subWorkflowId: string;
+    prompt: string;
+  }
+
+  interface Props {
+    open?: boolean;
+    manualSubWorkflows?: ManualSubWorkflowDefinition[];
+    submitting?: boolean;
+    submitError?: string;
+    onClose?: () => void;
+    onSubmit?: (payload: ManualSubWorkflowSubmitPayload) => void;
+  }
 
   let {
     open = false,
@@ -16,7 +31,7 @@
     submitError = "",
     onClose,
     onSubmit,
-  } = $props();
+  }: Props = $props();
 
   let selectedId = $state("");
   let promptText = $state("");
@@ -30,7 +45,7 @@
     }
   });
 
-  function handleSubmit(e) {
+  function handleSubmit(e: Event): void {
     e.preventDefault();
     if (submitting) return;
     const trimmedPrompt = String(promptText ?? "").trim();

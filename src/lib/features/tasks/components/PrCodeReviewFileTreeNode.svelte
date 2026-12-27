@@ -1,6 +1,18 @@
-<script>
+<script lang="ts">
   import PrCodeReviewFileTreeNode from "./PrCodeReviewFileTreeNode.svelte";
-  import { getFileStatusMeta, TREE_NODE_KIND } from "../prCodeReview.js";
+  import {
+    getFileStatusMeta,
+    TREE_NODE_KIND,
+    type DiffTreeNode,
+  } from "../prCodeReview.js";
+
+  interface PrCodeReviewFileTreeNodeProps {
+    node: DiffTreeNode;
+    selectedPath?: string | null;
+    collapsedDirs?: Record<string, boolean>;
+    onToggleDir?: (dirPath: string) => void;
+    onSelectFile?: (filePath: string) => void;
+  }
 
   let {
     node,
@@ -8,7 +20,7 @@
     collapsedDirs = {},
     onToggleDir,
     onSelectFile,
-  } = $props();
+  }: PrCodeReviewFileTreeNodeProps = $props();
 
   let isDir = $derived(node.kind === TREE_NODE_KIND.DIR);
   let isCollapsed = $derived(
@@ -18,12 +30,14 @@
   );
   let isSelected = $derived(!isDir && selectedPath === node.path);
   let statusMeta = $derived(
-    !isDir ? getFileStatusMeta(node.file?.status) : null,
+    node.kind === TREE_NODE_KIND.FILE
+      ? getFileStatusMeta(node.file?.status)
+      : null,
   );
 </script>
 
 <li>
-  {#if isDir}
+  {#if node.kind === TREE_NODE_KIND.DIR}
     <button
       type="button"
       onclick={() => onToggleDir?.(node.path)}

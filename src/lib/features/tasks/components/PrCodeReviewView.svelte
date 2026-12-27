@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { untrack } from "svelte";
   import {
     Alert,
@@ -27,6 +27,19 @@
     resolveSelectedFilePath,
     TREE_NODE_KIND,
   } from "../prCodeReview.js";
+  import type { PullRequestDetails, Task } from "../types.js";
+
+  interface PrCodeReviewViewProps {
+    open?: boolean;
+    task?: Task | null;
+    prDetails?: PullRequestDetails | null;
+    onClose?: () => void;
+    loadPrDiff?: (
+      taskId: number,
+      baseRef?: string | null,
+      headRef?: string | null,
+    ) => Promise<string>;
+  }
 
   let {
     open = false,
@@ -34,16 +47,16 @@
     prDetails = null,
     onClose = undefined,
     loadPrDiff = getTaskPrDiff,
-  } = $props();
+  }: PrCodeReviewViewProps = $props();
 
   let diffText = $state("");
   let loading = $state(false);
-  let error = $state(null);
-  let selectedFilePath = $state(null);
-  let collapsedDirs = $state({});
+  let error = $state<string | null>(null);
+  let selectedFilePath = $state<string | null>(null);
+  let collapsedDirs = $state<Record<string, boolean>>({});
 
   let reqSeq = 0;
-  let lastLoadedKey = null;
+  let lastLoadedKey: string | null = null;
 
   let canLoadDiff = $derived(canOpenPrCodeReview(task, prDetails));
   let loadKey = $derived(
@@ -68,7 +81,10 @@
     prDetails?.title?.trim() || task?.issue_summary?.trim() || "Pull Request",
   );
 
-  async function fetchDiff(targetTask, targetPrDetails) {
+  async function fetchDiff(
+    targetTask: Task,
+    targetPrDetails: PullRequestDetails | null,
+  ) {
     const seq = ++reqSeq;
     loading = true;
     error = null;
@@ -106,15 +122,17 @@
       return;
     }
 
-    if (key !== lastLoadedKey) {
+    if (key !== lastLoadedKey && task) {
       lastLoadedKey = key;
+      const targetTask = task;
+      const targetPrDetails = prDetails;
       untrack(() => {
-        fetchDiff(task, prDetails);
+        fetchDiff(targetTask, targetPrDetails);
       });
     }
   });
 
-  function toggleDir(dirPath) {
+  function toggleDir(dirPath: string) {
     const currentlyCollapsed =
       Object.hasOwn(collapsedDirs, dirPath) && Boolean(collapsedDirs[dirPath]);
     collapsedDirs = {
@@ -291,7 +309,7 @@
                 selectedPath={activeFilePath}
                 {collapsedDirs}
                 onToggleDir={toggleDir}
-                onSelectFile={(path) => (selectedFilePath = path)}
+                onSelectFile={(path: string) => (selectedFilePath = path)}
               />
             {/each}
           </ul>

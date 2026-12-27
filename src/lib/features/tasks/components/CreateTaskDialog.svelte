@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { tick, untrack } from "svelte";
   import {
     Button,
@@ -6,15 +6,24 @@
     BUTTON_VARIANT,
     MultiStepDialog,
   } from "$lib/ui";
+  import type { Project } from "$lib/features/projects";
   import CreateTaskTaskStep from "./CreateTaskTaskStep.svelte";
   import CreateTaskWorkflowStep from "./CreateTaskWorkflowStep.svelte";
-  import { resolveDefaultBaseBranch } from "../branchSelector.js";
+  import {
+    resolveDefaultBaseBranch,
+    type BranchOption,
+  } from "../branchSelector.js";
   import {
     DEFAULT_BRANCH_TEMPLATE,
     formatBranchFromTemplate,
     templateUsesAiTitle,
+    type Workflow,
   } from "$lib/features/workflows";
-  import { isConnectorConnected } from "$lib/features/connectors";
+  import {
+    isConnectorConnected,
+    type GithubAccountStatus,
+    type LlmModelInfo,
+  } from "$lib/features/connectors";
   import {
     generateAiBranchSlug,
     loadProjectBranches,
@@ -23,6 +32,9 @@
     resolvePrefillRepoPair,
     searchProviderIssues,
     submitCreateTask,
+    type CreateTaskIssueDetail,
+    type CreateTaskIssueSummary,
+    type CreateTaskPrefill,
   } from "../createTaskActions.js";
   import {
     isGithubHosting,
@@ -30,6 +42,26 @@
     normalizeIssueSource,
   } from "$lib/shared/utils/issueHosting.js";
   import { MY_OPEN_JQL, buildCreateTaskWizardSteps } from "../taskPath.js";
+  import type { Task } from "../types.js";
+
+  export interface CreateTaskDialogPrefill extends CreateTaskPrefill {
+    stepIndex?: number;
+  }
+
+  interface CreateTaskDialogProps {
+    open?: boolean;
+    projects?: Project[];
+    connectorStatus?: { status?: string } | null;
+    githubAccounts?: GithubAccountStatus[];
+    llmModels?: LlmModelInfo[];
+    prefill?: CreateTaskDialogPrefill | null;
+    onOpenConnectors?: () => void;
+    onOpenLlmSettings?: () => void;
+    onAddProject?: () =>
+      Promise<Project | null | undefined> | Project | null | undefined;
+    onCreated?: (task: Task) => Promise<void> | void;
+    onClose?: () => void;
+  }
 
   let {
     open = false,
@@ -43,38 +75,38 @@
     onAddProject,
     onCreated,
     onClose,
-  } = $props();
+  }: CreateTaskDialogProps = $props();
 
   let stepIndex = $state(0);
-  let selectedProjectId = $state(null);
-  let workflows = $state([]);
+  let selectedProjectId = $state<number | null>(null);
+  let workflows = $state<Workflow[]>([]);
   let loadingWorkflows = $state(false);
-  let selectedWorkflowId = $state(null);
-  let branchOptions = $state([]);
+  let selectedWorkflowId = $state<number | null>(null);
+  let branchOptions = $state<BranchOption[]>([]);
   let loadingBranches = $state(false);
   let branchLoadError = $state("");
   let selectedBaseBranch = $state("");
   let baseBranchEditedManually = $state(false);
 
-  let detectedGithubRepo = $state(null); // [owner, repo] | null
+  let detectedGithubRepo = $state<[string, string] | null>(null);
   let selectedGithubConnectorId = $state("");
 
   let query = $state("");
-  let issues = $state([]);
+  let issues = $state<CreateTaskIssueSummary[]>([]);
   let loadingIssues = $state(false);
   let issuesError = $state("");
   let hasLoadedJira = $state(false);
   let hasLoadedGithub = $state(false);
-  let selectedIssueKey = $state(null);
+  let selectedIssueKey = $state<string | null>(null);
 
   let worktreeName = $state("");
   let additionalContext = $state("");
   let advancedOpen = $state(false);
   let branchEditedManually = $state(false);
-  let lastGeneratedIssueKey = $state(null);
+  let lastGeneratedIssueKey = $state<string | null>(null);
   let generatingAiTitle = $state(false);
   let aiTitleError = $state("");
-  let issueDetailCache = {};
+  let issueDetailCache: Record<string, CreateTaskIssueDetail> = {};
   let creating = $state(false);
   let createError = $state("");
 
@@ -84,8 +116,8 @@
   let searchReqSeq = 0;
   let aiTitleReqSeq = 0;
   let wasOpen = false;
-  let lastConnectorProjectId = null;
-  let activePrefill = $state(null);
+  let lastConnectorProjectId: number | null = null;
+  let activePrefill = $state<CreateTaskDialogPrefill | null>(null);
 
   let isOpen = $derived(Boolean(open));
   let isAtlassianConnected = $derived(isConnectorConnected(connectorStatus));
@@ -115,9 +147,11 @@
   let selectedWorkflow = $derived(
     workflows.find((w) => w.id === selectedWorkflowId) ?? null,
   );
-  let selectedIssue = $derived(
+  let selectedIssue = $derived<CreateTaskIssueSummary | null>(
     issues.find((issue) => issue.key === selectedIssueKey) ??
-      (isPrefilledIssueActive ? activePrefill.issue : null),
+      (isPrefilledIssueActive
+        ? ((activePrefill?.issue as CreateTaskIssueSummary | undefined) ?? null)
+        : null),
   );
   let effectiveGithubRepo = $derived(
     (isPrefilledIssueActive ? resolvePrefillRepoPair(activePrefill) : null) ??
@@ -151,14 +185,22 @@
     creating = false;
   }
 
-  function applyPrefill(nextPrefill) {
-    if (!nextPrefill?.issue) return;
+  function applyPrefill(nextPrefill: CreateTaskDialogPrefill | null) {
+    if (!nextPrefill?.issue?.key) return;
     if (!projects.some((p) => p.id === nextPrefill.projectId)) return;
+    const prefillIssue = nextPrefill.issue as CreateTaskIssueSummary;
     activePrefill = nextPrefill;
-    selectedProjectId = nextPrefill.projectId;
-    issues = [nextPrefill.issue];
-    selectedIssueKey = nextPrefill.issue.key;
+    selectedProjectId = nextPrefill.projectId ?? null;
+    issues = [prefillIssue];
+    selectedIssueKey = prefillIssue.key;
     stepIndex = nextPrefill.stepIndex ?? 1;
+  }
+
+  interface ResetProjectStateOptions {
+    fallbackRepoPair?: [string, string] | null;
+    prefillIssue?: CreateTaskIssueSummary | null;
+    clearBranch?: boolean;
+    nextQuery?: string | null;
   }
 
   function resetProjectState({
@@ -166,7 +208,7 @@
     prefillIssue = null,
     clearBranch = false,
     nextQuery = null,
-  } = {}) {
+  }: ResetProjectStateOptions = {}) {
     workflows = [];
     selectedWorkflowId = null;
     branchOptions = [];
@@ -266,7 +308,10 @@
 
     resetProjectState({
       fallbackRepoPair,
-      prefillIssue: keepPrefill ? currentPrefill.issue : null,
+      prefillIssue: keepPrefill
+        ? ((currentPrefill?.issue as CreateTaskIssueSummary | undefined) ??
+          null)
+        : null,
       clearBranch: true,
       nextQuery: isJiraHosting(provider) ? MY_OPEN_JQL : "",
     });
@@ -277,8 +322,9 @@
       isCurrent: () =>
         !cancelled && metaSeq === projectMetaReqSeq && epoch === dialogEpoch,
       onWorkflows: (list) => {
-        workflows = list;
-        const def = list.find((w) => w.is_default);
+        const nextWorkflows = list as unknown as Workflow[];
+        workflows = nextWorkflows;
+        const def = nextWorkflows.find((w) => w.is_default);
         selectedWorkflowId = def ? def.id : null;
         branchEditedManually = false;
       },
@@ -484,7 +530,7 @@
     }
   }
 
-  async function handleCreate(close) {
+  async function handleCreate(close: () => void) {
     if (!selectedIssue || !selectedProject || !worktreeName.trim() || creating)
       return;
     const epoch = dialogEpoch;

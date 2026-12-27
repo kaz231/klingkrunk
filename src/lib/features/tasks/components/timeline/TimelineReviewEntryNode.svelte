@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import {
@@ -10,6 +10,8 @@
     formatReviewCommentCount,
     formatReviewTypeLabel,
     REVIEW_TYPE,
+    type PrReviewStepConfig,
+    type TimelineStepLike,
   } from "../../timeline.js";
   import { TIMELINE_HANDLE } from "../../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
@@ -18,7 +20,23 @@
     TIMELINE_SELECTED_NODE_CLASSES,
   } from "./timelineNodeSelection.js";
 
-  let { data } = $props();
+  interface ReviewEntryNodeData {
+    step: TimelineStepLike;
+    stepKey: string;
+    reviewId: number | null;
+    branchIndex: number;
+    parentStepKey: string | null;
+    reviewConfig: PrReviewStepConfig | null;
+    startedAt: string | null;
+    completedAt: string | null;
+    duration: string;
+    totalCost: number;
+    isInProgress: boolean;
+    hasFailed: boolean;
+    isFinished: boolean;
+  }
+
+  let { data }: { data: ReviewEntryNodeData } = $props();
 
   const ctx = getTimelineFlowContext();
 

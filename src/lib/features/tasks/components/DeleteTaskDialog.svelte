@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { tick } from "svelte";
   import {
     Alert,
@@ -9,8 +9,21 @@
     Dialog,
   } from "$lib/ui";
   import { deleteTask } from "../api.js";
+  import type { Task } from "../types.js";
 
-  let { open = false, task = null, onDeleted, onClose } = $props();
+  interface DeleteTaskDialogProps {
+    open?: boolean;
+    task?: Task | null;
+    onDeleted?: (task: Task) => Promise<void> | void;
+    onClose?: () => void;
+  }
+
+  let {
+    open = false,
+    task = null,
+    onDeleted,
+    onClose,
+  }: DeleteTaskDialogProps = $props();
 
   let removeWorktree = $state(true);
   let forceWorktree = $state(false);
@@ -26,7 +39,7 @@
     }
   });
 
-  async function handleConfirm(close) {
+  async function handleConfirm(close: () => void) {
     if (!task || deleting) return;
     deleting = true;
     deleteError = "";

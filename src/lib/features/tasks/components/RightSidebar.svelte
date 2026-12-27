@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     Button,
     BUTTON_SIZE,
@@ -26,7 +26,29 @@
     REVIEW_SIDEBAR_TAB,
     RIGHT_SIDEBAR_MODE,
     RIGHT_SIDEBAR_TAB_CONTEXT,
+    type RightSidebarMode,
   } from "../rightSidebarConfig.js";
+  import type { TimelineStepLike, TimelineTelemetryLike } from "../timeline.js";
+  import type { PullRequestDetails, Task } from "../types.js";
+
+  interface RightSidebarProps {
+    open?: boolean;
+    mode?: RightSidebarMode | string | null;
+    task?: Task | null;
+    step?: TimelineStepLike | null;
+    telemetry?: TimelineTelemetryLike | null;
+    blackboard?: unknown;
+    prDetails?: PullRequestDetails | null;
+    prLoading?: boolean;
+    prError?: string | null;
+    onClose?: () => void;
+    onRerunSetup?: () => void;
+    onRetrySlackNotification?: (stepKey: string) => void;
+    onRetryIssueUpdate?: (stepKey: string) => void;
+    onRefreshPr?: () => void;
+    onOpenPrCodeReview?: () => void;
+    rerunningSetup?: boolean;
+  }
 
   let {
     open = false,
@@ -45,20 +67,20 @@
     onRefreshPr,
     onOpenPrCodeReview = undefined,
     rerunningSetup = false,
-  } = $props();
+  }: RightSidebarProps = $props();
 
   // Keep the last rendered content visible while the exit animation runs,
   // then clear it once SideDrawer fires onAfterClose.
-  let renderedMode = $state(null);
-  let renderedTask = $state(null);
-  let renderedStep = $state(null);
-  let renderedTelemetry = $state(null);
-  let renderedBlackboard = $state(null);
-  let collapsedFiles = $state({});
+  let renderedMode = $state<RightSidebarMode | string | null>(null);
+  let renderedTask = $state<Task | null>(null);
+  let renderedStep = $state<TimelineStepLike | null>(null);
+  let renderedTelemetry = $state<TimelineTelemetryLike | null>(null);
+  let renderedBlackboard = $state<unknown>(null);
+  let collapsedFiles = $state<Record<string, boolean>>({});
   let activeTab = $state("");
-  let activeTargetTaskId = null;
-  let activeTargetStepKey = null;
-  let activeTargetMode = null;
+  let activeTargetTaskId: number | null = null;
+  let activeTargetStepKey: string | null = null;
+  let activeTargetMode: RightSidebarMode | string | null = null;
   let wasShown = false;
 
   let shouldShow = $derived(Boolean(open && mode && task));
@@ -128,7 +150,7 @@
     activeTab = "";
   }
 
-  function toggleFileCollapse(path) {
+  function toggleFileCollapse(path: string) {
     const currentlyCollapsed =
       Object.hasOwn(collapsedFiles, path) && Boolean(collapsedFiles[path]);
     collapsedFiles = {
@@ -173,7 +195,7 @@
         <SegmentedControl
           options={tabsConfig.options}
           value={activeTab || tabsConfig.defaultTab}
-          onChange={(nextTab) => {
+          onChange={(nextTab: string) => {
             activeTab = nextTab;
           }}
           ariaLabel={tabsConfig.ariaLabel}
@@ -192,14 +214,22 @@
       <IssueDetailDrawer task={renderedTask} />
     {:else if renderedMode === RIGHT_SIDEBAR_MODE.PR}
       {#if tabsConfig && activeTab === PR_SIDEBAR_TAB.LOGS}
-        <StepLogsDrawer
-          open={shouldShow}
-          step={renderedStep}
-          {rerunningSetup}
-          {onRerunSetup}
-          {onRetrySlackNotification}
-          {onRetryIssueUpdate}
-        />
+        {#if renderedStep}
+          <StepLogsDrawer
+            open={shouldShow}
+            step={renderedStep}
+            {rerunningSetup}
+            {onRerunSetup}
+            {onRetrySlackNotification}
+            {onRetryIssueUpdate}
+          />
+        {:else}
+          <div
+            class="flex min-h-0 flex-1 items-center justify-center p-ui-6 text-center text-ui-xs text-text-muted"
+          >
+            Step logs unavailable for this task.
+          </div>
+        {/if}
       {:else}
         <PrDetailsDrawer
           task={renderedTask}

@@ -1,4 +1,4 @@
-<script module>
+<script module lang="ts">
   import {
     PR_CHECKS_BADGE_VARIANT,
     PR_CHECKS_STATUS,
@@ -9,7 +9,7 @@
   const REFRESH_SPIN_MIN_MS = 450;
 </script>
 
-<script>
+<script lang="ts">
   import {
     BADGE_SIZE,
     BADGE_VARIANT,
@@ -26,6 +26,7 @@
     prCommentsLabel,
     prStateLabel,
   } from "../../stepStatus.js";
+  import type { PullRequestDetails } from "../../types.js";
   import {
     derivePrSummaryTone,
     formatPrReviewStatusLabel,
@@ -33,20 +34,28 @@
     PR_SUMMARY_TONE,
   } from "./prSummaryStatus.js";
 
+  interface Props {
+    prDetails?: PullRequestDetails | null;
+    prUrl?: string | null;
+    prLoading?: boolean;
+    prError?: string | null;
+    onRefreshPr?: () => void;
+  }
+
   let {
     prDetails = null,
     prUrl = null,
     prLoading = false,
     prError = null,
     onRefreshPr,
-  } = $props();
+  }: Props = $props();
 
   let clickSpinning = $state(false);
-  let spinTimer = null;
+  let spinTimer: ReturnType<typeof setTimeout> | null = null;
 
   let allCommentsResolved = $derived(
     hasResolvedCommentCounts(prDetails) &&
-      prDetails.resolved_comments_count === prDetails.review_threads_count,
+      prDetails?.resolved_comments_count === prDetails?.review_threads_count,
   );
   let summaryTone = $derived(
     derivePrSummaryTone({ prDetails, prLoading, prError }),
@@ -58,7 +67,7 @@
   let safePrUrl = $derived(safeHttpUrl(prDetails?.url ?? prUrl));
   let isRefreshSpinning = $derived(prLoading || clickSpinning);
 
-  function handleRefreshClick(event) {
+  function handleRefreshClick(event: MouseEvent): void {
     event.stopPropagation();
     clickSpinning = true;
     if (spinTimer !== null) {

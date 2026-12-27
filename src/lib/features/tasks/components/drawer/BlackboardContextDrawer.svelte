@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     BADGE_SIZE,
     BADGE_VARIANT,
@@ -8,20 +8,28 @@
     CopyButton,
   } from "$lib/ui";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
+  import type { TimelineStepLike } from "../../timeline.js";
   import {
     CONTEXT_VIEW_KIND,
     getContextEmptyMessage,
     resolveNodeBlackboardContext,
+    type ContextFieldItem,
   } from "./contextModel.js";
 
-  let { mode = null, step = null, blackboard = null } = $props();
+  interface Props {
+    mode?: string | null;
+    step?: TimelineStepLike | null;
+    blackboard?: unknown;
+  }
+
+  let { mode = null, step = null, blackboard = null }: Props = $props();
 
   let resolved = $derived(
     resolveNodeBlackboardContext({ mode, step, blackboard }),
   );
 </script>
 
-{#snippet fieldList(fields)}
+{#snippet fieldList(fields: ContextFieldItem[])}
   <dl class="space-y-ui-3">
     {#each fields as field (field.path)}
       {@const safeUrl =
@@ -48,7 +56,7 @@
               value={field.value}
               label="Copy"
               variant={BUTTON_VARIANT.GHOST}
-              size={BUTTON_SIZE.XS}
+              size={BUTTON_SIZE.SM}
               class="shrink-0"
             />
           {/if}

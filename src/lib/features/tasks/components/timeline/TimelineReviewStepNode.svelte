@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import {
     Alert,
@@ -28,6 +28,8 @@
     canResumeSession,
     getResumeSessionMeta,
     isReviewableStep,
+    type TimelineStepLike,
+    type TimelineTelemetryLike,
   } from "../../timeline.js";
   import { TIMELINE_HANDLE } from "../../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
@@ -36,7 +38,21 @@
     TIMELINE_SELECTED_NODE_CLASSES,
   } from "./timelineNodeSelection.js";
 
-  let { data } = $props();
+  interface ReviewSubStepNodeData {
+    step: TimelineStepLike;
+    stepKey: string;
+    reviewId?: number | null;
+    manualRunId?: number | null;
+    conflictRunId?: number | null;
+    mergedRunId?: number | null;
+    actionFailureRunId?: number | null;
+    branchIndex?: number;
+    isFailureSubWorkflow?: boolean;
+    parentStepKey: string | null;
+    telemetry: TimelineTelemetryLike | null;
+  }
+
+  let { data }: { data: ReviewSubStepNodeData } = $props();
 
   const ctx = getTimelineFlowContext();
 
@@ -140,7 +156,7 @@
             size={BUTTON_SIZE.SM}
             data-testid="open-approval-dialog-btn"
             class="rounded-ui-sm px-ui-1-5 py-0.5 text-2xs"
-            onclick={(e) => {
+            onclick={(e: MouseEvent) => {
               e.stopPropagation();
               ctx.onOpenApprovalDialog?.(pendingApproval);
             }}
@@ -163,7 +179,7 @@
             class="rounded-ui-full font-ui-mono font-medium"
             title="Claude Code session cost"
           >
-            {formatCostUsd(stepTelemetry.cost_usd)}
+            {formatCostUsd(stepTelemetry?.cost_usd ?? 0)}
           </Badge>
         {/if}
         {#if subStep.status === STEP_STATUS.IN_PROGRESS && subStep.started_at}
@@ -192,10 +208,10 @@
           <Button
             variant={BUTTON_VARIANT.DANGER}
             size={BUTTON_SIZE.SM}
-            onclick={(e) => {
+            onclick={(e: MouseEvent) => {
               e.stopPropagation();
               ctx.onSelectStep?.(subStep);
-              ctx.onRetryWorkflow(subStep.step_key);
+              ctx.onRetryWorkflow?.(subStep.step_key);
             }}
             disabled={ctx.rerunningSetup}
             class="rounded-ui-sm px-ui-1-5 py-0.5 text-2xs"
@@ -207,9 +223,9 @@
           <Button
             variant={BUTTON_VARIANT.SUBTLE}
             size={BUTTON_SIZE.SM}
-            onclick={(e) => {
+            onclick={(e: MouseEvent) => {
               e.stopPropagation();
-              ctx.onReviewStep(subStep);
+              ctx.onReviewStep?.(subStep);
             }}
             class="rounded-ui-sm px-ui-1-5 py-0.5 text-2xs"
           >
@@ -220,9 +236,9 @@
           <Button
             variant={BUTTON_VARIANT.HIGHLIGHT_SUBTLE}
             size={BUTTON_SIZE.SM}
-            onclick={(e) => {
+            onclick={(e: MouseEvent) => {
               e.stopPropagation();
-              ctx.onResumeSession(subStep, stepTelemetry);
+              ctx.onResumeSession?.(subStep, stepTelemetry);
             }}
             title={resumeMeta.tooltip}
             class="rounded-ui-sm px-ui-1-5 py-0.5 text-2xs"

@@ -1,9 +1,15 @@
-<script>
+<script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
+  import type { ManualSubWorkflowDefinition } from "../../timeline.js";
   import { TIMELINE_HANDLE } from "../../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
 
-  let { data } = $props();
+  interface ManualTriggerNodeData {
+    parentStepKey: string;
+    manualSubWorkflows: ManualSubWorkflowDefinition[];
+  }
+
+  let { data }: { data: ManualTriggerNodeData } = $props();
 
   const ctx = getTimelineFlowContext();
   let isDisabled = $derived(
