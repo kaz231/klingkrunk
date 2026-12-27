@@ -1,15 +1,23 @@
-<script module>
-  import { ACTION_MENU_ALIGN, ACTION_MENU_ITEM_VARIANT } from "./actionMenu.js";
+<script module lang="ts">
+  import {
+    ACTION_MENU_ALIGN,
+    ACTION_MENU_ITEM_VARIANT,
+    type ActionMenuActionItem,
+    type ActionMenuAlign,
+    type ActionMenuEntry,
+  } from "./actionMenu.js";
 
-  const ALIGN_CLASSES = Object.freeze({
+  const ALIGN_CLASSES: Readonly<Record<string, string>> = Object.freeze({
     [ACTION_MENU_ALIGN.LEFT]: "left-0",
     [ACTION_MENU_ALIGN.RIGHT]: "right-0",
   });
 
-  const SUBMENU_ALIGN_CLASSES = Object.freeze({
-    [ACTION_MENU_ALIGN.LEFT]: "left-full ml-ui-1",
-    [ACTION_MENU_ALIGN.RIGHT]: "right-full mr-ui-1",
-  });
+  const SUBMENU_ALIGN_CLASSES: Readonly<Record<string, string>> = Object.freeze(
+    {
+      [ACTION_MENU_ALIGN.LEFT]: "left-full ml-ui-1",
+      [ACTION_MENU_ALIGN.RIGHT]: "right-full mr-ui-1",
+    },
+  );
 
   const MENU_SURFACE_CLASSES =
     "min-w-36 rounded-ui-lg border border-border-default bg-surface-base px-ui-0 py-ui-1 text-text-primary shadow-xl shadow-surface-canvas/60";
@@ -23,7 +31,7 @@
   const TRIGGER_BARE_BASE_CLASSES =
     "inline-flex cursor-pointer items-center transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
 
-  const ITEM_VARIANT_CLASSES = Object.freeze({
+  const ITEM_VARIANT_CLASSES: Readonly<Record<string, string>> = Object.freeze({
     [ACTION_MENU_ITEM_VARIANT.DEFAULT]:
       "text-text-secondary hover:bg-surface-elevated hover:text-text-strong focus-visible:bg-surface-elevated focus-visible:text-text-strong",
     [ACTION_MENU_ITEM_VARIANT.DANGER]:
@@ -31,8 +39,8 @@
   });
 </script>
 
-<script>
-  import { onDestroy, tick } from "svelte";
+<script lang="ts">
+  import { onDestroy, tick, type Snippet } from "svelte";
   import Button, {
     BUTTON_SIZE,
     BUTTON_VARIANT,
@@ -49,11 +57,31 @@
     MENU_NAV_KEYS,
     resolveMenuNavTarget,
     syncFloatingMenuOverlay,
+    type FloatingPlacement,
   } from "./actionMenu.js";
 
   const supportsPopover =
     typeof HTMLElement !== "undefined" &&
     typeof HTMLElement.prototype.showPopover === "function";
+
+  interface Props {
+    items?: readonly ActionMenuEntry[];
+    label?: string;
+    menuId?: string | undefined;
+    align?: ActionMenuAlign | (string & {});
+    floating?: boolean;
+    disabled?: boolean;
+    triggerTestId?: string | undefined;
+    menuTestId?: string | undefined;
+    triggerBare?: boolean;
+    triggerClass?: string;
+    menuClass?: string;
+    triggerTitle?: string | undefined;
+    triggerContent?: Snippet<[{ open: boolean }]> | undefined;
+    stopPropagation?: boolean;
+    class?: string;
+    onSelect?: ((item: ActionMenuActionItem) => void) | undefined;
+  }
 
   let {
     items = [],
@@ -72,7 +100,15 @@
     stopPropagation = false,
     class: className = "",
     onSelect = undefined,
-  } = $props();
+  }: Props = $props();
+
+  let open = $state(false);
+  let openSubmenuId = $state<string | null>(null);
+  let containerEl = $state<HTMLElement | null>(null);
+  let triggerEl = $state<HTMLElement | null>(null);
+  let menuEl = $state<HTMLElement | null>(null);
+  let submenuEl = $state<HTMLElement | null>(null);
+  let submenuTriggerEls = $state<Record<string, HTMLElement | undefined>>({});
 
   const generatedId = $props.id();
   let resolvedMenuId = $derived(menuId ?? `action-menu-${generatedId}`);
@@ -87,21 +123,13 @@
     "data-testid": triggerTestId,
     "aria-label": label,
     title: triggerTitle ?? label,
-    "aria-haspopup": "menu",
+    "aria-haspopup": "menu" as const,
     "aria-expanded": open,
     "aria-controls": open ? resolvedMenuId : undefined,
     disabled,
     onclick: toggleMenu,
     onkeydown: handleTriggerKeydown,
   });
-
-  let open = $state(false);
-  let openSubmenuId = $state(null);
-  let containerEl = $state(null);
-  let triggerEl = $state(null);
-  let menuEl = $state(null);
-  let submenuEl = $state(null);
-  let submenuTriggerEls = $state({});
 
   const submenuHover = createSubmenuHoverController({
     getOpenId: () => openSubmenuId,
@@ -114,7 +142,11 @@
     submenuHover.clear();
   });
 
-  function syncOverlay(el, anchorEl, placement) {
+  function syncOverlay(
+    el: HTMLElement | null,
+    anchorEl: HTMLElement | null | undefined,
+    placement: FloatingPlacement | string,
+  ): void {
     if (!floating) return;
     syncFloatingMenuOverlay(el, anchorEl, { align, placement });
   }
@@ -129,7 +161,7 @@
 
   $effect(() => {
     if (!open || !floating || !menuEl) return;
-    const updatePositions = () => {
+    const updatePositions = (): void => {
       syncOverlay(menuEl, triggerEl, FLOATING_PLACEMENT.BELOW);
       if (openSubmenuId && submenuEl) {
         syncOverlay(
@@ -164,7 +196,7 @@
       return;
     }
 
-    function handleOutsideInteraction(event) {
+    function handleOutsideInteraction(event: Event): void {
       const target = event.target;
       if (
         target instanceof Node &&
@@ -177,7 +209,7 @@
       closeMenu(false);
     }
 
-    function handleWindowKeydown(event) {
+    function handleWindowKeydown(event: KeyboardEvent): void {
       if (event.key === "Escape") {
         event.preventDefault();
         closeMenu(true);
@@ -194,7 +226,7 @@
     };
   });
 
-  function closeMenu(restoreFocus = false) {
+  function closeMenu(restoreFocus: boolean = false): void {
     submenuHover.clear();
     openSubmenuId = null;
     open = false;
@@ -206,7 +238,7 @@
     }
   }
 
-  function toggleMenu(event) {
+  function toggleMenu(event?: MouseEvent): void {
     if (stopPropagation) {
       event?.stopPropagation();
     }
@@ -218,7 +250,10 @@
     }
   }
 
-  async function focusMenuItem(targetMenuEl, index = 0) {
+  async function focusMenuItem(
+    targetMenuEl: HTMLElement | null,
+    index: number = 0,
+  ): Promise<void> {
     await tick();
     if (!(targetMenuEl instanceof HTMLElement)) return;
     const focusable = getOwnMenuItems(targetMenuEl);
@@ -227,20 +262,20 @@
     target.focus();
   }
 
-  async function openMenuAndFocusFirst() {
+  async function openMenuAndFocusFirst(): Promise<void> {
     open = true;
     await tick();
     await focusMenuItem(menuEl, 0);
   }
 
-  async function openSubmenuAndFocusFirst(submenuId) {
+  async function openSubmenuAndFocusFirst(submenuId: string): Promise<void> {
     submenuHover.clear();
     openSubmenuId = submenuId;
     await tick();
     await focusMenuItem(submenuEl, 0);
   }
 
-  function handleTriggerKeydown(event) {
+  function handleTriggerKeydown(event: KeyboardEvent): void {
     if (stopPropagation && (event.key === "Enter" || event.key === " ")) {
       event.stopPropagation();
     }
@@ -256,7 +291,7 @@
     }
   }
 
-  function handleMenuKeydown(event) {
+  function handleMenuKeydown(event: KeyboardEvent): void {
     if (event.key === "Tab") {
       closeMenu(false);
       return;
@@ -268,8 +303,10 @@
       return;
     }
     if (!MENU_NAV_KEYS.has(event.key)) return;
+    const targetMenu =
+      event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
     const next = resolveMenuNavTarget(
-      event.currentTarget,
+      targetMenu,
       event.key,
       document.activeElement,
     );
@@ -285,7 +322,7 @@
     next.focus();
   }
 
-  function handleSubmenuKeydown(event) {
+  function handleSubmenuKeydown(event: KeyboardEvent): void {
     if (event.key === "Tab") {
       closeMenu(false);
       return;
@@ -302,8 +339,10 @@
       return;
     }
     if (!MENU_NAV_KEYS.has(event.key)) return;
+    const targetMenu =
+      event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
     const next = resolveMenuNavTarget(
-      event.currentTarget,
+      targetMenu,
       event.key,
       document.activeElement,
     );
@@ -313,7 +352,10 @@
     next.focus();
   }
 
-  function handleItemClick(event, item) {
+  function handleItemClick(
+    event: MouseEvent,
+    item: ActionMenuActionItem,
+  ): void {
     if (stopPropagation) {
       event?.stopPropagation();
     }
@@ -323,7 +365,11 @@
     onSelect?.(item);
   }
 
-  function handleSubmenuTriggerClick(event, itemId, itemDisabled) {
+  function handleSubmenuTriggerClick(
+    event: MouseEvent,
+    itemId: string,
+    itemDisabled: boolean,
+  ): void {
     if (stopPropagation) {
       event?.stopPropagation();
     }
@@ -332,7 +378,11 @@
     openSubmenuId = itemId;
   }
 
-  function handleSubmenuTriggerKeydown(event, itemId, itemDisabled) {
+  function handleSubmenuTriggerKeydown(
+    event: KeyboardEvent,
+    itemId: string,
+    itemDisabled: boolean,
+  ): void {
     if (disabled || itemDisabled) return;
     if (
       event.key === "ArrowRight" ||
@@ -345,7 +395,10 @@
     }
   }
 
-  function handleSubmenuTriggerEnter(itemId, itemDisabled) {
+  function handleSubmenuTriggerEnter(
+    itemId: string,
+    itemDisabled: boolean,
+  ): void {
     if (disabled || itemDisabled) return;
     submenuHover.enterTrigger(itemId);
   }
@@ -412,7 +465,7 @@
           {@const subMenuDomId = `${resolvedMenuId}-sub-${idx}`}
           {@const isSubOpen = openSubmenuId === subId}
           {@const itemVariantClass =
-            ITEM_VARIANT_CLASSES[item.variant] ??
+            ITEM_VARIANT_CLASSES[item.variant ?? ""] ??
             ITEM_VARIANT_CLASSES[ACTION_MENU_ITEM_VARIANT.DEFAULT]}
           <div
             role="none"
@@ -470,9 +523,9 @@
                       aria-hidden="true"
                       class="my-ui-1 border-border-subtle"
                     />
-                  {:else}
+                  {:else if !isSubmenuItem(subItem)}
                     {@const subVariantClass =
-                      ITEM_VARIANT_CLASSES[subItem.variant] ??
+                      ITEM_VARIANT_CLASSES[subItem.variant ?? ""] ??
                       ITEM_VARIANT_CLASSES[ACTION_MENU_ITEM_VARIANT.DEFAULT]}
                     <button
                       type="button"
@@ -491,7 +544,7 @@
           </div>
         {:else}
           {@const itemVariantClass =
-            ITEM_VARIANT_CLASSES[item.variant] ??
+            ITEM_VARIANT_CLASSES[item.variant ?? ""] ??
             ITEM_VARIANT_CLASSES[ACTION_MENU_ITEM_VARIANT.DEFAULT]}
           {@const isRadio = isRadioItem(item)}
           {@const isActive = Boolean(item.active)}

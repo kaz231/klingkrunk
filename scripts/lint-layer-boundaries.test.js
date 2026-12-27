@@ -32,7 +32,10 @@ describe("frontend layer directories and path aliases", () => {
       const dirPath = path.join(ROOT_DIR, "src/lib/shared", subdir);
       expect(existsSync(dirPath)).toBe(true);
       expect(statSync(dirPath).isDirectory()).toBe(true);
-      expect(existsSync(path.join(dirPath, "index.js"))).toBe(true);
+      expect(
+        existsSync(path.join(dirPath, "index.ts")) ||
+          existsSync(path.join(dirPath, "index.js")),
+      ).toBe(true);
     }
   });
 
@@ -120,7 +123,7 @@ describe("frontend layer directories and path aliases", () => {
       host,
     );
     expect(uiResolution.resolvedModule?.resolvedFileName).toBe(
-      path.join(ROOT_DIR, "src/lib/shared/ui/index.js"),
+      path.join(ROOT_DIR, "src/lib/shared/ui/index.ts"),
     );
 
     const uiSubpathResolution = ts.resolveModuleName(
@@ -130,7 +133,7 @@ describe("frontend layer directories and path aliases", () => {
       host,
     );
     expect(uiSubpathResolution.resolvedModule?.resolvedFileName).toBe(
-      path.join(ROOT_DIR, "src/lib/shared/ui/patterns/actionMenu.js"),
+      path.join(ROOT_DIR, "src/lib/shared/ui/patterns/actionMenu.ts"),
     );
 
     const uiTsSubpathResolution = ts.resolveModuleName(

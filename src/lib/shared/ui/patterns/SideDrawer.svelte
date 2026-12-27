@@ -1,4 +1,5 @@
-<script>
+<script lang="ts">
+  import type { Snippet } from "svelte";
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import { CloseIcon } from "../components/icons/index.js";
   import { createResizablePanel } from "./createResizablePanel.svelte.js";
@@ -7,6 +8,28 @@
 
   const DEFAULT_DRAWER_WIDTH_REM = 24;
   const EXIT_ANIMATION_TIMEOUT_MS = 2000;
+
+  interface Props {
+    open?: boolean;
+    title?: string | Snippet;
+    ariaLabel?: string;
+    closeAriaLabel?: string;
+    defaultWidthRem?: number;
+    minWidthRem?: number | undefined;
+    maxWidthRem?: number | null;
+    siblingMinWidthRem?: number;
+    resizable?: boolean;
+    resetOnReopen?: boolean;
+    handleAriaLabel?: string;
+    handleTitle?: string;
+    handleTestId?: string | undefined;
+    onClose?: (() => void) | undefined;
+    onAfterClose?: (() => void) | undefined;
+    header?: Snippet<[{ onClose: (() => void) | undefined }]> | undefined;
+    headerActions?: Snippet | undefined;
+    children?: Snippet | undefined;
+    [key: string]: unknown;
+  }
 
   let {
     open = false,
@@ -28,9 +51,9 @@
     headerActions = undefined,
     children = undefined,
     ...restProps
-  } = $props();
+  }: Props = $props();
 
-  let asideEl = $state(null);
+  let asideEl = $state<HTMLElement | null>(null);
   let resolvedMinWidthRem = $derived(minWidthRem ?? defaultWidthRem);
   let wasOpen = false;
   let closeToken = 0;
@@ -47,8 +70,8 @@
     cssVarName: "--side-drawer-width",
   });
 
-  let supportsDisplayTransition;
-  function canTransitionDisplay() {
+  let supportsDisplayTransition: boolean | undefined;
+  function canTransitionDisplay(): boolean {
     if (supportsDisplayTransition !== undefined)
       return supportsDisplayTransition;
     if (
@@ -68,16 +91,22 @@
     return supportsDisplayTransition;
   }
 
-  async function waitForExitAnimations(el) {
+  async function waitForExitAnimations(el: HTMLElement): Promise<void> {
     const animations = el.getAnimations?.() ?? [];
     if (animations.length === 0) return;
     await Promise.race([
       Promise.allSettled(animations.map((a) => a.finished)),
-      new Promise((resolve) => setTimeout(resolve, EXIT_ANIMATION_TIMEOUT_MS)),
+      new Promise<void>((resolve) =>
+        setTimeout(resolve, EXIT_ANIMATION_TIMEOUT_MS),
+      ),
     ]);
   }
 
-  async function hideElement(el, token, shouldNotify) {
+  async function hideElement(
+    el: HTMLElement,
+    token: number,
+    shouldNotify: boolean,
+  ): Promise<void> {
     if (el.hasAttribute("data-closed") && !el.hasAttribute("data-closing")) {
       if (shouldNotify && token === closeToken) {
         onAfterClose?.();
@@ -107,7 +136,7 @@
     }
   }
 
-  function showElement(el) {
+  function showElement(el: HTMLElement): void {
     el.inert = false;
     el.removeAttribute("inert");
     el.removeAttribute("data-closing");

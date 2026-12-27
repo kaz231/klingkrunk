@@ -1,15 +1,25 @@
-<script>
+<script lang="ts">
   import { useSvelteFlow } from "@xyflow/svelte";
+
+  type FitViewOptions = Parameters<
+    ReturnType<typeof useSvelteFlow>["fitView"]
+  >[0];
+
+  interface Props {
+    containerEl?: HTMLElement | null;
+    nodeIdsKey?: string;
+    fitViewOptions?: FitViewOptions | undefined;
+  }
 
   let {
     containerEl = null,
     nodeIdsKey = "",
     fitViewOptions = undefined,
-  } = $props();
+  }: Props = $props();
 
   const { fitView } = useSvelteFlow();
 
-  let previousNodeIdsKey;
+  let previousNodeIdsKey: string | undefined;
 
   $effect(() => {
     const el = containerEl;
@@ -19,7 +29,7 @@
     let lastHeight = el.clientHeight;
     let rafId = 0;
 
-    const scheduleFitView = () => {
+    const scheduleFitView = (): void => {
       if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         rafId = 0;

@@ -1,7 +1,7 @@
-<script>
-  import SvgIcon from "./SvgIcon.svelte";
+<script lang="ts">
+  import SvgIcon, { type IconProps } from "./SvgIcon.svelte";
 
-  let { class: className = "size-4", ...rest } = $props();
+  let { class: className = "size-4", ...rest }: IconProps = $props();
 </script>
 
 <SvgIcon

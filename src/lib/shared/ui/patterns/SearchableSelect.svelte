@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { tick } from "svelte";
   import Alert, { ALERT_SIZE, ALERT_VARIANT } from "../components/Alert.svelte";
   import Button, {
@@ -15,11 +15,43 @@
     resolveNextOptionIndex,
     SELECT_NAV_KEYS,
     syncFloatingSelectOverlay,
+    type SearchableSelectOption,
   } from "./searchableSelect.js";
 
   const supportsPopover =
     typeof HTMLElement !== "undefined" &&
     typeof HTMLElement.prototype.showPopover === "function";
+
+  interface Props {
+    id?: string | undefined;
+    value?: string;
+    options?: readonly SearchableSelectOption[];
+    filterOptions?: (
+      options: readonly SearchableSelectOption[],
+      query: string,
+    ) => SearchableSelectOption[];
+    loading?: boolean;
+    loadingText?: string;
+    error?: string;
+    disabled?: boolean;
+    floating?: boolean;
+    placeholder?: string;
+    searchPlaceholder?: string;
+    searchLabel?: string;
+    listboxLabel?: string;
+    emptyText?: string;
+    noMatchesText?: string;
+    ariaLabel?: string | undefined;
+    triggerTestId?: string | undefined;
+    panelTestId?: string | undefined;
+    searchInputTestId?: string | undefined;
+    loadingTestId?: string | undefined;
+    errorTestId?: string | undefined;
+    valueClass?: string;
+    class?: string;
+    onOpen?: (() => void) | undefined;
+    onSelect?: ((value: string) => void) | undefined;
+  }
 
   let {
     id = undefined,
@@ -47,7 +79,7 @@
     class: className = "",
     onOpen = undefined,
     onSelect = undefined,
-  } = $props();
+  }: Props = $props();
 
   const generatedId = $props.id();
   let resolvedId = $derived(id ?? `searchable-select-${generatedId}`);
@@ -58,10 +90,10 @@
   let query = $state("");
   let activeIndex = $state(-1);
 
-  let containerEl = $state(null);
-  let triggerEl = $state(null);
-  let panelEl = $state(null);
-  let searchInputEl = $state(null);
+  let containerEl = $state<HTMLElement | null>(null);
+  let triggerEl = $state<HTMLElement | null>(null);
+  let panelEl = $state<HTMLElement | null>(null);
+  let searchInputEl = $state<HTMLInputElement | null>(null);
 
   let selectedOption = $derived(
     options.find((opt) => opt.value === value) ?? null,
@@ -94,7 +126,7 @@
 
   $effect(() => {
     if (!open || !floating || !panelEl) return;
-    const updatePosition = () => {
+    const updatePosition = (): void => {
       syncFloatingSelectOverlay(panelEl, triggerEl);
     };
     updatePosition();
@@ -109,7 +141,7 @@
   $effect(() => {
     if (!open) return;
 
-    function handleOutsidePointer(event) {
+    function handleOutsidePointer(event: Event): void {
       const target = event.target;
       if (
         target instanceof Node &&
@@ -120,7 +152,7 @@
       close(false);
     }
 
-    function handleWindowKeydown(event) {
+    function handleWindowKeydown(event: KeyboardEvent): void {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -138,7 +170,7 @@
     };
   });
 
-  async function openDropdown() {
+  async function openDropdown(): Promise<void> {
     if (disabled || open) return;
     query = "";
     open = true;
@@ -150,7 +182,7 @@
     searchInputEl?.focus();
   }
 
-  function close(restoreFocus = false) {
+  function close(restoreFocus: boolean = false): void {
     if (!open) return;
     if (
       typeof panelEl?.hidePopover === "function" &&
@@ -170,7 +202,7 @@
     }
   }
 
-  function handleTriggerClick() {
+  function handleTriggerClick(): void {
     if (disabled) return;
     if (open) {
       close(false);
@@ -179,7 +211,7 @@
     }
   }
 
-  function handleTriggerKeydown(event) {
+  function handleTriggerKeydown(event: KeyboardEvent): void {
     if (disabled) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -191,17 +223,19 @@
     }
   }
 
-  function selectValue(nextValue) {
+  function selectValue(nextValue: string): void {
     if (disabled) return;
     onSelect?.(nextValue);
     close(true);
   }
 
-  function handleSearchInput(event) {
+  function handleSearchInput(
+    event: Event & { currentTarget: HTMLInputElement },
+  ): void {
     query = event.currentTarget.value;
   }
 
-  function handleSearchKeydown(event) {
+  function handleSearchKeydown(event: KeyboardEvent): void {
     if (event.key === "Tab") {
       close(false);
       return;

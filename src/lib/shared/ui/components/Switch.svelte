@@ -1,4 +1,13 @@
-<script>
+<script lang="ts">
+  interface Props {
+    checked?: boolean;
+    disabled?: boolean;
+    ariaLabel?: string | undefined;
+    class?: string;
+    onclick?: ((event: MouseEvent) => void) | undefined;
+    [key: string]: unknown;
+  }
+
   let {
     checked = false,
     disabled = false,
@@ -6,7 +15,7 @@
     class: className = "",
     onclick = undefined,
     ...rest
-  } = $props();
+  }: Props = $props();
 
   let isChecked = $derived(Boolean(checked));
 </script>

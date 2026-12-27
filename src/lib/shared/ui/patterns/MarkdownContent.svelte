@@ -1,5 +1,14 @@
-<script>
+<script lang="ts">
   import { renderMarkdownToHtml } from "$lib/shared/utils/markdown.js";
+  import type { MentionedFileInput } from "$lib/shared/utils/markdownFileLinks.js";
+
+  interface Props {
+    content?: string | null;
+    class?: string;
+    enableFileLinks?: boolean;
+    mentionedFiles?: readonly MentionedFileInput[] | null;
+    onFileClick?: ((filePath: string, fileLines?: string) => void) | undefined;
+  }
 
   let {
     content = "",
@@ -7,9 +16,9 @@
     enableFileLinks = false,
     mentionedFiles = [],
     onFileClick = undefined,
-  } = $props();
+  }: Props = $props();
 
-  let containerEl = $state(null);
+  let containerEl = $state<HTMLElement | null>(null);
   let fileLinksEnabled = $derived(
     Boolean(enableFileLinks || typeof onFileClick === "function"),
   );
@@ -23,7 +32,7 @@
   $effect(() => {
     const el = containerEl;
     if (!el || typeof onFileClick !== "function") return;
-    const handleClick = (event) => {
+    const handleClick = (event: MouseEvent): void => {
       if (event.defaultPrevented || event.button !== 0) return;
       const link =
         event.target instanceof Element
