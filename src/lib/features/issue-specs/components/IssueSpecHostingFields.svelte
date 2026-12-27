@@ -1,13 +1,36 @@
-<script>
+<script lang="ts">
   import { Alert, ALERT_SIZE, ALERT_VARIANT } from "$lib/ui";
   import {
     ISSUE_HOSTING,
+    type IssueHosting,
     isGithubHosting,
     isJiraHosting,
   } from "$lib/shared/utils/issueHosting.js";
+  import type { JiraIssueType, JiraProject } from "../types.js";
+
+  interface Props {
+    issueHosting?: IssueHosting;
+    jiraProjectKey?: string;
+    jiraIssueType?: string;
+    githubRepo?: string;
+    labelsText?: string;
+    lockProjectContext?: boolean;
+    atlassianConnected?: boolean;
+    atlassianHasWriteScope?: boolean;
+    githubConnected?: boolean;
+    jiraProjects?: JiraProject[];
+    loadingJiraProjects?: boolean;
+    jiraProjectsError?: string;
+    jiraIssueTypes?: JiraIssueType[];
+    loadingJiraTypes?: boolean;
+    jiraTypesError?: string;
+    detectingRepo?: boolean;
+    onRefreshJiraProjects?: () => void;
+    onOpenSettings?: () => void;
+  }
 
   let {
-    issueHosting = $bindable(ISSUE_HOSTING.JIRA),
+    issueHosting = $bindable<IssueHosting>(ISSUE_HOSTING.JIRA),
     jiraProjectKey = $bindable(""),
     jiraIssueType = $bindable(""),
     githubRepo = $bindable(""),
@@ -25,7 +48,7 @@
     detectingRepo = false,
     onRefreshJiraProjects,
     onOpenSettings,
-  } = $props();
+  }: Props = $props();
 
   let showHostingWarning = $derived(
     (isJiraHosting(issueHosting) &&

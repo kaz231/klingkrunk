@@ -1,7 +1,19 @@
-<script>
+<script lang="ts">
   import { Button, BUTTON_VARIANT, Dialog } from "$lib/ui";
 
-  let { open = false, confirming = false, onConfirm, onClose } = $props();
+  interface Props {
+    open?: boolean;
+    confirming?: boolean;
+    onConfirm?: () => void;
+    onClose?: () => void;
+  }
+
+  let {
+    open = false,
+    confirming = false,
+    onConfirm,
+    onClose,
+  }: Props = $props();
 </script>
 
 <Dialog

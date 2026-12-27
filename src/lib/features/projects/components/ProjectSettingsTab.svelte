@@ -1,4 +1,8 @@
-<script>
+<script lang="ts">
+  import type {
+    GithubAccountStatus,
+    SlackAccountStatus,
+  } from "$lib/features/connectors";
   import {
     Alert,
     ALERT_SIZE,
@@ -11,14 +15,23 @@
     buildOrchestratorModelOptions,
     decodeOrchestratorModelValue,
     resolveProjectOrchestratorSettings,
+    type DynamicModelsByAgent,
   } from "$lib/shared/utils/codingAgents.js";
   import {
     ISSUE_SOURCE_OPTIONS,
     isJiraHosting,
     normalizeIssueSource,
+    type IssueHosting,
   } from "$lib/shared/utils/issueHosting.js";
   import { formatSlackAccountOptionLabel } from "../projectPageHelpers.js";
   import { ProjectName } from "../projectName.js";
+  import type { Project, ProjectOrchestratorSettings } from "../types.js";
+
+  export interface ProjectWorkflowOption {
+    id: number;
+    name: string;
+    is_default?: boolean;
+  }
 
   const baseId = $props.id();
   const projectNameInputId = `${baseId}-project-name`;
@@ -28,6 +41,38 @@
   const orchestratorWorkflowSelectId = `${baseId}-orchestrator-workflow`;
   const githubSelectId = `${baseId}-github`;
   const slackSelectId = `${baseId}-slack`;
+
+  interface Props {
+    project?: Project | null;
+    projectName?: string;
+    issueSource?: IssueHosting;
+    jiraJql?: string;
+    githubAccounts?: readonly GithubAccountStatus[];
+    slackAccounts?: readonly SlackAccountStatus[];
+    workflows?: readonly ProjectWorkflowOption[];
+    loadingWorkflows?: boolean;
+    agentModels?: DynamicModelsByAgent;
+    savingProjectName?: boolean;
+    projectNameError?: string;
+    savingIssueSource?: boolean;
+    issueSourceError?: string;
+    savingJiraJql?: boolean;
+    jiraJqlError?: string;
+    savingOrchestratorSettings?: boolean;
+    orchestratorSettingsError?: string;
+    savingGithub?: boolean;
+    savingSlack?: boolean;
+    connectorError?: string;
+    onProjectNameSave?: (name: string) => void;
+    onIssueSourceChange?: (issueSource: IssueHosting) => void;
+    onJiraJqlSave?: (jiraJql: string) => void;
+    onOrchestratorSettingsChange?: (
+      settings: ProjectOrchestratorSettings,
+    ) => void;
+    onAssignGithubAccount?: (connectorId: string | null) => void;
+    onAssignSlackAccount?: (connectorId: string | null) => void;
+    onOpenSettings?: () => void;
+  }
 
   let {
     project = null,
@@ -50,25 +95,29 @@
     savingGithub = false,
     savingSlack = false,
     connectorError = "",
-    onProjectNameSave,
-    onIssueSourceChange,
-    onJiraJqlSave,
-    onOrchestratorSettingsChange,
-    onAssignGithubAccount,
-    onAssignSlackAccount,
-    onOpenSettings,
-  } = $props();
+    onProjectNameSave = undefined,
+    onIssueSourceChange = undefined,
+    onJiraJqlSave = undefined,
+    onOrchestratorSettingsChange = undefined,
+    onAssignGithubAccount = undefined,
+    onAssignSlackAccount = undefined,
+    onOpenSettings = undefined,
+  }: Props = $props();
 
-  let issueSourceSelectEl = $state(null);
-  let orchestratorModelSelectEl = $state(null);
-  let orchestratorWorkflowSelectEl = $state(null);
-  let githubSelectEl = $state(null);
-  let slackSelectEl = $state(null);
+  interface SelectElementRef {
+    value: string;
+  }
+
+  let issueSourceSelectEl = $state<SelectElementRef | null>(null);
+  let orchestratorModelSelectEl = $state<SelectElementRef | null>(null);
+  let orchestratorWorkflowSelectEl = $state<SelectElementRef | null>(null);
+  let githubSelectEl = $state<SelectElementRef | null>(null);
+  let slackSelectEl = $state<SelectElementRef | null>(null);
   let projectNameDraft = $state("");
-  let lastSyncedNameProjectId = null;
+  let lastSyncedNameProjectId: number | null = null;
   let lastSyncedSavedName = "";
   let jiraJqlDraft = $state("");
-  let lastSyncedProjectId = null;
+  let lastSyncedProjectId: number | null = null;
   let lastSyncedSavedJql = "";
 
   let orchestratorSettings = $derived(

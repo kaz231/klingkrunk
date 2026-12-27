@@ -1,5 +1,6 @@
-<script>
+<script lang="ts">
   import { onDestroy, untrack } from "svelte";
+  import type { GithubAccountStatus } from "$lib/features/connectors";
   import {
     Alert,
     ALERT_SIZE,
@@ -14,14 +15,52 @@
   } from "$lib/ui";
   import { onIssueDraftProgress } from "../subscriptions.js";
   import { cancelIssueDraft, refineIssueDraft } from "../api.js";
+  import type { ProgressLogEntry } from "../issueSpecDrafts.js";
   import { resolveActionErrorMessage } from "$lib/shared/utils/asyncAction.js";
   import { formatAgentLabel } from "$lib/shared/utils/codingAgents.js";
   import IssueDraftProgressCard from "./IssueDraftProgressCard.svelte";
   import {
+    type FetchIssueDetailsForRefinementIssue,
+    type RefinedIssueDetails,
     fetchIssueDetailsForRefinement,
     getMcpBlockedReason,
     makeDraftRequestId,
   } from "../specRunner.js";
+  import type { IssueSpec, RefinedIssueDraft } from "../types.js";
+
+  export type RefineIssueSpecSummary = Partial<IssueSpec> &
+    Pick<IssueSpec, "id" | "title">;
+
+  interface Props {
+    open?: boolean;
+    issue?: FetchIssueDetailsForRefinementIssue | null;
+    project?: { id?: number | null; path?: string | null } | null;
+    isJira?: boolean;
+    matchingSpecs?: readonly RefineIssueSpecSummary[];
+    atlassianConnected?: boolean;
+    atlassianHasWriteScope?: boolean;
+    githubConnected?: boolean;
+    resolvedGithubAccount?:
+      | GithubAccountStatus
+      | { id?: string | null; scope?: string | null }
+      | null;
+    onClose?: () => void;
+    onOpenSettings?: () => void;
+    onOpenSpecs?: () => void;
+    onNoChanges?: (payload: {
+      issueKey: string;
+      issue: FetchIssueDetailsForRefinementIssue;
+    }) => void;
+    onNeedsRefinement?: (payload: {
+      spec: RefineIssueSpecSummary;
+      editIssue: RefinedIssueDetails;
+      refinedDraft: RefinedIssueDraft;
+    }) => void;
+    fetchIssueDetails?: typeof fetchIssueDetailsForRefinement;
+    runRefineIssue?: typeof refineIssueDraft;
+    cancelRefineIssue?: typeof cancelIssueDraft;
+    listenRefineProgress?: typeof onIssueDraftProgress;
+  }
 
   const specSelectId = $props.id();
 
@@ -44,19 +83,19 @@
     runRefineIssue = refineIssueDraft,
     cancelRefineIssue = cancelIssueDraft,
     listenRefineProgress = onIssueDraftProgress,
-  } = $props();
+  }: Props = $props();
 
-  let selectedSpecId = $state(null);
+  let selectedSpecId = $state<number | null>(null);
   let refining = $state(false);
-  let activeRequestId = $state(null);
+  let activeRequestId = $state<string | null>(null);
   let phaseMessage = $state("");
-  let progressLog = $state([]);
+  let progressLog = $state<ProgressLogEntry[]>([]);
   let showProgressDetails = $state(true);
   let errorMsg = $state("");
   let refineEpoch = 0;
-  let inFlightRequestId = null;
+  let inFlightRequestId: string | null = null;
   let disposed = false;
-  let lastOpenedIssueKey = null;
+  let lastOpenedIssueKey: string | null = null;
 
   let selectedSpec = $derived(
     matchingSpecs.find((s) => s.id === selectedSpecId) ??
@@ -65,7 +104,10 @@
   );
   let mcpBlockedReason = $derived(
     getMcpBlockedReason({
-      spec: selectedSpec,
+      spec:
+        selectedSpec && selectedSpec.issue_hosting
+          ? { issue_hosting: selectedSpec.issue_hosting }
+          : null,
       atlassianConnected,
       atlassianHasWriteScope,
       githubConnected,
@@ -83,7 +125,7 @@
       : "Untitled issue",
   );
 
-  async function cancelInFlightRefinement() {
+  async function cancelInFlightRefinement(): Promise<void> {
     refineEpoch += 1;
     const reqId = inFlightRequestId;
     inFlightRequestId = null;
@@ -141,7 +183,7 @@
     });
   });
 
-  async function handleStartRefinement() {
+  async function handleStartRefinement(): Promise<void> {
     if (!issue || !selectedSpec || refining || mcpBlockedReason) return;
 
     const epoch = ++refineEpoch;
@@ -206,7 +248,7 @@
     }
   }
 
-  async function handleCancelClick() {
+  async function handleCancelClick(): Promise<void> {
     if (refining) {
       await cancelInFlightRefinement();
       return;
@@ -214,7 +256,7 @@
     onClose?.();
   }
 
-  function handleDialogClose() {
+  function handleDialogClose(): void {
     if (refining) {
       void cancelInFlightRefinement();
     }
@@ -284,7 +326,7 @@
         >
           {#each matchingSpecs as spec (spec.id)}
             <option value={spec.id}>
-              {spec.title} ({formatAgentLabel(spec.agent_id)})
+              {spec.title} ({formatAgentLabel(spec.agent_id ?? "")})
             </option>
           {/each}
         </select>

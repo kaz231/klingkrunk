@@ -1,4 +1,5 @@
-<script>
+<script lang="ts">
+  import type { ComponentProps } from "svelte";
   import {
     Alert,
     ALERT_SIZE,
@@ -12,18 +13,96 @@
   } from "$lib/ui";
   import ProjectIssueDetailDrawer from "./ProjectIssueDetailDrawer.svelte";
   import ProjectIssuesList from "./ProjectIssuesList.svelte";
-  import { RefineIssueDialog } from "$lib/features/issue-specs";
+  import {
+    RefineIssueDialog,
+    type FetchIssueDetailsForRefinementIssue,
+    type RefinedIssueDetails,
+    type RefinedIssueDraft,
+  } from "$lib/features/issue-specs";
   import {
     getAtlassianIssue,
     getGithubIssue,
     getGithubIssueSubtasks,
     searchAtlassianIssues,
     searchGithubIssues,
+    type GetGithubIssueParams,
+    type GithubAccountStatus,
+    type GithubIssueDetail,
+    type GithubIssueSummary,
+    type JiraIssueDetail,
+    type JiraIssueSummary,
   } from "$lib/features/connectors";
   import { detectProjectGithubRepo } from "../api.js";
-  import { createProjectIssuesController } from "../state/projectIssuesController.svelte.js";
+  import {
+    createProjectIssuesController,
+    type LoadGithubIssuesParams,
+    type LoadGithubIssueSubtasksParams,
+    type ProjectIssueSpecSummary,
+    type ProjectIssuesConnectorStatus,
+  } from "../state/projectIssuesController.svelte.js";
+  import type {
+    CreatedProjectIssueInput,
+    FormattedProjectIssueItem,
+    GroupedProjectIssueItem,
+    TaskMatchList,
+  } from "../projectPageHelpers.js";
+  import type { Project } from "../types.js";
 
   const assignedFilterId = $props.id();
+
+  interface Props {
+    project?: Project | null;
+    tasks?: TaskMatchList;
+    issueSpecs?: readonly ProjectIssueSpecSummary[];
+    connectorStatus?: ProjectIssuesConnectorStatus | null;
+    resolvedGithubAccount?: GithubAccountStatus | null;
+    orchestratorError?: string;
+    startingOrchestratorKey?: string | null;
+    refreshTrigger?: number;
+    createdIssues?: readonly CreatedProjectIssueInput[];
+    onCreatedIssuesIndexed?: ((keys: string[]) => void) | undefined;
+    onOpenTask?: (taskId: number | null) => void;
+    onRunWorkflow?: (issue: FormattedProjectIssueItem["issue"]) => void;
+    onRunOrchestrator?: (
+      item: GroupedProjectIssueItem<FormattedProjectIssueItem>,
+    ) => void;
+    onOpenSettings?: () => void;
+    onOpenSpecs?: () => void;
+    onRefineNoChanges?: (payload: {
+      issueKey: string;
+      issue: FetchIssueDetailsForRefinementIssue;
+    }) => void;
+    onStartIssueEdit?: (payload: {
+      spec: ProjectIssueSpecSummary;
+      editIssue: RefinedIssueDetails;
+      refinedDraft: RefinedIssueDraft;
+    }) => void;
+    detectGithubRepo?: (path: string) => Promise<[string, string] | null>;
+    loadGithubIssues?: (
+      params: LoadGithubIssuesParams,
+    ) => Promise<GithubIssueSummary[]>;
+    loadGithubIssueSubtasks?: (
+      params: LoadGithubIssueSubtasksParams,
+    ) => Promise<GithubIssueSummary[]>;
+    loadGithubIssueDetail?: (
+      params: GetGithubIssueParams,
+    ) => Promise<GithubIssueDetail | null>;
+    loadJiraIssues?: (
+      jql: string,
+      maxResults: number,
+    ) => Promise<JiraIssueSummary[]>;
+    loadJiraIssueDetail?: (issueKey: string) => Promise<JiraIssueDetail | null>;
+    fetchIssueDetails?: ComponentProps<
+      typeof RefineIssueDialog
+    >["fetchIssueDetails"];
+    runRefineIssue?: ComponentProps<typeof RefineIssueDialog>["runRefineIssue"];
+    cancelRefineIssue?: ComponentProps<
+      typeof RefineIssueDialog
+    >["cancelRefineIssue"];
+    listenRefineProgress?: ComponentProps<
+      typeof RefineIssueDialog
+    >["listenRefineProgress"];
+  }
 
   let {
     project = null,
@@ -36,13 +115,13 @@
     refreshTrigger = 0,
     createdIssues = [],
     onCreatedIssuesIndexed = undefined,
-    onOpenTask,
-    onRunWorkflow,
-    onRunOrchestrator,
-    onOpenSettings,
-    onOpenSpecs,
-    onRefineNoChanges,
-    onStartIssueEdit,
+    onOpenTask = undefined,
+    onRunWorkflow = undefined,
+    onRunOrchestrator = undefined,
+    onOpenSettings = undefined,
+    onOpenSpecs = undefined,
+    onRefineNoChanges = undefined,
+    onStartIssueEdit = undefined,
     detectGithubRepo = detectProjectGithubRepo,
     loadGithubIssues = searchGithubIssues,
     loadGithubIssueSubtasks = getGithubIssueSubtasks,
@@ -53,7 +132,7 @@
     runRefineIssue = undefined,
     cancelRefineIssue = undefined,
     listenRefineProgress = undefined,
-  } = $props();
+  }: Props = $props();
 
   const controller = createProjectIssuesController({
     getProject: () => project,

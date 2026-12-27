@@ -1,18 +1,19 @@
-<script module>
+<script module lang="ts">
   import { PROJECT_GIT_STATUS } from "../projectPageHelpers.js";
 
   const BRANCH_TRIGGER_BASE_CLASSES =
     "gap-ui-1-5 rounded-ui-full border px-ui-2-5 py-0.5 text-ui-xs font-medium";
 
-  const BRANCH_TRIGGER_VARIANT_CLASSES = Object.freeze({
-    [PROJECT_GIT_STATUS.BRANCH]:
-      "border-border-default bg-surface-base text-text-primary enabled:hover:border-border-strong enabled:hover:bg-surface-elevated aria-expanded:border-border-strong aria-expanded:bg-surface-elevated",
-    [PROJECT_GIT_STATUS.DETACHED]:
-      "border-status-warning-border bg-status-warning-subtle text-status-warning-text enabled:hover:bg-status-warning/20 aria-expanded:bg-status-warning/20",
-  });
+  const BRANCH_TRIGGER_VARIANT_CLASSES: Readonly<Record<string, string>> =
+    Object.freeze({
+      [PROJECT_GIT_STATUS.BRANCH]:
+        "border-border-default bg-surface-base text-text-primary enabled:hover:border-border-strong enabled:hover:bg-surface-elevated aria-expanded:border-border-strong aria-expanded:bg-surface-elevated",
+      [PROJECT_GIT_STATUS.DETACHED]:
+        "border-status-warning-border bg-status-warning-subtle text-status-warning-text enabled:hover:bg-status-warning/20 aria-expanded:bg-status-warning/20",
+    });
 </script>
 
-<script>
+<script lang="ts">
   import {
     ACTION_MENU_ALIGN,
     ActionMenu,
@@ -28,12 +29,44 @@
     ListBulletIcon,
     VsCodeIcon,
   } from "$lib/ui";
-  import { parseGithubRepoPair } from "$lib/shared/utils/issueHosting.js";
+  import {
+    parseGithubRepoPair,
+    type GithubOwnerRepo,
+  } from "$lib/shared/utils/issueHosting.js";
   import ProjectGitControls from "./ProjectGitControls.svelte";
   import {
     buildLocalBranchMenuItems,
     buildProjectActionMenuItems,
+    type ProjectPageInfo,
   } from "../projectPageHelpers.js";
+  import type { Project, PullStatus } from "../types.js";
+
+  interface Props {
+    project?: Project | null;
+    info: ProjectPageInfo;
+    localBranches?: string[];
+    pullStatus?: PullStatus | null;
+    checkingSync?: boolean;
+    switchingBranch?: boolean;
+    pullingBranch?: boolean;
+    gitActionError?: string;
+    deletingProject?: boolean;
+    deleteError?: string;
+    vscodeAvailable?: boolean;
+    openingInVscode?: boolean;
+    vscodeError?: string;
+    githubRepo?: readonly [string, string] | null;
+    openingGithubRepo?: boolean;
+    githubRepoError?: string;
+    onBack?: () => void;
+    onOpenWorkflows?: (project: Project | null) => void;
+    onOpenFolder?: (path: string) => void;
+    onOpenInVscode?: (path: string) => void;
+    onOpenGithubRepo?: (repo: GithubOwnerRepo) => void;
+    onSwitchBranch?: (branch: string) => void;
+    onPullBranch?: () => void;
+    onDeleteProject?: () => void;
+  }
 
   let {
     project = null,
@@ -52,15 +85,15 @@
     githubRepo = null,
     openingGithubRepo = false,
     githubRepoError = "",
-    onBack,
-    onOpenWorkflows,
-    onOpenFolder,
-    onOpenInVscode,
-    onOpenGithubRepo,
-    onSwitchBranch,
-    onPullBranch,
-    onDeleteProject,
-  } = $props();
+    onBack = undefined,
+    onOpenWorkflows = undefined,
+    onOpenFolder = undefined,
+    onOpenInVscode = undefined,
+    onOpenGithubRepo = undefined,
+    onSwitchBranch = undefined,
+    onPullBranch = undefined,
+    onDeleteProject = undefined,
+  }: Props = $props();
 
   let projectId = $derived(project?.id ?? null);
   let parsedGithubRepo = $derived(
@@ -87,7 +120,7 @@
     }),
   );
 
-  function handleBranchSelect(nextBranch) {
+  function handleBranchSelect(nextBranch: string): void {
     if (
       !projectId ||
       !nextBranch ||

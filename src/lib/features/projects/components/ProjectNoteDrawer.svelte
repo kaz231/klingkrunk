@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { tick, untrack } from "svelte";
   import {
     Alert,
@@ -15,8 +15,23 @@
     formatRelativeTime,
   } from "$lib/shared/utils/date.js";
   import { EMPTY_PROJECT_NOTE_PLACEHOLDER } from "../projectNotes.js";
+  import type { ProjectNote } from "../types.js";
 
   const editorTextareaId = $props.id();
+
+  interface Props {
+    open?: boolean;
+    note?: ProjectNote | null;
+    editing?: boolean;
+    saving?: boolean;
+    error?: string;
+    now?: number;
+    onClose?: () => void;
+    onAfterClose?: (() => void) | undefined;
+    onStartEdit?: () => void;
+    onCancelEdit?: () => void;
+    onSave?: (content: string) => void;
+  }
 
   let {
     open = false,
@@ -25,15 +40,15 @@
     saving = false,
     error = "",
     now = Date.now(),
-    onClose,
+    onClose = undefined,
     onAfterClose = undefined,
-    onStartEdit,
-    onCancelEdit,
-    onSave,
-  } = $props();
+    onStartEdit = undefined,
+    onCancelEdit = undefined,
+    onSave = undefined,
+  }: Props = $props();
 
   let draftContent = $state(untrack(() => note?.content ?? ""));
-  let textareaEl = $state(null);
+  let textareaEl = $state<HTMLTextAreaElement | null>(null);
 
   $effect(() => {
     const noteId = note?.id ?? null;
@@ -51,7 +66,7 @@
     }
   });
 
-  function handleMarkdownClick(event) {
+  function handleMarkdownClick(event: MouseEvent): void {
     if (saving || !note) return;
     if (event.target instanceof Element && event.target.closest("a")) {
       return;
@@ -59,7 +74,7 @@
     onStartEdit?.();
   }
 
-  function handleMarkdownKeydown(event) {
+  function handleMarkdownKeydown(event: KeyboardEvent): void {
     if (saving || !note) return;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
@@ -67,7 +82,7 @@
     }
   }
 
-  function handleTextareaKeydown(event) {
+  function handleTextareaKeydown(event: KeyboardEvent): void {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       if (!saving) {
@@ -84,7 +99,7 @@
     }
   }
 
-  function handleFormSubmit(event) {
+  function handleFormSubmit(event: Event): void {
     event.preventDefault();
     if (!saving) {
       onSave?.(draftContent);

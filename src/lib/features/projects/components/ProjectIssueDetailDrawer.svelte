@@ -1,4 +1,8 @@
-<script>
+<script lang="ts">
+  import type {
+    GithubIssueDetail,
+    JiraIssueDetail,
+  } from "$lib/features/connectors";
   import {
     Alert,
     ALERT_SIZE,
@@ -22,7 +26,20 @@
     GITHUB_ISSUE_FALLBACK,
     JIRA_ISSUE_FALLBACK,
     resolveProjectIssueStatusBadgeVariant,
+    type FormattedProjectIssueItem,
   } from "../projectPageHelpers.js";
+
+  interface Props {
+    open?: boolean;
+    isJira?: boolean;
+    selectedItem?: FormattedProjectIssueItem | null;
+    detail?: GithubIssueDetail | JiraIssueDetail | null;
+    loading?: boolean;
+    error?: string;
+    onClose?: () => void;
+    onAfterClose?: (() => void) | undefined;
+    onRetry?: (() => void) | undefined;
+  }
 
   let {
     open = false,
@@ -31,10 +48,10 @@
     detail = null,
     loading = false,
     error = "",
-    onClose,
+    onClose = undefined,
     onAfterClose = undefined,
     onRetry = undefined,
-  } = $props();
+  }: Props = $props();
 
   let displayKey = $derived(detail?.key || selectedItem?.key || "");
   let drawerTitle = $derived(
@@ -53,6 +70,11 @@
     Array.isArray(detail?.comments) ? detail.comments : [],
   );
   let labels = $derived(Array.isArray(detail?.labels) ? detail.labels : []);
+  let detailRepo = $derived(
+    detail && "repo" in detail && typeof detail.repo === "string"
+      ? detail.repo
+      : null,
+  );
 </script>
 
 <SideDrawer
@@ -169,11 +191,11 @@
             </dd>
           </div>
         {/if}
-        {#if detail.repo}
+        {#if detailRepo}
           <div>
             <dt class="text-text-subtle">Repository</dt>
             <dd class="mt-0.5 truncate font-ui-mono text-text-primary">
-              {detail.repo}
+              {detailRepo}
             </dd>
           </div>
         {/if}

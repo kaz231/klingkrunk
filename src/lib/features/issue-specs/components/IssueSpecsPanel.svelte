@@ -1,33 +1,75 @@
-<script module>
+<script module lang="ts">
   export const ISSUE_SPECS_PANEL_MODE = Object.freeze({
     RUN: "run",
     CREATE: "create",
     EDIT: "edit",
-  });
+  } as const);
 </script>
 
-<script>
+<script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
+  import type {
+    ConnectorStatus,
+    GithubAccountStatus,
+  } from "$lib/features/connectors";
+  import { isConnectorConnected } from "$lib/features/connectors";
+  import type { Project } from "$lib/features/projects";
   import {
     detectCodingAgents,
     listCodingAgentModels,
   } from "$lib/features/workflows";
   import { APP_VIEW } from "$lib/shared/state/appViews.js";
-  import { loadDynamicAgentModels } from "$lib/shared/utils/codingAgents.js";
-  import { isConnectorConnected } from "$lib/features/connectors";
   import {
     beforeNavigate,
     getRouterContext,
   } from "$lib/shared/state/router.js";
-  import { createRouterStore } from "$lib/shared/state/routerStore.svelte.js";
+  import {
+    createRouterStore,
+    type NavigateOptions,
+  } from "$lib/shared/state/routerStore.svelte.js";
+  import {
+    type DetectedCodingAgent,
+    type DynamicModelsByAgent,
+    loadDynamicAgentModels,
+  } from "$lib/shared/utils/codingAgents.js";
+  import { BUTTON_SIZE, BUTTON_VARIANT, Button } from "$lib/ui";
+  import { duplicateIssueSpecRequest } from "../specDuplication.js";
+  import type { CreatedIssueForSpecResult } from "../specRunner.js";
+  import type {
+    IssueSpec,
+    IssueSpecInput,
+    IssueSpecsPanelMode,
+  } from "../types.js";
   import ConfirmExitDialog from "./ConfirmExitDialog.svelte";
   import IssueSpecEditor from "./IssueSpecEditor.svelte";
   import IssueSpecListSidebar from "./IssueSpecListSidebar.svelte";
   import IssueSpecRunnerPage from "./IssueSpecRunnerPage.svelte";
-  import { duplicateIssueSpecRequest } from "../specDuplication.js";
-  import { BUTTON_SIZE, BUTTON_VARIANT, Button } from "$lib/ui";
 
   const PANEL_MODE = ISSUE_SPECS_PANEL_MODE;
+
+  interface Props {
+    specs?: IssueSpec[];
+    loading?: boolean;
+    error?: string;
+    projects?: Project[];
+    connectorStatus?:
+      (ConnectorStatus & { has_jira_write_scope?: boolean }) | null;
+    githubAccounts?: GithubAccountStatus[];
+    onCreateSpec?: (input: IssueSpecInput) => Promise<IssueSpec>;
+    onUpdateSpec?: (id: number, input: IssueSpecInput) => Promise<IssueSpec>;
+    onDeleteSpec?: (id: number) => Promise<unknown>;
+    onOpenSettings?: () => void;
+    onIssueCreated?: (issue: CreatedIssueForSpecResult) => void;
+    checkVscodeAvailable?: () => Promise<boolean>;
+    openFileInVscode?: (
+      projectPath: string,
+      filePath: string,
+    ) => Promise<unknown>;
+    revealFileInFinder?: (
+      projectPath: string,
+      filePath: string,
+    ) => Promise<unknown>;
+  }
 
   let {
     specs = [],
@@ -44,7 +86,7 @@
     checkVscodeAvailable = undefined,
     openFileInVscode = undefined,
     revealFileInFinder = undefined,
-  } = $props();
+  }: Props = $props();
 
   const router =
     getRouterContext() ??
@@ -53,12 +95,17 @@
       params: { specId: null, mode: PANEL_MODE.RUN },
     });
 
+  interface RunnerPageHandle {
+    hasActiveWork?: () => boolean;
+    cancelActiveGeneration?: () => Promise<void>;
+  }
+
   let saving = $state(false);
   let duplicateError = $state("");
-  let detectedAgents = $state([]);
-  let agentModels = $state({});
-  let runnerRef = $state(null);
-  let pendingProceed = $state(null);
+  let detectedAgents = $state<DetectedCodingAgent[]>([]);
+  let agentModels = $state<DynamicModelsByAgent>({});
+  let runnerRef = $state<RunnerPageHandle | null>(null);
+  let pendingProceed = $state<(() => void) | null>(null);
   let confirmingExit = $state(false);
   let disposed = false;
 
@@ -71,8 +118,12 @@
   let routeParams = $derived(
     router.view === APP_VIEW.ISSUE_SPECS ? router.params : {},
   );
-  let selectedSpecId = $derived(routeParams.specId ?? null);
-  let mode = $derived(routeParams.mode ?? PANEL_MODE.RUN);
+  let selectedSpecId = $derived(
+    (routeParams.specId as number | null | undefined) ?? null,
+  );
+  let mode = $derived(
+    (routeParams.mode as IssueSpecsPanelMode | undefined) ?? PANEL_MODE.RUN,
+  );
 
   let atlassianConnected = $derived(isConnectorConnected(connectorStatus));
   let atlassianHasWriteScope = $derived(
@@ -102,7 +153,7 @@
     }
   });
 
-  function isRunnerGuarded() {
+  function isRunnerGuarded(): boolean {
     return (
       mode === PANEL_MODE.RUN &&
       Boolean(selectedSpec) &&
@@ -110,7 +161,10 @@
     );
   }
 
-  function navigateIssueSpecs(params, options) {
+  function navigateIssueSpecs(
+    params: { specId?: number | null; mode?: IssueSpecsPanelMode },
+    options?: NavigateOptions,
+  ): void {
     router.navigate({ view: APP_VIEW.ISSUE_SPECS, params }, options);
   }
 
@@ -121,8 +175,12 @@
     }
     if (!isRunnerGuarded()) return;
 
-    const targetMode = to.params.mode ?? PANEL_MODE.RUN;
-    const targetSpecId = to.params.specId ?? selectedSpec?.id ?? null;
+    const targetMode =
+      (to.params.mode as IssueSpecsPanelMode | undefined) ?? PANEL_MODE.RUN;
+    const targetSpecId =
+      (to.params.specId as number | null | undefined) ??
+      selectedSpec?.id ??
+      null;
     if (
       to.view === APP_VIEW.ISSUE_SPECS &&
       targetMode === PANEL_MODE.RUN &&
@@ -135,13 +193,13 @@
     pendingProceed = proceed;
   }, router);
 
-  function selectSpec(id) {
+  function selectSpec(id: number): void {
     duplicateError = "";
     if (mode === PANEL_MODE.RUN && selectedSpec?.id === id) return;
     navigateIssueSpecs({ specId: id, mode: PANEL_MODE.RUN });
   }
 
-  function openCreateEditor() {
+  function openCreateEditor(): void {
     duplicateError = "";
     if (mode === PANEL_MODE.CREATE) return;
     navigateIssueSpecs({
@@ -150,7 +208,7 @@
     });
   }
 
-  async function handleDuplicate(item) {
+  async function handleDuplicate(item: IssueSpec): Promise<void> {
     if (!item || saving || typeof onCreateSpec !== "function") return;
     duplicateError = "";
     saving = true;
@@ -172,7 +230,7 @@
     }
   }
 
-  async function handleConfirmExit() {
+  async function handleConfirmExit(): Promise<void> {
     if (confirmingExit) return;
     const proceed = pendingProceed;
     confirmingExit = true;
@@ -187,11 +245,11 @@
     proceed?.();
   }
 
-  async function handleSave(input) {
+  async function handleSave(input: IssueSpecInput): Promise<void> {
     duplicateError = "";
     saving = true;
     try {
-      let savedSpecId = null;
+      let savedSpecId: number | null = null;
       if (mode === PANEL_MODE.EDIT && selectedSpec) {
         const updated = await onUpdateSpec?.(selectedSpec.id, input);
         savedSpecId = updated?.id ?? selectedSpec.id;
@@ -208,7 +266,7 @@
     }
   }
 
-  async function handleDelete(id) {
+  async function handleDelete(id: number): Promise<void> {
     duplicateError = "";
     await onDeleteSpec?.(id);
     const nextSpecId = selectedSpecId === id ? null : selectedSpecId;

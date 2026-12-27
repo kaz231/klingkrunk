@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { untrack } from "svelte";
   import {
     Badge,
@@ -10,6 +10,30 @@
     ChevronRightIcon,
     MarkdownContent,
   } from "$lib/ui";
+  import type {
+    DraftMentionedFile,
+    GeneratedIssueDraft,
+    RefinedIssueDraft,
+    SubtaskDraft,
+  } from "../types.js";
+
+  interface Props {
+    draft?: GeneratedIssueDraft | RefinedIssueDraft | null;
+    splitSubtasks?: boolean;
+    isEditMode?: boolean;
+    editIssueKey?: string;
+    draftTitle?: string;
+    draftDescription?: string;
+    draftSubtasks?: SubtaskDraft[];
+    draftFiles?: DraftMentionedFile[];
+    regenFeedback?: string;
+    creating?: boolean;
+    mcpBlocked?: boolean;
+    onFileClick?: (filePath: string, fileLines?: string | null) => void;
+    onRegenerate?: () => void;
+    onDiscard?: () => void;
+    onApprove?: () => void;
+  }
 
   const uid = $props.id();
   const mainPanelId = `${uid}-main-panel`;
@@ -31,18 +55,18 @@
     onRegenerate,
     onDiscard,
     onApprove,
-  } = $props();
+  }: Props = $props();
 
   let mentionedFiles = $derived(
     Array.isArray(draftFiles) && draftFiles.length > 0
       ? draftFiles
-      : Array.isArray(draft?.files)
+      : draft && "files" in draft && Array.isArray(draft.files)
         ? draft.files
         : [],
   );
 
   let mainExpanded = $state(true);
-  let expandedSubtasks = $state({});
+  let expandedSubtasks = $state<Record<number, boolean>>({});
   let lastDraftRef = untrack(() => draft);
   let showSplitSubtasks = $derived(!isEditMode && splitSubtasks);
 
@@ -55,7 +79,7 @@
     }
   });
 
-  function toggleSubtask(index) {
+  function toggleSubtask(index: number): void {
     expandedSubtasks = {
       ...expandedSubtasks,
       [index]: !expandedSubtasks[index],

@@ -1,6 +1,16 @@
-<script>
+<script lang="ts">
   import { Button, BUTTON_SIZE, RefreshIcon, Tooltip } from "$lib/ui";
   import { resolveProjectSyncButtonState } from "../projectPageHelpers.js";
+  import type { PullStatus } from "../types.js";
+
+  interface Props {
+    projectId?: number | null;
+    pullStatus?: PullStatus | null;
+    checkingSync?: boolean;
+    switchingBranch?: boolean;
+    pullingBranch?: boolean;
+    onPullBranch?: () => void;
+  }
 
   let {
     projectId = null,
@@ -8,8 +18,8 @@
     checkingSync = false,
     switchingBranch = false,
     pullingBranch = false,
-    onPullBranch,
-  } = $props();
+    onPullBranch = undefined,
+  }: Props = $props();
 
   let syncState = $derived(
     resolveProjectSyncButtonState({

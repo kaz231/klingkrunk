@@ -1,5 +1,15 @@
-<script>
+<script lang="ts">
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
+  import type { ProgressLogEntry } from "../issueSpecDrafts.js";
+
+  interface Props {
+    progressLog?: ProgressLogEntry[];
+    fallbackMessage?: string;
+    showDetails?: boolean;
+    onToggleDetails?: () => void;
+    onCancel?: (() => void) | null;
+    testId?: string;
+  }
 
   let {
     progressLog = [],
@@ -8,7 +18,7 @@
     onToggleDetails,
     onCancel = null,
     testId = undefined,
-  } = $props();
+  }: Props = $props();
 </script>
 
 <div

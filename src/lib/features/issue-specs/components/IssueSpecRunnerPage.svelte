@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { formatAgentLabel } from "$lib/shared/utils/codingAgents.js";
   import { isJiraHosting } from "$lib/shared/utils/issueHosting.js";
   import {
@@ -9,7 +9,29 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
   } from "$lib/ui";
+  import type { CreatedIssueForSpecResult } from "../specRunner.js";
+  import type { IssueSpec } from "../types.js";
   import IssueSpecRunner from "./IssueSpecRunner.svelte";
+
+  interface Props {
+    spec: IssueSpec;
+    atlassianConnected?: boolean;
+    atlassianHasWriteScope?: boolean;
+    githubConnected?: boolean;
+    onEdit?: (spec: IssueSpec) => void;
+    onDelete?: (id: number) => void;
+    onOpenSettings?: () => void;
+    onIssueCreated?: (issue: CreatedIssueForSpecResult) => void;
+    checkVscodeAvailable?: () => Promise<boolean>;
+    openFileInVscode?: (
+      projectPath: string,
+      filePath: string,
+    ) => Promise<unknown>;
+    revealFileInFinder?: (
+      projectPath: string,
+      filePath: string,
+    ) => Promise<unknown>;
+  }
 
   let {
     spec,
@@ -23,12 +45,17 @@
     checkVscodeAvailable = undefined,
     openFileInVscode = undefined,
     revealFileInFinder = undefined,
-  } = $props();
+  }: Props = $props();
 
-  let runnerRef = $state(null);
+  interface IssueSpecRunnerHandle {
+    hasActiveWork?: () => boolean;
+    cancelActiveGeneration?: () => Promise<void>;
+  }
+
+  let runnerRef = $state<IssueSpecRunnerHandle | null>(null);
   let confirmDelete = $state(false);
   let busy = $state(false);
-  let lastSpecId = null;
+  let lastSpecId: number | null = null;
 
   $effect(() => {
     const id = spec?.id ?? null;
@@ -41,14 +68,14 @@
   /**
    * Returns whether the embedded runner holds active input, a draft, or an in-flight request.
    */
-  export function hasActiveWork() {
+  export function hasActiveWork(): boolean {
     return runnerRef?.hasActiveWork?.() ?? false;
   }
 
   /**
    * Cancels any in-flight draft generation in the embedded runner.
    */
-  export async function cancelActiveGeneration() {
+  export async function cancelActiveGeneration(): Promise<void> {
     await runnerRef?.cancelActiveGeneration?.();
   }
 </script>
