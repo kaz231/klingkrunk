@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     Alert,
     ALERT_SIZE,
@@ -11,12 +11,25 @@
     BUTTON_VARIANT,
     Dialog,
   } from "$lib/ui";
-  import { APPROVAL_DECISION } from "../types.js";
+  import {
+    APPROVAL_DECISION,
+    type LocalIpcApprovalEvent,
+    type LocalIpcApprovalResolvePayload,
+  } from "../types.js";
   import {
     formatClientMetadata,
     formatRiskClassMeta,
     formatTargetIds,
   } from "../localIpcApprovalFormatting.js";
+
+  interface Props {
+    open?: boolean;
+    approval?: LocalIpcApprovalEvent | null;
+    queueCount?: number;
+    submitting?: boolean;
+    submitError?: string;
+    onResolve?: ((payload: LocalIpcApprovalResolvePayload) => void) | undefined;
+  }
 
   let {
     open = false,
@@ -24,8 +37,8 @@
     queueCount = 0,
     submitting = false,
     submitError = "",
-    onResolve,
-  } = $props();
+    onResolve = undefined,
+  }: Props = $props();
 
   let denyReason = $state("");
 
@@ -48,7 +61,7 @@
       : [],
   );
 
-  function handleAllow() {
+  function handleAllow(): void {
     if (!approval || submitting) return;
     onResolve?.({
       requestId: approval.requestId,
@@ -57,7 +70,7 @@
     });
   }
 
-  function handleDeny(event) {
+  function handleDeny(event?: Event): void {
     event?.preventDefault?.();
     if (!approval || submitting) return;
     const trimmed = denyReason.trim();

@@ -1,6 +1,28 @@
-<script>
+<script lang="ts">
   import { ACTION_MENU_ALIGN, ActionMenu, PlusCircleIcon } from "$lib/ui";
-  import { DEFAULT_TAB_ID, PROJECT_TAB_KIND } from "../types.js";
+  import type { ActionMenuEntry } from "$lib/ui/patterns/actionMenu.js";
+  import {
+    DEFAULT_TAB_ID,
+    PROJECT_TAB_KIND,
+    type ExtraTabItem,
+    type TabBarItem,
+  } from "../types.js";
+
+  interface Props {
+    tabs?: TabBarItem[];
+    extraTabs?: ExtraTabItem[];
+    activeTabId?: string | null;
+    overviewTabId?: string;
+    canOpenTerminal?: boolean;
+    newTabMenuItems?: ActionMenuEntry[] | null;
+    newTabMenuLabel?: string;
+    newTabTriggerTestId?: string;
+    newTabMenuTestId?: string;
+    ariaLabel?: string;
+    onSelectTab?: ((tabId: string) => void) | undefined;
+    onCloseTab?: ((tabId: string) => void) | undefined;
+    onNewTerminal?: (() => void) | undefined;
+  }
 
   let {
     tabs = [],
@@ -13,10 +35,10 @@
     newTabTriggerTestId = "project-new-tab-trigger",
     newTabMenuTestId = "project-new-tab-menu",
     ariaLabel = "Task tabs",
-    onSelectTab,
-    onCloseTab,
-    onNewTerminal,
-  } = $props();
+    onSelectTab = undefined,
+    onCloseTab = undefined,
+    onNewTerminal = undefined,
+  }: Props = $props();
 </script>
 
 <div

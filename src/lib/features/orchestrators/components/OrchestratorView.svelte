@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     ActionMenu,
     Alert,
@@ -11,6 +11,7 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
   } from "$lib/ui";
+  import type { BadgeVariant } from "$lib/ui/components/Badge.svelte";
   import ArchiveOrchestratorDialog from "./ArchiveOrchestratorDialog.svelte";
   import {
     MAX_PARALLEL_ORCHESTRATOR_SUBTASKS,
@@ -18,6 +19,7 @@
     ORCHESTRATOR_SUBTASK_STATUS,
     isOrchestratorArchived,
   } from "../api.js";
+  import type { Orchestrator, OrchestratorSubtask } from "../types.js";
   import { formatAgentLabel } from "$lib/shared/utils/codingAgents.js";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import {
@@ -26,33 +28,51 @@
     summarizeOrchestratorProgress,
   } from "../orchestratorSubtasks.js";
 
+  interface Props {
+    orchestrator?: Orchestrator | null;
+    errorMsg?: string;
+    onOpenTask?: ((taskId: number) => void) | undefined;
+    onOpenProject?: ((projectId: number) => void) | undefined;
+    onRetrySubtask?:
+      | ((orchestratorId: number, subtaskId: number) => Promise<unknown> | void)
+      | undefined;
+    onArchiveOrchestrator?:
+      | ((
+          orchestratorId: number,
+          forceWorktree: boolean,
+        ) => Promise<unknown> | void)
+      | undefined;
+  }
+
   let {
     orchestrator = null,
     errorMsg = "",
-    onOpenTask,
-    onOpenProject,
-    onRetrySubtask,
-    onArchiveOrchestrator,
-  } = $props();
+    onOpenTask = undefined,
+    onOpenProject = undefined,
+    onRetrySubtask = undefined,
+    onArchiveOrchestrator = undefined,
+  }: Props = $props();
 
-  const SUBTASK_BADGE_VARIANT = Object.freeze({
-    [ORCHESTRATOR_SUBTASK_STATUS.PENDING]: BADGE_VARIANT.NEUTRAL,
-    [ORCHESTRATOR_SUBTASK_STATUS.RUNNING]: BADGE_VARIANT.ACCENT,
-    [ORCHESTRATOR_SUBTASK_STATUS.FAILED]: BADGE_VARIANT.DANGER,
-    [ORCHESTRATOR_SUBTASK_STATUS.COMPLETED]: BADGE_VARIANT.SUCCESS,
-    [ORCHESTRATOR_SUBTASK_STATUS.ARCHIVED]: BADGE_VARIANT.INFO,
-  });
+  const SUBTASK_BADGE_VARIANT: Readonly<Record<string, BadgeVariant>> =
+    Object.freeze({
+      [ORCHESTRATOR_SUBTASK_STATUS.PENDING]: BADGE_VARIANT.NEUTRAL,
+      [ORCHESTRATOR_SUBTASK_STATUS.RUNNING]: BADGE_VARIANT.ACCENT,
+      [ORCHESTRATOR_SUBTASK_STATUS.FAILED]: BADGE_VARIANT.DANGER,
+      [ORCHESTRATOR_SUBTASK_STATUS.COMPLETED]: BADGE_VARIANT.SUCCESS,
+      [ORCHESTRATOR_SUBTASK_STATUS.ARCHIVED]: BADGE_VARIANT.INFO,
+    });
 
-  const ORCHESTRATOR_BADGE_VARIANT = Object.freeze({
-    [ORCHESTRATOR_STATUS.ORDERING]: BADGE_VARIANT.INFO,
-    [ORCHESTRATOR_STATUS.RUNNING]: BADGE_VARIANT.ACCENT,
-    [ORCHESTRATOR_STATUS.PAUSED]: BADGE_VARIANT.WARNING,
-    [ORCHESTRATOR_STATUS.FAILED]: BADGE_VARIANT.DANGER,
-    [ORCHESTRATOR_STATUS.COMPLETED]: BADGE_VARIANT.SUCCESS,
-    [ORCHESTRATOR_STATUS.ARCHIVED]: BADGE_VARIANT.NEUTRAL,
-  });
+  const ORCHESTRATOR_BADGE_VARIANT: Readonly<Record<string, BadgeVariant>> =
+    Object.freeze({
+      [ORCHESTRATOR_STATUS.ORDERING]: BADGE_VARIANT.INFO,
+      [ORCHESTRATOR_STATUS.RUNNING]: BADGE_VARIANT.ACCENT,
+      [ORCHESTRATOR_STATUS.PAUSED]: BADGE_VARIANT.WARNING,
+      [ORCHESTRATOR_STATUS.FAILED]: BADGE_VARIANT.DANGER,
+      [ORCHESTRATOR_STATUS.COMPLETED]: BADGE_VARIANT.SUCCESS,
+      [ORCHESTRATOR_STATUS.ARCHIVED]: BADGE_VARIANT.NEUTRAL,
+    });
 
-  let retryingSubtaskId = $state(null);
+  let retryingSubtaskId = $state<number | null>(null);
   let archiveDialogOpen = $state(false);
 
   let isArchived = $derived(isOrchestratorArchived(orchestrator));
@@ -76,7 +96,7 @@
   let subtasksByKey = $derived(indexSubtasksByKey(subtasks));
   let progress = $derived(summarizeOrchestratorProgress(subtasks));
 
-  async function handleRetry(subtask) {
+  async function handleRetry(subtask: OrchestratorSubtask): Promise<void> {
     if (!orchestrator || !onRetrySubtask || retryingSubtaskId !== null) return;
     retryingSubtaskId = subtask.id;
     try {
@@ -467,11 +487,12 @@
                 {/if}
 
                 {#if subtask.task_id != null}
+                  {@const subtaskTaskId = subtask.task_id}
                   <Button
                     variant={BUTTON_VARIANT.SECONDARY}
                     size={BUTTON_SIZE.SM}
                     data-testid="orchestrator-subtask-open-workflow"
-                    onclick={() => onOpenTask?.(subtask.task_id)}
+                    onclick={() => onOpenTask?.(subtaskTaskId)}
                   >
                     Open Workflow
                   </Button>

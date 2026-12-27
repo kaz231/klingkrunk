@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { onMount } from "svelte";
   import {
     onTerminalExitWithReady,
@@ -16,30 +16,38 @@
   import "@xterm/xterm/css/xterm.css";
   import { createTerminalKeyEventHandler } from "../terminalKeys.js";
 
+  interface Props {
+    id: string;
+    cwd?: string | null;
+    active?: boolean;
+    attach?: boolean;
+    initialCommand?: string | null;
+  }
+
   let {
     id,
     cwd = null,
     active = false,
     attach = false,
     initialCommand = null,
-  } = $props();
+  }: Props = $props();
 
   const RESIZE_DEBOUNCE_MS = 50;
 
-  let containerEl = $state(null);
-  let term = null;
-  let fitAddon = null;
+  let containerEl = $state<HTMLElement | null>(null);
+  let term: Terminal | null = null;
+  let fitAddon: FitAddon | null = null;
   let ptyActive = false;
-  let resizeTimer = null;
+  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function cancelPendingResize() {
+  function cancelPendingResize(): void {
     if (resizeTimer !== null) {
       clearTimeout(resizeTimer);
       resizeTimer = null;
     }
   }
 
-  function syncSize() {
+  function syncSize(): void {
     if (!fitAddon || !term || !containerEl) return;
     if (containerEl.clientWidth === 0 || containerEl.clientHeight === 0) return;
     fitAddon.fit();
@@ -67,10 +75,10 @@
 
   onMount(() => {
     let disposed = false;
-    let unlistenOutput = null;
-    let unlistenExit = null;
+    let unlistenOutput: (() => void) | null = null;
+    let unlistenExit: (() => void) | null = null;
 
-    term = new Terminal({
+    const terminalInstance = new Terminal({
       cursorBlink: true,
       fontFamily:
         'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
@@ -100,13 +108,17 @@
         brightWhite: "#f8fafc",
       },
     });
+    term = terminalInstance;
 
-    fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(containerEl);
+    const fitAddonInstance = new FitAddon();
+    fitAddon = fitAddonInstance;
+    terminalInstance.loadAddon(fitAddonInstance);
+    if (containerEl) {
+      terminalInstance.open(containerEl);
+    }
     syncSize();
 
-    term.attachCustomKeyEventHandler(
+    terminalInstance.attachCustomKeyEventHandler(
       createTerminalKeyEventHandler((sequence) => {
         if (!disposed && ptyActive) {
           writeTerminal(id, sequence).catch((err) => {
@@ -116,7 +128,7 @@
       }),
     );
 
-    const dataDisposable = term.onData((data) => {
+    const dataDisposable = terminalInstance.onData((data) => {
       if (ptyActive) {
         writeTerminal(id, data).catch((err) => {
           console.warn(`Failed to write to terminal ${id}:`, err);
@@ -124,7 +136,7 @@
       }
     });
 
-    const resizeDisposable = term.onResize(({ cols, rows }) => {
+    const resizeDisposable = terminalInstance.onResize(({ cols, rows }) => {
       if (ptyActive) {
         resizeTerminal(id, cols, rows).catch((err) => {
           console.warn(`Failed to resize terminal ${id}:`, err);
@@ -142,7 +154,9 @@
         }
       }, RESIZE_DEBOUNCE_MS);
     });
-    observer.observe(containerEl);
+    if (containerEl) {
+      observer.observe(containerEl);
+    }
 
     (async () => {
       try {
@@ -183,18 +197,20 @@
           }
           if (disposed) return;
           ptyActive = true;
-          await resizeTerminal(id, term.cols || 80, term.rows || 24).catch(
-            (err) => {
-              console.warn(`Failed to sync attached terminal size ${id}:`, err);
-            },
-          );
+          await resizeTerminal(
+            id,
+            terminalInstance.cols || 80,
+            terminalInstance.rows || 24,
+          ).catch((err) => {
+            console.warn(`Failed to sync attached terminal size ${id}:`, err);
+          });
           if (disposed) return;
         } else {
           await spawnTerminal({
             id,
             cwd,
-            cols: term.cols || 80,
-            rows: term.rows || 24,
+            cols: terminalInstance.cols || 80,
+            rows: terminalInstance.rows || 24,
           });
 
           if (disposed) {
@@ -250,7 +266,7 @@
           console.warn(`Failed to close terminal ${id} on unmount:`, err);
         });
       }
-      term.dispose();
+      terminalInstance.dispose();
       term = null;
       fitAddon = null;
     };

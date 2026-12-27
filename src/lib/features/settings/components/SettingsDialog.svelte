@@ -1,4 +1,11 @@
-<script>
+<script lang="ts">
+  import type {
+    ConnectorStatus,
+    GithubAccountStatus,
+    LlmDownloadProgressEvent,
+    LlmModelInfo,
+    SlackAccountStatus,
+  } from "$lib/features/connectors";
   import {
     Button,
     BUTTON_SIZE,
@@ -10,14 +17,29 @@
   import LlmSettingsTab from "./LlmSettingsTab.svelte";
   import NotificationsSettingsTab from "./NotificationsSettingsTab.svelte";
   import OsSettingsTab from "./OsSettingsTab.svelte";
-  import { SETTINGS_SECTION } from "../types.js";
+  import { SETTINGS_SECTION, type SettingsSection } from "../types.js";
 
-  const SECTIONS = [
+  const SECTIONS: ReadonlyArray<{ id: SettingsSection; label: string }> = [
     { id: SETTINGS_SECTION.CONNECTORS, label: "Connectors" },
     { id: SETTINGS_SECTION.NOTIFICATIONS, label: "Notifications" },
     { id: SETTINGS_SECTION.LLMS, label: "LLMs" },
     { id: SETTINGS_SECTION.OS, label: "OS" },
   ];
+
+  interface Props {
+    open?: boolean;
+    initialSection?: SettingsSection;
+    connectorStatus?: ConnectorStatus | null;
+    githubAccounts?: GithubAccountStatus[];
+    slackAccounts?: SlackAccountStatus[];
+    llmModels?: LlmModelInfo[];
+    llmDownload?: LlmDownloadProgressEvent | null;
+    onConnectorChange?: ((status: ConnectorStatus) => void) | undefined;
+    onGithubAccountsChange?: (() => Promise<unknown> | void) | undefined;
+    onSlackAccountsChange?: (() => Promise<unknown> | void) | undefined;
+    onLlmChange?: (() => Promise<unknown> | void) | undefined;
+    onClose?: (() => void) | undefined;
+  }
 
   let {
     open = false,
@@ -27,14 +49,14 @@
     slackAccounts = [],
     llmModels = [],
     llmDownload = null,
-    onConnectorChange,
-    onGithubAccountsChange,
-    onSlackAccountsChange,
-    onLlmChange,
-    onClose,
-  } = $props();
+    onConnectorChange = undefined,
+    onGithubAccountsChange = undefined,
+    onSlackAccountsChange = undefined,
+    onLlmChange = undefined,
+    onClose = undefined,
+  }: Props = $props();
 
-  let activeSection = $state(SETTINGS_SECTION.CONNECTORS);
+  let activeSection = $state<SettingsSection>(SETTINGS_SECTION.CONNECTORS);
   let isOpen = $derived(Boolean(open));
 
   $effect(() => {

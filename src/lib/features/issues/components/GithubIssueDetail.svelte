@@ -1,4 +1,5 @@
-<script>
+<script lang="ts">
+  import type { GithubIssueDetail } from "$lib/features/connectors";
   import {
     formatExactDate,
     formatRelativeTime,
@@ -6,12 +7,19 @@
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import { MarkdownContent } from "$lib/ui";
 
+  interface Props {
+    loadingDetail?: boolean;
+    detailError?: string;
+    issueDetail?: GithubIssueDetail | null;
+    selectedNumber?: number | null;
+  }
+
   let {
     loadingDetail = false,
     detailError = "",
     issueDetail = null,
     selectedNumber = null,
-  } = $props();
+  }: Props = $props();
 
   let safeIssueUrl = $derived(safeHttpUrl(issueDetail?.url));
 </script>

@@ -1,8 +1,13 @@
-<script>
+<script lang="ts">
   import Terminal from "./Terminal.svelte";
   import { getTerminalsContext } from "../state/context.js";
 
-  let { activeTaskId = null, activeProjectId = null } = $props();
+  interface Props {
+    activeTaskId?: number | null;
+    activeProjectId?: number | null;
+  }
+
+  let { activeTaskId = null, activeProjectId = null }: Props = $props();
 
   const terminalsStore = getTerminalsContext();
 

@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { onDestroy } from "svelte";
   import { Alert, ALERT_SIZE, ALERT_VARIANT, Switch } from "$lib/ui";
   import {
@@ -8,7 +8,29 @@
     setPreventSystemSleepEnabled,
   } from "$lib/desktop/os.js";
 
-  let { open = false } = $props();
+  interface Props {
+    open?: boolean;
+  }
+
+  interface SleepToggleParams {
+    isSaving: () => boolean;
+    setSaving: (value: boolean) => void;
+    currentValue: () => boolean;
+    persist: (enabled: boolean) => Promise<void>;
+    applyValue: (value: boolean) => void;
+  }
+
+  interface SleepOption {
+    id: string;
+    title: string;
+    description: string;
+    ariaLabel: string;
+    checked: boolean;
+    disabled: boolean;
+    onToggle: () => Promise<void>;
+  }
+
+  let { open = false }: Props = $props();
 
   let preventSystemSleep = $state(false);
   let preventDisplaySleep = $state(false);
@@ -25,7 +47,7 @@
 
   let isOpen = $derived(Boolean(open));
 
-  async function loadOsSettings() {
+  async function loadOsSettings(): Promise<void> {
     const seq = ++loadSeq;
     osLoading = true;
     osError = "";
@@ -59,7 +81,7 @@
     currentValue,
     persist,
     applyValue,
-  }) {
+  }: SleepToggleParams): Promise<void> {
     if (osLoading || isSaving()) return;
     const next = !currentValue();
     setSaving(true);
@@ -80,7 +102,7 @@
     }
   }
 
-  let sleepOptions = $derived([
+  let sleepOptions = $derived<SleepOption[]>([
     {
       id: "system-sleep",
       title: "Prevent idle system sleep",

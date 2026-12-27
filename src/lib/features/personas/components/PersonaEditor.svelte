@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { untrack } from "svelte";
   import {
     Alert,
@@ -9,8 +9,21 @@
     BUTTON_VARIANT,
   } from "$lib/ui";
   import { validateAndBuildPersonaInput } from "../personaForm.js";
+  import type { Persona, PersonaInput } from "../types.js";
 
-  let { persona = null, saving = false, onSave, onCancel } = $props();
+  interface Props {
+    persona?: Persona | null;
+    saving?: boolean;
+    onSave?: ((input: PersonaInput) => Promise<unknown> | void) | undefined;
+    onCancel?: (() => void) | undefined;
+  }
+
+  let {
+    persona = null,
+    saving = false,
+    onSave = undefined,
+    onCancel = undefined,
+  }: Props = $props();
 
   let name = $state("");
   let prompt = $state("");
@@ -20,8 +33,8 @@
   let nameEdited = $state(false);
   let promptEdited = $state(false);
 
-  let nameInputEl = $state(null);
-  let promptInputEl = $state(null);
+  let nameInputEl = $state<HTMLInputElement | null>(null);
+  let promptInputEl = $state<HTMLTextAreaElement | null>(null);
 
   let personaId = $derived(persona?.id ?? null);
 
@@ -37,31 +50,31 @@
     promptEdited = false;
   });
 
-  function handleNameInput() {
+  function handleNameInput(): void {
     nameEdited = true;
     nameError = "";
     saveError = "";
   }
 
-  function handlePromptInput() {
+  function handlePromptInput(): void {
     promptEdited = true;
     promptError = "";
     saveError = "";
   }
 
-  function handleNameBlur() {
+  function handleNameBlur(): void {
     if (!nameEdited) return;
     const result = validateAndBuildPersonaInput({ name, prompt });
     nameError = result.valid ? "" : result.errors.name;
   }
 
-  function handlePromptBlur() {
+  function handlePromptBlur(): void {
     if (!promptEdited) return;
     const result = validateAndBuildPersonaInput({ name, prompt });
     promptError = result.valid ? "" : result.errors.prompt;
   }
 
-  async function handleSubmit(event) {
+  async function handleSubmit(event: Event): Promise<void> {
     event.preventDefault();
     saveError = "";
 
