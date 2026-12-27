@@ -1,6 +1,10 @@
+export {
+  WORKFLOW_GRAPH_NODE_TYPE,
+  WORKFLOW_NODE_EVENT,
+  WORKFLOW_VALIDATION_ERROR_KIND,
+} from "./types.js";
 export type {
   ActionFailureSubWorkflowAny,
-  ActionFailureSubWorkflowConfig,
   ActionFailureSubWorkflowDraft,
   AiAgentConfig,
   AiAgentStepDraft,
@@ -10,6 +14,7 @@ export type {
   CreatePrStepDraft,
   CreatePullRequestStepConfig,
   DetectedCodingAgent,
+  EndNodeConfig,
   GithubMcpStepConfig,
   GithubMcpStepDraft,
   IssueUpdateConfig,
@@ -22,28 +27,37 @@ export type {
   MakefileStepConfig,
   MakefileStepDraft,
   ManualSubWorkflowAny,
-  ManualSubWorkflowConfig,
   ManualSubWorkflowDraft,
   ScriptStepDraft,
   SlackNotificationConfig,
   SlackNotificationDraft,
   SlackNotificationStepDraft,
+  StartNodeConfig,
   UpdatePrDescriptionStepConfig,
   UpdatePrDescriptionStepDraft,
   Workflow,
   WorkflowAddTarget,
+  WorkflowEdge,
+  WorkflowEdgeInput,
   WorkflowFormLike,
   WorkflowFormState,
+  WorkflowGraphInput,
+  WorkflowGraphNodeType,
+  WorkflowLoopGroup,
+  WorkflowLoopGroupInput,
+  WorkflowNode,
+  WorkflowNodeEvent,
+  WorkflowNodeInput,
   WorkflowProjectContext,
   WorkflowProjectLike,
-  WorkflowStep,
   WorkflowStepAny,
   WorkflowStepContext,
   WorkflowStepDraft,
   WorkflowStepDraftBase,
-  WorkflowStepInput,
   WorkflowStepLike,
   WorkflowStepSummary,
+  WorkflowValidationErrorDetails,
+  WorkflowValidationErrorKind,
 } from "./types.js";
 export {
   listProjectWorkflows,
@@ -91,10 +105,11 @@ export type {
 export { WORKFLOW_STEP_TYPE } from "./steps/shared.js";
 export type { WorkflowStepType } from "./steps/shared.js";
 export {
-  duplicateWorkflowRequest,
   buildDuplicateWorkflowPayload,
+  duplicateWorkflowRequest,
   formatDuplicateWorkflowName,
 } from "./workflowDuplication.js";
+export { orderWorkflowPreviewNodes } from "./graphCodec.js";
 export type { WorkflowsDuplicateApi } from "./workflowDuplication.js";
 export type {
   ActionFailureTriggerNodeData,

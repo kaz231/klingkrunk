@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { orderWorkflowPreviewNodes } from "../graphCodec.js";
   import type { Workflow } from "../types.js";
 
   interface Props {
@@ -199,7 +200,9 @@
               {wf.branch_template}
             </p>
             <p class="mt-0.5 text-caption text-text-subtle">
-              Worktree + {wf.steps.length} script{wf.steps.length === 1
+              Worktree + {orderWorkflowPreviewNodes(wf).length} script{orderWorkflowPreviewNodes(
+                wf,
+              ).length === 1
                 ? ""
                 : "s"}
             </p>

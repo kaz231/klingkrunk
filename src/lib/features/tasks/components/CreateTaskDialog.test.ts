@@ -179,16 +179,97 @@ function baseProps(
   };
 }
 
+function makeTestWorkflow(overrides: {
+  id: number;
+  name: string;
+  is_default: boolean;
+  branch_template: string;
+  base_branch?: string | null;
+  steps?: Array<{ id: number; label: string; command: string }>;
+}) {
+  const steps = overrides.steps ?? [];
+  const nodes = [
+    {
+      id: 1,
+      workflow_id: overrides.id,
+      node_key: "start",
+      node_type: "start",
+      label: null,
+      command: "",
+      loop_group_key: null,
+      start_config: {},
+      end_config: null,
+    },
+    ...steps.map((s, idx) => ({
+      id: s.id,
+      workflow_id: overrides.id,
+      node_key: `step_${idx + 1}`,
+      node_type: "script",
+      label: s.label,
+      command: s.command,
+      loop_group_key: null,
+      start_config: null,
+      end_config: null,
+    })),
+    {
+      id: 999,
+      workflow_id: overrides.id,
+      node_key: "end",
+      node_type: "end",
+      label: null,
+      command: "",
+      loop_group_key: null,
+      start_config: null,
+      end_config: {},
+    },
+  ];
+  const edges = [];
+  let prev = "start";
+  for (let i = 0; i < steps.length; i += 1) {
+    const key = `step_${i + 1}`;
+    edges.push({
+      id: i + 1,
+      workflow_id: overrides.id,
+      source_node_key: prev,
+      event: "completed",
+      target_node_key: key,
+      edge_order: i + 1,
+    });
+    prev = key;
+  }
+  edges.push({
+    id: steps.length + 1,
+    workflow_id: overrides.id,
+    source_node_key: prev,
+    event: "completed",
+    target_node_key: "end",
+    edge_order: steps.length + 1,
+  });
+  return {
+    id: overrides.id,
+    project_id: 1,
+    name: overrides.name,
+    is_default: overrides.is_default,
+    branch_template: overrides.branch_template,
+    base_branch: overrides.base_branch ?? null,
+    nodes,
+    edges,
+    loop_groups: [],
+    updated_at: "",
+    created_at: "",
+  };
+}
+
 describe("CreateTaskDialog", () => {
   it("completes full 2-step Jira wizard including inline + Add project and creates task", async () => {
-    const wf = {
+    const wf = makeTestWorkflow({
       id: 10,
       name: "Default Flow",
       is_default: true,
       branch_template: "feat/{key}-{title}",
       base_branch: "main",
       steps: [{ id: 1, label: "Build", command: "pnpm build" }],
-    };
+    });
     apiMocks.listProjectWorkflows.mockResolvedValue([wf]);
     apiMocks.searchAtlassianIssues.mockResolvedValue([
       {
@@ -728,29 +809,29 @@ describe("CreateTaskDialog", () => {
 
   it("shows empty project notice on Step 1 and updates branch template & AI title when changing workflow on Step 2", async () => {
     apiMocks.listProjectWorkflows.mockResolvedValue([
-      {
+      makeTestWorkflow({
         id: 1,
         name: "Default Flow",
         is_default: true,
         branch_template: "feat/{key}-{title}",
         base_branch: "main",
         steps: [{ id: 10, label: "Lint", command: "pnpm lint" }],
-      },
-      {
+      }),
+      makeTestWorkflow({
         id: 2,
         name: "AI Fix Flow",
         is_default: false,
         branch_template: "fix/{key}-{ai-title}",
         base_branch: "develop",
         steps: [{ id: 20, label: "Test", command: "pnpm test" }],
-      },
-      {
+      }),
+      makeTestWorkflow({
         id: 3,
         name: "Chore Flow",
         is_default: false,
         branch_template: "chore/{key}-{title}",
         steps: [],
-      },
+      }),
     ]);
     apiMocks.searchAtlassianIssues.mockResolvedValue([
       { key: "SF-10", summary: "Build UI" },
@@ -814,22 +895,22 @@ describe("CreateTaskDialog", () => {
 
   it("opens directly at Step 2 with prefilled GitHub issue, loads workflows, supports edit/switch/submit without returning to Step 1, and resets on close", async () => {
     apiMocks.listProjectWorkflows.mockResolvedValue([
-      {
+      makeTestWorkflow({
         id: 11,
         name: "Default Feature",
         is_default: true,
         branch_template: "feat/{key}-{title}",
         base_branch: "main",
         steps: [{ id: 1, label: "Test", command: "pnpm test" }],
-      },
-      {
+      }),
+      makeTestWorkflow({
         id: 12,
         name: "Bugfix Flow",
         is_default: false,
         branch_template: "fix/{key}-{title}",
         base_branch: "main",
         steps: [],
-      },
+      }),
     ]);
     apiMocks.detectProjectGithubRepo.mockResolvedValue(["acme", "beta"]);
     apiMocks.getGithubIssue.mockResolvedValue({

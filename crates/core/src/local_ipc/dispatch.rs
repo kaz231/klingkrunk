@@ -7,7 +7,7 @@ use super::protocol::{
 };
 use crate::db::DbState;
 use crate::domains::projects::{self, Project};
-use crate::domains::workflows;
+use crate::domains::workflows::{self, WorkflowMutationError};
 use rusqlite::Connection;
 use std::sync::Arc;
 
@@ -53,7 +53,7 @@ pub fn dispatch_authenticated_request(
     let request_id = request.request_id.clone();
     match dispatch_inner(store, policy, peer, &request) {
         Ok(data) => IpcResponse::ok(request_id, data),
-        Err(err) => IpcResponse::err(request_id, err.code, err.message),
+        Err(err) => IpcResponse::error(request_id, err),
     }
 }
 
@@ -156,8 +156,8 @@ fn handle_create_workflow(
     }
     policy.authorize_request(peer, request, target_project.as_ref())?;
     let graph = req.graph();
-    let workflow = with_store(store, |conn| {
-        workflows::create_workflow(
+    let workflow = with_workflow_mutation(store, |conn| {
+        workflows::create_workflow_structured(
             conn,
             req.project_id,
             &req.name,
@@ -202,8 +202,8 @@ fn handle_update_workflow(
 
     policy.authorize_request(peer, request, target_project.as_ref())?;
     let graph = req.graph();
-    let workflow = with_store(store, |conn| {
-        workflows::update_workflow(
+    let workflow = with_workflow_mutation(store, |conn| {
+        workflows::update_workflow_structured(
             conn,
             req.workflow_id,
             &req.name,
@@ -229,6 +229,40 @@ fn fetch_project_if_permitted(
     with_store(store, |conn| {
         projects::get_project(conn, project_id).map_err(|e| e.to_string())
     })
+}
+
+fn with_workflow_mutation<T, F>(store: &dyn LocalIpcStore, mut op: F) -> Result<T, IpcError>
+where
+    F: FnMut(&Connection) -> Result<T, WorkflowMutationError>,
+{
+    let mut output: Option<Result<T, WorkflowMutationError>> = None;
+    store
+        .with_connection(&mut |conn| {
+            output = Some(op(conn));
+            Ok(())
+        })
+        .map_err(|err| IpcError::new(IpcErrorCode::InternalError, err))?;
+    match output {
+        Some(Ok(value)) => Ok(value),
+        Some(Err(WorkflowMutationError::Validation(err))) => {
+            let details = err.to_details_value();
+            Err(IpcError::with_details(
+                IpcErrorCode::InvalidInput,
+                err.message,
+                details,
+            ))
+        }
+        Some(Err(WorkflowMutationError::NotFound(msg))) => {
+            Err(IpcError::new(IpcErrorCode::NotFound, msg))
+        }
+        Some(Err(WorkflowMutationError::Internal(msg))) => {
+            Err(IpcError::new(IpcErrorCode::InternalError, msg))
+        }
+        None => Err(IpcError::new(
+            IpcErrorCode::InternalError,
+            "Local IPC store closure did not produce a value",
+        )),
+    }
 }
 
 fn with_store<T, F>(store: &dyn LocalIpcStore, mut op: F) -> Result<T, IpcError>
@@ -584,5 +618,239 @@ mod tests {
                 }
             }
         ));
+    }
+
+    #[test]
+    fn create_and_update_workflow_persist_loop_groups_and_return_structured_validation_errors() {
+        use crate::domains::workflows::{
+            WorkflowEdgeInput, WorkflowLoopGroupInput, WorkflowNodeEvent,
+        };
+
+        let (_dir, root_a, _proj_a, store) = setup_store();
+        let gate = Arc::new(AllowingGate::new());
+        let policy = HostPolicyEngine::new(
+            501,
+            HostScopePolicy::default().with_allowed_project_roots([root_a]),
+            Arc::new(DefaultHostApprovalPolicy::default()),
+            gate.clone(),
+        );
+        let auth_peer = peer(501);
+
+        let projects_resp = dispatch_authenticated_request(
+            &store,
+            &policy,
+            &auth_peer,
+            IpcRequest::new(
+                Some("p1".to_string()),
+                IpcRequestPayload::ListProjects(ListProjectsRequest {}),
+            ),
+        );
+        let project_id = match projects_resp.result {
+            IpcResult::Ok { data } => match *data {
+                IpcResponseData::ListProjects(res) => res.projects[0].id,
+                other => panic!("unexpected data: {other:?}"),
+            },
+            IpcResult::Error { error } => panic!("unexpected error: {error:?}"),
+        };
+
+        // Invalid graph payload (missing end node) returns InvalidInput with structured details.
+        let missing_end_resp = dispatch_authenticated_request(
+            &store,
+            &policy,
+            &auth_peer,
+            IpcRequest::new(
+                Some("bad-graph".to_string()),
+                IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
+                    project_id,
+                    name: "Broken Graph".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: None,
+                    nodes: vec![
+                        WorkflowNodeInput::start("start"),
+                        WorkflowNodeInput::script("s1", None, "cargo test"),
+                    ],
+                    edges: vec![WorkflowEdgeInput::new(
+                        "start",
+                        WorkflowNodeEvent::Completed,
+                        "s1",
+                    )],
+                    loop_groups: Vec::new(),
+                }),
+            ),
+        );
+        match missing_end_resp.result {
+            IpcResult::Error { error } => {
+                assert_eq!(error.code, IpcErrorCode::InvalidInput);
+                assert!(error.message.contains("end node"));
+                assert_eq!(
+                    error.details.as_ref().and_then(|d| d.get("kind")),
+                    Some(&serde_json::json!("graph"))
+                );
+            }
+            IpcResult::Ok { .. } => panic!("expected graph validation error"),
+        }
+
+        // Invalid loop group (negative iteration limit) returns InvalidInput with loop_group details.
+        let mut test_node = WorkflowNodeInput::script("test", Some("Test"), "cargo test");
+        test_node.loop_group_key = Some("retry_loop".to_string());
+        let mut fix_node = WorkflowNodeInput {
+            node_key: "fix".to_string(),
+            node_type: STEP_TYPE_AI_AGENT.to_string(),
+            label: Some("Fix".to_string()),
+            loop_group_key: Some("retry_loop".to_string()),
+            config: Some(AiAgentConfig {
+                agent: "claude".to_string(),
+                model: Some("sonnet".to_string()),
+                effort: None,
+                permission_mode: PERMISSION_MODE_PLAN.to_string(),
+                sandbox: true,
+                interactive: false,
+                prompt: "Fix test failure".to_string(),
+            }),
+            ..WorkflowNodeInput::default()
+        };
+        let bad_loop_resp = dispatch_authenticated_request(
+            &store,
+            &policy,
+            &auth_peer,
+            IpcRequest::new(
+                Some("bad-loop".to_string()),
+                IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
+                    project_id,
+                    name: "Bad Loop".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: None,
+                    nodes: vec![
+                        WorkflowNodeInput::start("start"),
+                        test_node.clone(),
+                        fix_node.clone(),
+                        WorkflowNodeInput::end("end", None),
+                    ],
+                    edges: vec![
+                        WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "test"),
+                        WorkflowEdgeInput::new("test", WorkflowNodeEvent::Completed, "end"),
+                        WorkflowEdgeInput::new("test", WorkflowNodeEvent::Failed, "fix"),
+                        WorkflowEdgeInput::new("fix", WorkflowNodeEvent::Completed, "test"),
+                    ],
+                    loop_groups: vec![WorkflowLoopGroupInput {
+                        group_key: "retry_loop".to_string(),
+                        label: Some("Retry".to_string()),
+                        iteration_limit: -1,
+                        entry_node_key: "test".to_string(),
+                    }],
+                }),
+            ),
+        );
+        match bad_loop_resp.result {
+            IpcResult::Error { error } => {
+                assert_eq!(error.code, IpcErrorCode::InvalidInput);
+                assert!(error.message.contains("iteration limit cannot be negative"));
+                assert_eq!(
+                    error.details,
+                    Some(serde_json::json!({
+                        "kind": "loop_group",
+                        "group_key": "retry_loop"
+                    }))
+                );
+            }
+            IpcResult::Ok { .. } => panic!("expected loop group validation error"),
+        }
+        assert!(
+            gate.prompts.lock().unwrap().is_empty(),
+            "validation failure must fail before approval gate"
+        );
+
+        // Valid graph with loop group succeeds and persists nodes, edges, and loop_groups.
+        fix_node.slack_notification = None;
+        let valid_loop_resp = dispatch_authenticated_request(
+            &store,
+            &policy,
+            &auth_peer,
+            IpcRequest::new(
+                Some("ok-loop".to_string()),
+                IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
+                    project_id,
+                    name: "Loop Workflow".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: Some("main".to_string()),
+                    nodes: vec![
+                        WorkflowNodeInput::start("start"),
+                        test_node,
+                        fix_node,
+                        WorkflowNodeInput::end("end", None),
+                    ],
+                    edges: vec![
+                        WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "test"),
+                        WorkflowEdgeInput::new("test", WorkflowNodeEvent::Completed, "end"),
+                        WorkflowEdgeInput::new("test", WorkflowNodeEvent::Failed, "fix"),
+                        WorkflowEdgeInput::new("fix", WorkflowNodeEvent::Completed, "test"),
+                    ],
+                    loop_groups: vec![WorkflowLoopGroupInput {
+                        group_key: "retry_loop".to_string(),
+                        label: Some("Retry".to_string()),
+                        iteration_limit: 2,
+                        entry_node_key: "test".to_string(),
+                    }],
+                }),
+            ),
+        );
+        let workflow_id = match valid_loop_resp.result {
+            IpcResult::Ok { data } => match *data {
+                IpcResponseData::CreateWorkflow(res) => {
+                    assert_eq!(res.workflow.nodes.len(), 4);
+                    assert_eq!(res.workflow.edges.len(), 4);
+                    assert_eq!(res.workflow.loop_groups.len(), 1);
+                    assert_eq!(res.workflow.loop_groups[0].group_key, "retry_loop");
+                    assert_eq!(res.workflow.loop_groups[0].iteration_limit, 2);
+                    res.workflow.id
+                }
+                other => panic!("unexpected data: {other:?}"),
+            },
+            IpcResult::Error { error } => panic!("unexpected error: {error:?}"),
+        };
+
+        // Invalid UpdateWorkflow graph payload fails validation before triggering approval gate.
+        let bad_update_resp = dispatch_authenticated_request(
+            &store,
+            &policy,
+            &auth_peer,
+            IpcRequest::new(
+                Some("bad-upd".to_string()),
+                IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
+                    workflow_id,
+                    name: "Loop Workflow".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: None,
+                    nodes: vec![
+                        WorkflowNodeInput::start("start"),
+                        WorkflowNodeInput::script("a", None, "echo a"),
+                        WorkflowNodeInput::script("b", None, "echo b"),
+                        WorkflowNodeInput::end("end", None),
+                    ],
+                    edges: vec![
+                        WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "a"),
+                        WorkflowEdgeInput::new("a", WorkflowNodeEvent::Failed, "b"),
+                        WorkflowEdgeInput::new("b", WorkflowNodeEvent::Completed, "a"),
+                        WorkflowEdgeInput::new("a", WorkflowNodeEvent::Completed, "end"),
+                    ],
+                    loop_groups: Vec::new(),
+                }),
+            ),
+        );
+        match bad_update_resp.result {
+            IpcResult::Error { error } => {
+                assert_eq!(error.code, IpcErrorCode::InvalidInput);
+                assert!(error.message.contains("Arbitrary cycle detected"));
+                assert_eq!(
+                    error.details.as_ref().and_then(|d| d.get("kind")),
+                    Some(&serde_json::json!("graph"))
+                );
+            }
+            IpcResult::Ok { .. } => panic!("expected invalid cycle error"),
+        }
     }
 }

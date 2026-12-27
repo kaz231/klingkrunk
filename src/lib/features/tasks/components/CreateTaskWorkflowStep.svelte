@@ -1,6 +1,9 @@
 <script lang="ts">
   import type { Project } from "$lib/features/projects";
-  import type { Workflow } from "$lib/features/workflows";
+  import {
+    orderWorkflowPreviewNodes,
+    type Workflow,
+  } from "$lib/features/workflows";
   import {
     Alert,
     ALERT_SIZE,
@@ -151,14 +154,14 @@
         <Badge variant={BADGE_VARIANT.ACCENT} size={BADGE_SIZE.XS}>
           Worktree{selectedBaseBranch ? ` (${selectedBaseBranch})` : ""}
         </Badge>
-        {#each selectedWorkflow.steps as step (step.id)}
+        {#each orderWorkflowPreviewNodes(selectedWorkflow) as node (node.id)}
           <span class="text-text-subtle">→</span>
           <Badge
             variant={BADGE_VARIANT.NEUTRAL}
             size={BADGE_SIZE.XS}
             class="border border-border-default font-ui-mono"
           >
-            {step.label || step.command}
+            {node.label || node.command || node.node_type}
           </Badge>
         {/each}
       </div>

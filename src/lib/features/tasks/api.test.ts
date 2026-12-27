@@ -146,12 +146,6 @@ describe("features/tasks/api.ts", () => {
       { taskId: 9, stepKey: "step_2" },
     ],
     [
-      "triggerManualSubWorkflow",
-      () => tasksApi.triggerManualSubWorkflow(9, "step_2", "sub-1", "Check"),
-      "trigger_manual_sub_workflow",
-      { taskId: 9, stepKey: "step_2", subWorkflowId: "sub-1", prompt: "Check" },
-    ],
-    [
       "retrySlackNotificationStep",
       () => tasksApi.retrySlackNotificationStep(9, "step_2"),
       "retry_slack_notification_step",
@@ -220,5 +214,9 @@ describe("features/tasks/api.ts", () => {
     } else {
       expect(invokeMock).toHaveBeenCalledWith(cmd, args);
     }
+  });
+
+  it("does not expose legacy triggerManualSubWorkflow endpoint", () => {
+    expect("triggerManualSubWorkflow" in tasksApi).toBe(false);
   });
 });

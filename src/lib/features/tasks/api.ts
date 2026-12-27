@@ -109,20 +109,6 @@ export function retryTaskWorkflow(
   });
 }
 
-export function triggerManualSubWorkflow(
-  taskId: number,
-  stepKey: string,
-  subWorkflowId: string,
-  prompt: string,
-): Promise<TaskStep[]> {
-  return transport.request<TaskStep[]>("trigger_manual_sub_workflow", {
-    taskId,
-    stepKey,
-    subWorkflowId,
-    prompt,
-  });
-}
-
 export function retrySlackNotificationStep(
   taskId: number,
   stepKey: string,
