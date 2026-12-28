@@ -1198,8 +1198,8 @@ function tauriMockInitScript(initialSeed) {
         (w) =>
           w.id === project.orchestrator_workflow_id &&
           w.project_id === project.id &&
-          Array.isArray(w.steps) &&
-          w.steps.length > 0,
+          Array.isArray(w.nodes) &&
+          w.nodes.length > 0,
       );
       if (!workflow) {
         throw new Error(

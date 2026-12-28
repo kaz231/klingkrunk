@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::str::FromStr;
 
 pub const NODE_TYPE_START: &str = "start";
 pub const NODE_TYPE_END: &str = "end";
@@ -108,10 +109,10 @@ impl fmt::Display for WorkflowNodeEvent {
     }
 }
 
-impl TryFrom<&str> for WorkflowNodeEvent {
-    type Error = String;
+impl FromStr for WorkflowNodeEvent {
+    type Err = String;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::parse(value)
     }
 }
@@ -253,10 +254,10 @@ impl fmt::Display for WorkflowNodeType {
     }
 }
 
-impl TryFrom<&str> for WorkflowNodeType {
-    type Error = String;
+impl FromStr for WorkflowNodeType {
+    type Err = String;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::parse(value)
     }
 }
