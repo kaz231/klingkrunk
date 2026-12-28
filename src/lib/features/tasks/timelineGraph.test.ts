@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { deriveTimelineModel } from "./timeline.js";
+import {
+  deriveTimelineModel,
+  STEP_KEY_WORKFLOW_GRAPH,
+  STEP_TYPE_LOOP_GROUP,
+  STEP_TYPE_WORKFLOW_GRAPH,
+} from "./timeline.js";
 import {
   ARCHIVE_NODE_ID,
   buildTimelineGraph,
@@ -31,24 +36,149 @@ function rectsOverlap(a: TimelineGraphNode, b: TimelineGraphNode): boolean {
   return aLeft < bRight && aRight > bLeft && aTop < bBottom && aBottom > bTop;
 }
 
+function isContainedInside(
+  inner: TimelineGraphNode,
+  container: TimelineGraphNode,
+): boolean {
+  return (
+    inner.position.x >= container.position.x &&
+    inner.position.y >= container.position.y &&
+    inner.position.x + inner.width <= container.position.x + container.width &&
+    inner.position.y + inner.height <= container.position.y + container.height
+  );
+}
+
+function assertNoUnexpectedOverlaps(nodes: TimelineGraphNode[]): void {
+  for (let i = 0; i < nodes.length; i += 1) {
+    for (let j = i + 1; j < nodes.length; j += 1) {
+      const a = nodes[i];
+      const b = nodes[j];
+      const aOwnedByB =
+        b.type === TIMELINE_NODE_TYPE.LOOP_GROUP &&
+        (a.data.loopContainerId === b.id ||
+          nodes.some(
+            (parent) =>
+              parent.id === a.data.parentStepKey &&
+              parent.data.loopContainerId === b.id,
+          ));
+      const bOwnedByA =
+        a.type === TIMELINE_NODE_TYPE.LOOP_GROUP &&
+        (b.data.loopContainerId === a.id ||
+          nodes.some(
+            (parent) =>
+              parent.id === b.data.parentStepKey &&
+              parent.data.loopContainerId === a.id,
+          ));
+      if (aOwnedByB || bOwnedByA) {
+        continue;
+      }
+      expect(
+        rectsOverlap(a, b),
+        `nodes ${a.id} and ${b.id} must not overlap`,
+      ).toBe(false);
+    }
+  }
+}
+
 describe("timelineGraph", () => {
-  it("generates main step spine, Slack notifications, review branches, and archive step with wired edges", () => {
+  it("does not expose legacy sub-workflow entry node types", () => {
+    expect(Object.values(TIMELINE_NODE_TYPE)).toEqual([
+      "task_start",
+      "timeline_step",
+      "slack_notification",
+      "issue_update",
+      "loop_group",
+      "workflow_end",
+      "archive_step",
+    ]);
+    expect(Object.values(TIMELINE_EDGE_TYPE)).toEqual([
+      "sequence",
+      "event",
+      "notification",
+      "archive",
+    ]);
+  });
+
+  it("renders unified workflow graph nodes, event-labeled edges, multi-branch fan-out, and reached end nodes", () => {
     const task = {
       id: 42,
       issue_key: "SF-42",
-      issue_summary: "Add timeline graph start node",
+      issue_summary: "Unified graph fan-out",
       issue_provider: "jira",
-      worktree_name: "feat/timeline-graph",
+      worktree_name: "feat/unified-fanout",
       worktree_path: "/tmp/wt/42",
       created_at: "2026-12-01T10:00:00Z",
-      pr_url: "https://github.com/acme/app/pull/19",
       archived_at: null,
     };
+
     const steps = [
       {
+        step_key: STEP_KEY_WORKFLOW_GRAPH,
+        step_type: STEP_TYPE_WORKFLOW_GRAPH,
+        status: "completed",
+        config_json: JSON.stringify({
+          graph: {
+            nodes: [
+              { node_key: "start", node_type: "start" },
+              { node_key: "prep", node_type: "script", label: "Prepare" },
+              {
+                node_key: "branch_a",
+                node_type: "script",
+                label: "Lint Check",
+              },
+              {
+                node_key: "branch_b",
+                node_type: "ai_agent",
+                label: "Security Audit",
+              },
+              { node_key: "end_a", node_type: "end", label: "Lint Done" },
+              { node_key: "end_b", node_type: "end", label: "Audit Done" },
+            ],
+            edges: [
+              {
+                source_node_key: "start",
+                event: "completed",
+                target_node_key: "prep",
+              },
+              {
+                source_node_key: "prep",
+                event: "completed",
+                target_node_key: "branch_a",
+              },
+              {
+                source_node_key: "prep",
+                event: "completed",
+                target_node_key: "branch_b",
+              },
+              {
+                source_node_key: "branch_a",
+                event: "completed",
+                target_node_key: "end_a",
+              },
+              {
+                source_node_key: "branch_b",
+                event: "completed",
+                target_node_key: "end_b",
+              },
+            ],
+            loop_groups: [],
+          },
+          node_step_keys: {
+            prep: "workflow_step_1",
+            branch_a: "workflow_step_2",
+            branch_b: "workflow_step_3",
+          },
+          step_node_keys: {
+            workflow_step_1: "prep",
+            workflow_step_2: "branch_a",
+            workflow_step_3: "branch_b",
+          },
+        }),
+      },
+      {
         step_key: "workflow_step_1",
-        step_type: "ai_agent",
-        title: "Implement feature",
+        step_type: "script",
+        title: "Prepare",
         status: "completed",
       },
       {
@@ -59,243 +189,361 @@ describe("timelineGraph", () => {
       },
       {
         step_key: "workflow_step_2",
-        step_type: "create_pull_request",
-        title: "Create Pull Request",
+        step_type: "script",
+        title: "Lint Check",
         status: "completed",
       },
       {
-        step_key: "review_701_step_0",
-        step_type: "pr_review",
-        title: "PR Review · @alice",
-        status: "completed",
-        config_json: JSON.stringify({
-          parent_step_key: "workflow_step_2",
-          github_review_id: 701,
-          review_type: "request_changes",
-          reviewer_login: "alice",
-          comment_count: 2,
-          submitted_at: "2026-12-01T10:05:00Z",
-        }),
-      },
-      {
-        step_key: "review_701_step_1",
+        step_key: "workflow_step_3",
         step_type: "ai_agent",
-        title: "Address review",
+        title: "Security Audit",
         status: "completed",
-        started_at: "2026-12-01T10:05:10Z",
-        completed_at: "2026-12-01T10:06:10Z",
-      },
-      {
-        step_key: "review_701_step_2",
-        step_type: "commit_push",
-        title: "Push fixes",
-        status: "completed",
-        started_at: "2026-12-01T10:06:15Z",
-        completed_at: "2026-12-01T10:06:25Z",
       },
     ];
-    const telemetryByStep = {
-      workflow_step_1: { cost_usd: 0.35 },
-      review_701_step_1: { cost_usd: 0.15 },
-    };
 
     const result = buildTimelineGraph({
       task,
       steps,
-      telemetryByStep,
+      telemetryByStep: { workflow_step_3: { cost_usd: 0.25 } },
       prDetails: { state: "merged" },
     });
 
     const nodeById = new Map(result.nodes.map((n) => [n.id, n]));
-    expect(Array.from(nodeById.keys())).toEqual([
-      START_NODE_ID,
-      "worktree_created",
-      "workflow_step_1",
-      "workflow_step_1_notify",
-      "workflow_step_2",
-      "review_701_step_0",
-      "review_701_step_1",
-      "review_701_step_2",
-      ARCHIVE_NODE_ID,
-    ]);
-
     expect(nodeById.get(START_NODE_ID)?.type).toBe(TIMELINE_NODE_TYPE.START);
-    expect(nodeById.get(START_NODE_ID)?.data.issueKey).toBe("SF-42");
-    expect(nodeById.get(START_NODE_ID)?.data.issueSummary).toBe(
-      "Add timeline graph start node",
-    );
-    expect(nodeById.get(START_NODE_ID)?.data.issueProvider).toBe("jira");
     expect(nodeById.get("worktree_created")?.type).toBe(
       TIMELINE_NODE_TYPE.STEP,
     );
-    expect(nodeById.get("worktree_created")?.data.isWorktree).toBe(true);
-    expect(nodeById.get("workflow_step_1")?.data.telemetry).toEqual({
-      cost_usd: 0.35,
-    });
+    expect(nodeById.get("workflow_step_1")?.type).toBe(TIMELINE_NODE_TYPE.STEP);
     expect(nodeById.get("workflow_step_1_notify")?.type).toBe(
       TIMELINE_NODE_TYPE.SLACK_NOTIFICATION,
     );
-    expect(nodeById.get("workflow_step_2")?.data.isPrStep).toBe(true);
-    expect(nodeById.get("review_701_step_0")?.type).toBe(
-      TIMELINE_NODE_TYPE.REVIEW_ENTRY,
-    );
-    expect(nodeById.get("review_701_step_1")?.type).toBe(
-      TIMELINE_NODE_TYPE.REVIEW_STEP,
-    );
-    expect(nodeById.get("review_701_step_1")?.data.telemetry).toEqual({
-      cost_usd: 0.15,
-    });
+    expect(nodeById.get("workflow_step_2")?.type).toBe(TIMELINE_NODE_TYPE.STEP);
+    expect(nodeById.get("workflow_step_3")?.type).toBe(TIMELINE_NODE_TYPE.STEP);
+    expect(nodeById.get("end:end_a")?.type).toBe(TIMELINE_NODE_TYPE.END);
+    expect(nodeById.get("end:end_a")?.data.label).toBe("Lint Done");
+    expect(nodeById.get("end:end_b")?.type).toBe(TIMELINE_NODE_TYPE.END);
+    expect(nodeById.get("end:end_b")?.data.label).toBe("Audit Done");
     expect(nodeById.get(ARCHIVE_NODE_ID)?.type).toBe(
       TIMELINE_NODE_TYPE.ARCHIVE,
     );
-    expect(nodeById.get(ARCHIVE_NODE_ID)?.data.isPrMerged).toBe(true);
-    expect(nodeById.get(ARCHIVE_NODE_ID)?.data.isArchived).toBe(false);
 
-    expect(result.edges.map((e) => [e.source, e.target, e.type])).toEqual([
-      [START_NODE_ID, "worktree_created", TIMELINE_EDGE_TYPE.SEQUENCE],
-      ["worktree_created", "workflow_step_1", TIMELINE_EDGE_TYPE.SEQUENCE],
+    // Multi-branch fan-out from workflow_step_1 places branch_a left of branch_b in the same layer
+    const b1 = nodeById.get("workflow_step_2")!;
+    const b2 = nodeById.get("workflow_step_3")!;
+    expect(b1.position.y).toBe(b2.position.y);
+    expect(b1.position.x).toBeLessThan(b2.position.x);
+
+    const endA = nodeById.get("end:end_a")!;
+    const endB = nodeById.get("end:end_b")!;
+    expect(endA.position.y).toBeGreaterThan(b1.position.y + b1.height);
+    expect(endA.position.x).toBeLessThan(endB.position.x);
+
+    expect(
+      result.edges.map((e) => [e.source, e.target, e.type, e.label ?? null]),
+    ).toEqual([
       [
         "workflow_step_1",
         "workflow_step_1_notify",
         TIMELINE_EDGE_TYPE.NOTIFICATION,
+        null,
       ],
-      ["workflow_step_1", "workflow_step_2", TIMELINE_EDGE_TYPE.SEQUENCE],
+      [START_NODE_ID, "worktree_created", TIMELINE_EDGE_TYPE.SEQUENCE, null],
       [
+        "worktree_created",
+        "workflow_step_1",
+        TIMELINE_EDGE_TYPE.EVENT,
+        "Completed",
+      ],
+      [
+        "workflow_step_1",
         "workflow_step_2",
-        "review_701_step_0",
-        TIMELINE_EDGE_TYPE.REVIEW_BRANCH,
+        TIMELINE_EDGE_TYPE.EVENT,
+        "Completed",
       ],
       [
-        "review_701_step_0",
-        "review_701_step_1",
-        TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE,
+        "workflow_step_1",
+        "workflow_step_3",
+        TIMELINE_EDGE_TYPE.EVENT,
+        "Completed",
       ],
-      [
-        "review_701_step_1",
-        "review_701_step_2",
-        TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE,
-      ],
-      ["workflow_step_2", ARCHIVE_NODE_ID, TIMELINE_EDGE_TYPE.ARCHIVE],
+      ["workflow_step_2", "end:end_a", TIMELINE_EDGE_TYPE.EVENT, "Completed"],
+      ["workflow_step_3", "end:end_b", TIMELINE_EDGE_TYPE.EVENT, "Completed"],
+      ["end:end_a", ARCHIVE_NODE_ID, TIMELINE_EDGE_TYPE.ARCHIVE, null],
+      ["end:end_b", ARCHIVE_NODE_ID, TIMELINE_EDGE_TYPE.ARCHIVE, null],
     ]);
 
-    expect(result.bounds.width).toBeGreaterThan(
-      TIMELINE_GRAPH_LAYOUT.stepWidth,
-    );
-    expect(result.bounds.height).toBeGreaterThan(
-      TIMELINE_GRAPH_LAYOUT.stepHeight,
-    );
+    assertNoUnexpectedOverlaps(result.nodes);
   });
 
-  it("computes non-overlapping layout coordinates across main steps, sidekick notifications, and multiple review branches", () => {
+  it("lays out loop group containers with per-attempt columns, internal/loop-back/exit event edges, and non-overlapping bounds", () => {
+    const task = {
+      id: 44,
+      worktree_name: "feat/loop-graph",
+      worktree_path: "/tmp/wt/44",
+    };
+
     const steps = [
       {
-        step_key: "workflow_step_1",
-        step_type: "create_pull_request",
-        title: "Create PR",
+        step_key: STEP_KEY_WORKFLOW_GRAPH,
+        step_type: STEP_TYPE_WORKFLOW_GRAPH,
         status: "completed",
+        config_json: JSON.stringify({
+          graph: {
+            nodes: [
+              { node_key: "start", node_type: "start" },
+              {
+                node_key: "test",
+                node_type: "script",
+                label: "Cargo test",
+                loop_group_key: "fix_loop",
+              },
+              {
+                node_key: "fix",
+                node_type: "ai_agent",
+                label: "Fix test",
+                loop_group_key: "fix_loop",
+              },
+              {
+                node_key: "after_loop",
+                node_type: "commit_push",
+                label: "Commit & Push",
+              },
+              { node_key: "end_ok", node_type: "end", label: "Completed" },
+            ],
+            edges: [
+              {
+                source_node_key: "start",
+                event: "completed",
+                target_node_key: "test",
+              },
+              {
+                source_node_key: "test",
+                event: "failed",
+                target_node_key: "fix",
+              },
+              {
+                source_node_key: "fix",
+                event: "completed",
+                target_node_key: "test",
+              },
+              {
+                source_node_key: "test",
+                event: "completed",
+                target_node_key: "after_loop",
+              },
+              {
+                source_node_key: "after_loop",
+                event: "completed",
+                target_node_key: "end_ok",
+              },
+            ],
+            loop_groups: [
+              {
+                group_key: "fix_loop",
+                label: "Fix Loop",
+                iteration_limit: 3,
+                entry_node_key: "test",
+              },
+            ],
+          },
+          node_step_keys: {
+            test: "workflow_step_3",
+            fix: "workflow_step_2",
+            after_loop: "workflow_step_4",
+          },
+          step_node_keys: {
+            workflow_step_1: "test",
+            workflow_step_2: "fix",
+            workflow_step_3: "test",
+            workflow_step_4: "after_loop",
+          },
+        }),
       },
       {
-        step_key: "workflow_step_1_notify",
-        step_type: "slack_notification",
-        title: "Notify PR",
+        step_key: "loop_group_fix_loop",
+        step_type: STEP_TYPE_LOOP_GROUP,
+        title: "Fix Loop",
         status: "completed",
+        subtitle: "Exited at iteration 2 of 3",
+        started_at: "2026-12-20T10:00:00Z",
+        completed_at: "2026-12-20T10:01:00Z",
+      },
+      {
+        step_key: "workflow_step_1",
+        step_type: "script",
+        title: "Cargo test",
+        status: "failed",
       },
       {
         step_key: "workflow_step_2",
+        step_type: "ai_agent",
+        title: "Fix test",
+        status: "completed",
+      },
+      {
+        step_key: "workflow_step_3",
         step_type: "script",
-        title: "Post-PR check",
+        title: "Cargo test",
         status: "completed",
       },
       {
-        step_key: "review_801_step_0",
-        step_type: "pr_review",
-        title: "PR Review 1",
+        step_key: "workflow_step_4",
+        step_type: "commit_push",
+        title: "Commit & Push",
         status: "completed",
-        config_json: JSON.stringify({
-          parent_step_key: "workflow_step_1",
-          github_review_id: 801,
-          submitted_at: "2026-12-01T10:01:00Z",
-        }),
-      },
-      {
-        step_key: "review_801_step_1",
-        step_type: "ai_agent",
-        title: "Fix 1",
-        status: "completed",
-      },
-      {
-        step_key: "review_802_step_0",
-        step_type: "pr_review",
-        title: "PR Review 2",
-        status: "completed",
-        config_json: JSON.stringify({
-          parent_step_key: "workflow_step_1",
-          github_review_id: 802,
-          submitted_at: "2026-12-01T10:02:00Z",
-        }),
-      },
-      {
-        step_key: "review_802_step_1",
-        step_type: "ai_agent",
-        title: "Fix 2",
-        status: "in_progress",
       },
     ];
 
-    const { nodes } = buildTimelineGraph({ steps });
-    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const graph = buildTimelineGraph({
+      task,
+      steps,
+      telemetryByStep: { workflow_step_2: { cost_usd: 0.12 } },
+      layout: TIMELINE_FLOW_LAYOUT,
+    });
 
-    // Main spine shares mainX and advances monotonically downward
-    const mainNodes = [
-      byId.get("worktree_created")!,
-      byId.get("workflow_step_1")!,
-      byId.get("workflow_step_2")!,
-    ];
-    for (const n of mainNodes) {
-      expect(n.position.x).toBe(TIMELINE_GRAPH_LAYOUT.mainX);
-    }
-    expect(mainNodes[0].position.y).toBeLessThan(mainNodes[1].position.y);
-    expect(mainNodes[1].position.y).toBeLessThan(mainNodes[2].position.y);
+    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    const loopNode = byId.get("loop_group_fix_loop")!;
+    expect(loopNode).toBeTruthy();
+    expect(loopNode.type).toBe(TIMELINE_NODE_TYPE.LOOP_GROUP);
+    expect(loopNode.data.iterationCount).toBe(2);
+    expect(loopNode.data.iterationLimit).toBe(3);
+    expect(loopNode.data.exitStatus).toBe("exited");
+    expect(loopNode.data.totalCost).toBeCloseTo(0.12);
 
-    // Side items sit to the right of main spine
-    const notifyNode = byId.get("workflow_step_1_notify")!;
-    const r1Entry = byId.get("review_801_step_0")!;
-    const r1Sub = byId.get("review_801_step_1")!;
-    const r2Entry = byId.get("review_802_step_0")!;
-    const r2Sub = byId.get("review_802_step_1")!;
+    const attempt1Test = byId.get("workflow_step_1")!;
+    const attempt1Fix = byId.get("workflow_step_2")!;
+    const attempt2Test = byId.get("workflow_step_3")!;
+    const afterLoop = byId.get("workflow_step_4")!;
+    const endNode = byId.get("end:end_ok")!;
 
-    expect(notifyNode.position.x).toBe(
-      TIMELINE_GRAPH_LAYOUT.stepWidth + TIMELINE_GRAPH_LAYOUT.horizontalGap,
+    expect(attempt1Test.data.iterationNumber).toBe(1);
+    expect(attempt1Fix.data.iterationNumber).toBe(1);
+    expect(attempt2Test.data.iterationNumber).toBe(2);
+    expect(afterLoop.data.iterationNumber).toBeUndefined();
+
+    // Inner attempt steps sit strictly inside the loop group container
+    expect(isContainedInside(attempt1Test, loopNode)).toBe(true);
+    expect(isContainedInside(attempt1Fix, loopNode)).toBe(true);
+    expect(isContainedInside(attempt2Test, loopNode)).toBe(true);
+
+    // Attempt 1 stacks test -> fix vertically; Attempt 2 sits to the right of Attempt 1
+    expect(attempt1Test.position.x).toBe(attempt1Fix.position.x);
+    expect(attempt1Test.position.y).toBeLessThan(attempt1Fix.position.y);
+    expect(attempt2Test.position.x).toBeGreaterThan(
+      attempt1Test.position.x + attempt1Test.width,
     );
-    expect(r1Entry.position.x).toBe(notifyNode.position.x);
-    expect(r2Entry.position.x).toBe(notifyNode.position.x);
+    expect(attempt2Test.position.y).toBe(attempt1Test.position.y);
 
-    // Within each review branch, nodes share y and advance horizontally
-    expect(r1Entry.position.y).toBe(r1Sub.position.y);
-    expect(r1Entry.position.x).toBeLessThan(r1Sub.position.x);
-    expect(r2Entry.position.y).toBe(r2Sub.position.y);
-    expect(r2Entry.position.x).toBeLessThan(r2Sub.position.x);
-
-    // Second branch sits below first branch, and workflow_step_2 sits below second branch
-    expect(r1Entry.position.y).toBeGreaterThan(
-      notifyNode.position.y + notifyNode.height,
+    // After loop sits below the loop group container
+    expect(afterLoop.position.y).toBeGreaterThan(
+      loopNode.position.y + loopNode.height,
     );
-    expect(r2Entry.position.y).toBeGreaterThan(
-      r1Entry.position.y + r1Entry.height,
-    );
-    expect(byId.get("workflow_step_2")!.position.y).toBeGreaterThan(
-      r2Entry.position.y + r2Entry.height,
+    expect(endNode.position.y).toBeGreaterThan(
+      afterLoop.position.y + afterLoop.height,
     );
 
-    // Exhaustive pairwise non-overlap check
-    for (let i = 0; i < nodes.length; i += 1) {
-      for (let j = i + 1; j < nodes.length; j += 1) {
-        expect(rectsOverlap(nodes[i], nodes[j])).toBe(false);
-      }
-    }
+    // Loop-back edge from attempt 1 fix -> attempt 2 test routes horizontally (RIGHT -> LEFT)
+    const loopBackEdge = graph.edges.find(
+      (e) => e.source === "workflow_step_2" && e.target === "workflow_step_3",
+    );
+    expect(loopBackEdge?.sourceHandle).toBe(TIMELINE_HANDLE.RIGHT);
+    expect(loopBackEdge?.targetHandle).toBe(TIMELINE_HANDLE.LEFT);
+    expect(loopBackEdge?.label).toBe("Completed");
+
+    const failEdge = graph.edges.find(
+      (e) => e.source === "workflow_step_1" && e.target === "workflow_step_2",
+    );
+    expect(failEdge?.label).toBe("Failed");
+    expect(failEdge?.sourceHandle).toBe(TIMELINE_HANDLE.BOTTOM);
+    expect(failEdge?.targetHandle).toBe(TIMELINE_HANDLE.TOP);
+
+    const exitEdge = graph.edges.find(
+      (e) => e.source === "workflow_step_3" && e.target === "workflow_step_4",
+    );
+    expect(exitEdge?.label).toBe("Completed");
+    expect(exitEdge?.sourceHandle).toBe(TIMELINE_HANDLE.BOTTOM);
+    expect(exitEdge?.targetHandle).toBe(TIMELINE_HANDLE.TOP);
+
+    assertNoUnexpectedOverlaps(graph.nodes);
   });
 
-  it("maps deriveTimelineModel output directly via layoutTimelineGraph and supports custom layout overrides", () => {
+  it("renders a zero-iteration expired loop group container without inner nodes", () => {
+    const graph = buildTimelineGraph({
+      task: { id: 55, worktree_name: "wt-zero" },
+      steps: [
+        {
+          step_key: STEP_KEY_WORKFLOW_GRAPH,
+          step_type: STEP_TYPE_WORKFLOW_GRAPH,
+          status: "completed",
+          config_json: JSON.stringify({
+            graph: {
+              nodes: [
+                { node_key: "start", node_type: "start" },
+                {
+                  node_key: "test",
+                  node_type: "script",
+                  label: "Test",
+                  loop_group_key: "zero_loop",
+                },
+                { node_key: "end_ok", node_type: "end", label: "Done" },
+              ],
+              edges: [
+                {
+                  source_node_key: "start",
+                  event: "completed",
+                  target_node_key: "test",
+                },
+                {
+                  source_node_key: "test",
+                  event: "completed",
+                  target_node_key: "end_ok",
+                },
+              ],
+              loop_groups: [
+                {
+                  group_key: "zero_loop",
+                  label: "Zero Loop",
+                  iteration_limit: 0,
+                  entry_node_key: "test",
+                },
+              ],
+            },
+            node_step_keys: {},
+            step_node_keys: {},
+          }),
+        },
+        {
+          step_key: "loop_group_zero_loop",
+          step_type: STEP_TYPE_LOOP_GROUP,
+          title: "Zero Loop",
+          status: "failed",
+          subtitle: "Iteration limit (0) expired",
+        },
+      ],
+    });
+
+    const loopNode = graph.nodes.find(
+      (n) => n.type === TIMELINE_NODE_TYPE.LOOP_GROUP,
+    );
+    expect(loopNode).toBeTruthy();
+    expect(loopNode?.data.iterationCount).toBe(0);
+    expect(loopNode?.data.iterationLimit).toBe(0);
+    expect(loopNode?.data.exitStatus).toBe("limit_expired");
+    expect(graph.nodes.some((n) => n.type === TIMELINE_NODE_TYPE.END)).toBe(
+      false,
+    );
+    expect(
+      graph.edges.some(
+        (e) =>
+          e.source === "worktree_created" &&
+          e.target === "loop_group_zero_loop" &&
+          e.label === "Completed",
+      ),
+    ).toBe(true);
+    assertNoUnexpectedOverlaps(graph.nodes);
+  });
+
+  it("lays out legacy linear tasks and legacy sub-workflow branches using unified STEP nodes and EVENT edges", () => {
     const model = deriveTimelineModel({
       task: {
         worktree_name: "wt-legacy",
@@ -337,104 +585,70 @@ describe("timelineGraph", () => {
     expect(graph.nodes[1].position).toEqual({ x: 100, y: 130 });
     expect(graph.nodes[2].position).toEqual({ x: 100, y: 230 });
     expect(graph.nodes[3].position).toEqual({ x: 100, y: 330 });
-    expect(graph.nodes[3].data.isArchived).toBe(true);
     expect(graph.edges.map((e) => e.type)).toEqual([
       TIMELINE_EDGE_TYPE.SEQUENCE,
       TIMELINE_EDGE_TYPE.SEQUENCE,
       TIMELINE_EDGE_TYPE.ARCHIVE,
     ]);
+
+    const legacyReviewGraph = buildTimelineGraph({
+      task: { id: 8, worktree_name: "wt-rev" },
+      steps: [
+        {
+          step_key: "workflow_step_1",
+          step_type: "create_pull_request",
+          title: "Open PR",
+          status: "completed",
+        },
+        {
+          step_key: "review_10_step_0",
+          step_type: "pr_review",
+          title: "PR Review · @alice",
+          status: "completed",
+          config_json: JSON.stringify({
+            parent_step_key: "workflow_step_1",
+            github_review_id: 10,
+            reviewer_login: "alice",
+            review_type: "request_changes",
+            comment_count: 1,
+          }),
+        },
+        {
+          step_key: "review_10_step_1",
+          step_type: "ai_agent",
+          title: "Fix review",
+          status: "in_progress",
+        },
+      ],
+    });
+    expect(
+      legacyReviewGraph.nodes.every((n) =>
+        [TIMELINE_NODE_TYPE.START, TIMELINE_NODE_TYPE.STEP].includes(
+          n.type as never,
+        ),
+      ),
+    ).toBe(true);
+    const revEdge = legacyReviewGraph.edges.find(
+      (e) => e.target === "review_10_step_0",
+    );
+    expect(revEdge?.type).toBe(TIMELINE_EDGE_TYPE.EVENT);
+    expect(revEdge?.label).toBe("Code review");
+    expect(revEdge?.animated).toBe(true);
+    assertNoUnexpectedOverlaps(legacyReviewGraph.nodes);
   });
 
-  it("handles empty step arrays, missing optional fields, orphan review branches, and null/invalid inputs without throwing", () => {
+  it("handles empty step arrays, missing optional fields, and null/invalid inputs without throwing", () => {
     expect(() => buildTimelineGraph()).not.toThrow();
     expect(() => buildTimelineGraph(null)).not.toThrow();
     expect(() =>
       buildTimelineGraph("invalid" as unknown as BuildTimelineGraphParams),
     ).not.toThrow();
-    expect(() =>
-      buildTimelineGraph({
-        task: null,
-        steps: [],
-        telemetryByStep: null,
-        prDetails: null,
-      }),
-    ).not.toThrow();
-
-    const emptyStepsGraph = buildTimelineGraph({ steps: [] });
-    expect(emptyStepsGraph.nodes).toHaveLength(1);
-    expect(emptyStepsGraph.nodes[0].id).toBe("worktree_created");
-    expect(emptyStepsGraph.edges).toEqual([]);
-
-    // Null / malformed model passed directly to layoutTimelineGraph
+    expect(() => layoutTimelineGraph(null)).not.toThrow();
     expect(layoutTimelineGraph(null)).toEqual({
       nodes: [],
       edges: [],
       bounds: { width: 0, height: 0 },
     });
-    expect(layoutTimelineGraph(undefined)).toEqual({
-      nodes: [],
-      edges: [],
-      bounds: { width: 0, height: 0 },
-    });
-    expect(
-      layoutTimelineGraph({ timelineSteps: [], showFinalArchiveStep: false }),
-    ).toEqual({
-      nodes: [],
-      edges: [],
-      bounds: { width: 0, height: 0 },
-    });
-
-    // Malformed entries and orphan review branch without a matching parent step
-    const malformedGraph = layoutTimelineGraph({
-      timelineSteps: [null as never, { title: "Missing key" }],
-      slackNotifyByParent: { missing_parent: null as never },
-      reviewBranchesByParent: {
-        missing_parent: [
-          null as never,
-          { reviewId: 900, reviewStep: null } as never,
-          {
-            reviewId: 901,
-            reviewStep: { step_key: "review_901_step_0", title: "Orphan" },
-            steps: [null as never, { title: "Orphan child missing key" }],
-          } as never,
-        ],
-      },
-      showFinalArchiveStep: true,
-    });
-    const ids = malformedGraph.nodes.map((n) => n.id);
-    expect(ids).toEqual([
-      "step_0",
-      "review_901_step_0",
-      "review_901_step_1",
-      ARCHIVE_NODE_ID,
-    ]);
-
-    // Every edge must reference existing source and target nodes (no dangling edges)
-    const idSet = new Set(ids);
-    for (const edge of malformedGraph.edges) {
-      expect(idSet.has(edge.source)).toBe(true);
-      expect(idSet.has(edge.target)).toBe(true);
-    }
-
-    // Duplicate step keys are deduplicated cleanly without collisions
-    const duplicateGraph = layoutTimelineGraph({
-      timelineSteps: [
-        { step_key: "workflow_step_1", title: "First" },
-        { step_key: "workflow_step_1", title: "Second" },
-      ],
-    });
-    expect(duplicateGraph.nodes.map((n) => n.id)).toEqual([
-      "workflow_step_1",
-      "workflow_step_1__2",
-    ]);
-    expect(duplicateGraph.edges).toHaveLength(1);
-    expect(duplicateGraph.edges[0].source).toBe("workflow_step_1");
-    expect(duplicateGraph.edges[0].target).toBe("workflow_step_1__2");
-
-    // Null or invalid options passed to layoutTimelineGraph do not throw
-    expect(() =>
-      layoutTimelineGraph({ timelineSteps: [{ step_key: "s1" }] }, null),
-    ).not.toThrow();
     expect(() =>
       layoutTimelineGraph(
         { timelineSteps: [{ step_key: "s1" }] },
@@ -442,7 +656,6 @@ describe("timelineGraph", () => {
       ),
     ).not.toThrow();
 
-    // Invalid layout override numbers fall back to TIMELINE_GRAPH_LAYOUT defaults
     const invalidLayoutGraph = layoutTimelineGraph(
       { timelineSteps: [{ step_key: "s1" }] },
       {
@@ -461,616 +674,28 @@ describe("timelineGraph", () => {
     expect(invalidLayoutGraph.nodes[0].width).toBe(
       TIMELINE_GRAPH_LAYOUT.stepWidth,
     );
-    expect(invalidLayoutGraph.nodes[0].height).toBe(
-      TIMELINE_GRAPH_LAYOUT.stepHeight,
-    );
 
-    // Malformed step entries passed to buildTimelineGraph do not throw
-    expect(() =>
-      buildTimelineGraph({
-        steps: [null as never, undefined as never, "bad" as never, {}],
-      }),
-    ).not.toThrow();
-  });
-
-  it("assigns vertical and horizontal handles, directed markers, animation state, branch indices, and PR step extra height", () => {
-    const task = {
-      id: 9,
-      worktree_name: "feat/xyflow",
-      worktree_path: "/tmp/wt/9",
-      pr_url: "https://github.com/acme/app/pull/99",
-    };
-    const steps = [
-      {
-        step_key: "workflow_step_1",
-        step_type: "create_pull_request",
-        title: "Create PR",
-        status: "completed",
+    const startGraph = buildTimelineGraph({
+      task: {
+        id: 101,
+        issue_provider: "github",
+        issue_key: " #218 ",
+        issue_summary: "  Add start node  ",
       },
-      {
-        step_key: "workflow_step_1_notify",
-        step_type: "slack_notification",
-        title: "Notify PR",
-        status: "in_progress",
-      },
-      {
-        step_key: "review_10_step_0",
-        step_type: "pr_review",
-        title: "PR Review 1",
-        status: "completed",
-        config_json: JSON.stringify({
-          parent_step_key: "workflow_step_1",
-          github_review_id: 10,
-          submitted_at: "2026-12-01T10:01:00Z",
-        }),
-      },
-      {
-        step_key: "review_10_step_1",
-        step_type: "ai_agent",
-        title: "Fix review",
-        status: "in_progress",
-      },
-      {
-        step_key: "review_11_step_0",
-        step_type: "pr_review",
-        title: "PR Review 2",
-        status: "completed",
-        config_json: JSON.stringify({
-          parent_step_key: "workflow_step_1",
-          github_review_id: 11,
-          submitted_at: "2026-12-01T10:02:00Z",
-        }),
-      },
-    ];
-
-    const { nodes, edges } = buildTimelineGraph({
-      task,
-      steps,
-      prDetails: { state: "merged" },
+      steps: [
+        {
+          step_key: "worktree_created",
+          step_type: "worktree",
+          title: "Worktree created",
+          status: "in_progress",
+        },
+      ],
       layout: TIMELINE_FLOW_LAYOUT,
     });
-
-    const nodeById = new Map(nodes.map((n) => [n.id, n]));
-    expect(nodeById.get("workflow_step_1")?.height).toBe(
-      TIMELINE_FLOW_LAYOUT.stepHeight + TIMELINE_FLOW_LAYOUT.prStepExtraHeight,
-    );
-    expect(nodeById.get("review_10_step_0")?.data.branchIndex).toBe(0);
-    expect(nodeById.get("review_10_step_1")?.data.branchIndex).toBe(0);
-    expect(nodeById.get("review_11_step_0")?.data.branchIndex).toBe(1);
-
-    const seqEdge = edges.find((e) => e.type === TIMELINE_EDGE_TYPE.SEQUENCE);
-    expect(seqEdge?.sourceHandle).toBe(TIMELINE_HANDLE.BOTTOM);
-    expect(seqEdge?.targetHandle).toBe(TIMELINE_HANDLE.TOP);
-    expect(seqEdge?.markerEnd).toEqual(TIMELINE_EDGE_MARKER);
-    expect(seqEdge?.animated).toBe(false);
-
-    const archiveEdge = edges.find(
-      (e) => e.type === TIMELINE_EDGE_TYPE.ARCHIVE,
-    );
-    expect(archiveEdge?.sourceHandle).toBe(TIMELINE_HANDLE.BOTTOM);
-    expect(archiveEdge?.targetHandle).toBe(TIMELINE_HANDLE.TOP);
-
-    const notifyEdge = edges.find(
-      (e) => e.type === TIMELINE_EDGE_TYPE.NOTIFICATION,
-    );
-    expect(notifyEdge?.sourceHandle).toBe(TIMELINE_HANDLE.RIGHT);
-    expect(notifyEdge?.targetHandle).toBe(TIMELINE_HANDLE.LEFT);
-    expect(notifyEdge?.animated).toBe(true);
-
-    const reviewBranchEdge = edges.find((e) => e.target === "review_10_step_0");
-    expect(reviewBranchEdge?.sourceHandle).toBe(TIMELINE_HANDLE.RIGHT);
-    expect(reviewBranchEdge?.targetHandle).toBe(TIMELINE_HANDLE.LEFT);
-    expect(reviewBranchEdge?.animated).toBe(true);
-
-    const reviewSeqEdge = edges.find((e) => e.target === "review_10_step_1");
-    expect(reviewSeqEdge?.sourceHandle).toBe(TIMELINE_HANDLE.RIGHT);
-    expect(reviewSeqEdge?.targetHandle).toBe(TIMELINE_HANDLE.LEFT);
-    expect(reviewSeqEdge?.animated).toBe(true);
-  });
-
-  it("renders a manual trigger node only for PR steps with at least one manual sub-workflow and lays out executed manual branches", () => {
-    const task = {
-      id: 12,
-      worktree_name: "feat/manual",
-      worktree_path: "/tmp/wt/12",
-      pr_url: "https://github.com/acme/app/pull/12",
-    };
-
-    const prWithoutManual = {
-      step_key: "workflow_step_1",
-      step_type: "create_pull_request",
-      title: "Create PR",
-      status: "completed",
-      config_json: JSON.stringify({
-        agent: "claude",
-        manual_sub_workflows: [],
-      }),
-    };
-    const graphWithout = buildTimelineGraph({
-      task,
-      steps: [prWithoutManual],
-    });
-    expect(
-      graphWithout.nodes.some(
-        (n) => n.type === TIMELINE_NODE_TYPE.MANUAL_TRIGGER,
-      ),
-    ).toBe(false);
-
-    const prWithManual = {
-      ...prWithoutManual,
-      config_json: JSON.stringify({
-        agent: "claude",
-        manual_sub_workflows: [
-          { id: "fix_lint", name: "Fix Lint", steps: [] },
-          { id: "add_tests", name: "Add Tests", steps: [] },
-        ],
-      }),
-    };
-    const manualEntry = {
-      step_key: "manual_1_step_0",
-      step_type: "pr_manual",
-      title: "Fix Lint",
-      status: "completed",
-      subtitle: "Fix eslint warnings",
-      config_json: JSON.stringify({
-        parent_step_key: "workflow_step_1",
-        manual_run_id: 1,
-        sub_workflow_id: "fix_lint",
-        sub_workflow_name: "Fix Lint",
-        prompt: "Fix eslint warnings",
-      }),
-    };
-    const manualChild = {
-      step_key: "manual_1_step_1",
-      step_type: "ai_agent",
-      title: "Apply Fix",
-      status: "in_progress",
-    };
-
-    const graphWith = buildTimelineGraph({
-      task,
-      steps: [prWithManual, manualEntry, manualChild],
-    });
-    const triggerNode = graphWith.nodes.find(
-      (n) => n.type === TIMELINE_NODE_TYPE.MANUAL_TRIGGER,
-    );
-    expect(triggerNode).toBeTruthy();
-    expect(triggerNode?.data.parentStepKey).toBe("workflow_step_1");
-    expect(triggerNode?.data.manualSubWorkflows).toHaveLength(2);
-    expect(
-      graphWith.edges.some(
-        (e) =>
-          e.source === "workflow_step_1" &&
-          e.target === triggerNode?.id &&
-          e.type === TIMELINE_EDGE_TYPE.MANUAL_TRIGGER,
-      ),
-    ).toBe(true);
-    expect(graphWith.nodes.some((n) => n.id === "manual_1_step_0")).toBe(true);
-    expect(graphWith.nodes.some((n) => n.id === "manual_1_step_1")).toBe(true);
-  });
-
-  it("lays out failure sub-workflow entry nodes with try counts and child steps", () => {
-    const task = {
-      id: 44,
-      worktree_name: "feat/failure-loop",
-      worktree_path: "/tmp/wt/44",
-    };
-    const steps = [
-      {
-        step_key: "workflow_step_1",
-        step_type: "script",
-        title: "Cargo test",
-        status: "completed",
-      },
-      {
-        step_key: "failure_workflow_step_1_step_0",
-        step_type: "failure_sub_workflow",
-        title: "Failure Sub-Workflow",
-        status: "completed",
-        config_json: JSON.stringify({
-          parent_step_key: "workflow_step_1",
-          try_count: 2,
-          retry_limit: 3,
-          script_output: "assertion failed at test_foo",
-        }),
-      },
-      {
-        step_key: "failure_workflow_step_1_step_1",
-        step_type: "ai_agent",
-        title: "Fix test_foo",
-        status: "completed",
-      },
-    ];
-
-    const graph = buildTimelineGraph({ task, steps });
-    const entryNode = graph.nodes.find(
-      (n) => n.type === TIMELINE_NODE_TYPE.FAILURE_ENTRY,
-    );
-    expect(entryNode).toBeTruthy();
-    expect(entryNode?.id).toBe("failure_workflow_step_1_step_0");
-    expect(entryNode?.data.tryCount).toBe(2);
-    expect(entryNode?.data.retryLimit).toBe(3);
-
-    const subNode = graph.nodes.find(
-      (n) => n.id === "failure_workflow_step_1_step_1",
-    );
-    expect(subNode?.type).toBe(TIMELINE_NODE_TYPE.REVIEW_STEP);
-    expect(subNode?.data.isFailureSubWorkflow).toBe(true);
-
-    expect(
-      graph.edges.some(
-        (e) =>
-          e.source === "workflow_step_1" &&
-          e.target === "failure_workflow_step_1_step_0" &&
-          e.type === TIMELINE_EDGE_TYPE.FAILURE_BRANCH,
-      ),
-    ).toBe(true);
-    expect(
-      graph.edges.some(
-        (e) =>
-          e.source === "failure_workflow_step_1_step_0" &&
-          e.target === "failure_workflow_step_1_step_1" &&
-          e.type === TIMELINE_EDGE_TYPE.FAILURE_SEQUENCE,
-      ),
-    ).toBe(true);
-
-    // No overlapping nodes
-    for (let i = 0; i < graph.nodes.length; i += 1) {
-      for (let j = i + 1; j < graph.nodes.length; j += 1) {
-        expect(rectsOverlap(graph.nodes[i], graph.nodes[j])).toBe(false);
-      }
-    }
-  });
-
-  it("renders standalone issue_update steps as main timeline nodes while preserving side-step issue_update nodes", () => {
-    const task = {
-      id: 15,
-      worktree_name: "feat/issue",
-      worktree_path: "/tmp/wt/15",
-    };
-    const steps = [
-      {
-        step_key: "workflow_step_1",
-        step_type: "script",
-        title: "Test",
-        status: "completed",
-      },
-      {
-        step_key: "workflow_step_1_issue_update",
-        step_type: "issue_update",
-        title: "Issue → In Progress",
-        status: "completed",
-        config_json: JSON.stringify({
-          status: "In Progress",
-          parent_step_key: "workflow_step_1",
-        }),
-      },
-      {
-        step_key: "workflow_step_2",
-        step_type: "issue_update",
-        title: "Issue → Done",
-        status: "completed",
-        subtitle: "Done",
-        config_json: JSON.stringify({
-          status: "Done",
-          parent_step_key: "",
-        }),
-      },
-    ];
-
-    const graph = buildTimelineGraph({ task, steps });
-    const mainStepNode = graph.nodes.find((n) => n.id === "workflow_step_2");
-    expect(mainStepNode).toBeTruthy();
-    expect(mainStepNode?.type).toBe(TIMELINE_NODE_TYPE.STEP);
-    expect(mainStepNode?.position.x).toBe(TIMELINE_GRAPH_LAYOUT.mainX);
-
-    const sidekickNode = graph.nodes.find(
-      (n) => n.id === "workflow_step_1_issue_update",
-    );
-    expect(sidekickNode).toBeTruthy();
-    expect(sidekickNode?.type).toBe(TIMELINE_NODE_TYPE.ISSUE_UPDATE);
-
-    const seqEdge = graph.edges.find(
-      (e) =>
-        e.source === "workflow_step_1" &&
-        e.target === "workflow_step_2" &&
-        e.type === TIMELINE_EDGE_TYPE.SEQUENCE,
-    );
-    expect(seqEdge).toBeTruthy();
-  });
-
-  it("lays out conflict sub-workflow branches with conflict entry, sub-steps, and mergeability check edges", () => {
-    const task = {
-      id: 21,
-      worktree_name: "feat/conflict",
-      worktree_path: "/tmp/wt/21",
-      pr_url: "https://github.com/acme/app/pull/21",
-    };
-
-    const steps = [
-      {
-        step_key: "workflow_step_1",
-        step_type: "create_pull_request",
-        title: "Create PR",
-        status: "completed",
-      },
-      {
-        step_key: "conflict_1_step_0",
-        step_type: "pr_conflict",
-        title: "Merge Conflict · deadbee",
-        status: "completed",
-        config_json: JSON.stringify({
-          parent_step_key: "workflow_step_1",
-          conflict_run_id: 1,
-          head_sha: "deadbeef1234",
-          base_branch: "main",
-          pr_number: 21,
-        }),
-      },
-      {
-        step_key: "conflict_1_step_1",
-        step_type: "ai_agent",
-        title: "Resolve Conflicts",
-        status: "completed",
-      },
-      {
-        step_key: "conflict_1_step_2",
-        step_type: "mergeability_check",
-        title: "Check Mergeability",
-        status: "completed",
-      },
-    ];
-
-    const { nodes, edges } = buildTimelineGraph({
-      task,
-      steps,
-      telemetryByStep: { conflict_1_step_1: { cost_usd: 0.15 } },
-    });
-    const nodeById = new Map(nodes.map((n) => [n.id, n]));
-
-    expect(nodeById.get("conflict_1_step_0")?.type).toBe(
-      TIMELINE_NODE_TYPE.CONFLICT_ENTRY,
-    );
-    expect(nodeById.get("conflict_1_step_1")?.type).toBe(
-      TIMELINE_NODE_TYPE.REVIEW_STEP,
-    );
-    expect(nodeById.get("conflict_1_step_2")?.type).toBe(
-      TIMELINE_NODE_TYPE.REVIEW_STEP,
-    );
-    expect(nodeById.get("conflict_1_step_2")?.data.step.step_type).toBe(
-      "mergeability_check",
-    );
-
-    const branchEdge = edges.find((e) => e.target === "conflict_1_step_0");
-    expect(branchEdge?.source).toBe("workflow_step_1");
-    expect(branchEdge?.type).toBe(TIMELINE_EDGE_TYPE.CONFLICT_BRANCH);
-
-    const seqEdge1 = edges.find((e) => e.target === "conflict_1_step_1");
-    expect(seqEdge1?.source).toBe("conflict_1_step_0");
-    expect(seqEdge1?.type).toBe(TIMELINE_EDGE_TYPE.CONFLICT_SEQUENCE);
-
-    const seqEdge2 = edges.find((e) => e.target === "conflict_1_step_2");
-    expect(seqEdge2?.source).toBe("conflict_1_step_1");
-    expect(seqEdge2?.type).toBe(TIMELINE_EDGE_TYPE.CONFLICT_SEQUENCE);
-  });
-
-  it("lays out PR merged sub-workflow entry nodes and allowed child steps in order", () => {
-    const task = {
-      id: 49,
-      worktree_name: "gh-149",
-      pr_url: "https://github.com/acme/web/pull/149",
-    };
-    const steps = [
-      {
-        step_key: "workflow_step_1",
-        step_type: "create_pull_request",
-        title: "Create PR",
-        status: "completed",
-      },
-      {
-        step_key: "merged_1_step_0",
-        step_type: "pr_merged",
-        title: "PR Merged · #149",
-        status: "completed",
-        config_json: JSON.stringify({
-          parent_step_key: "workflow_step_1",
-          merged_run_id: 1,
-          pr_url: "https://github.com/acme/web/pull/149",
-          pr_number: 149,
-          pr_title: "Add merged sub-workflow",
-          base_branch: "main",
-          head_branch: "gh-149",
-          merged_at: "2026-12-13T12:00:00Z",
-        }),
-      },
-      {
-        step_key: "merged_1_step_1",
-        step_type: "issue_update",
-        title: "Close Issue",
-        status: "completed",
-        logs: "Updated #149 to Done",
-      },
-      {
-        step_key: "merged_1_step_2",
-        step_type: "slack_notification",
-        title: "Notify Slack",
-        status: "in_progress",
-        logs: "Sending Slack notification...",
-      },
-      {
-        step_key: "merged_1_step_3",
-        step_type: "script",
-        title: "Post-merge script",
-        status: "pending",
-      },
-    ];
-
-    const { nodes, edges } = buildTimelineGraph({ task, steps });
-    const nodeById = new Map(nodes.map((n) => [n.id, n]));
-
-    expect(nodeById.get("merged_1_step_0")?.type).toBe(
-      TIMELINE_NODE_TYPE.MERGED_ENTRY,
-    );
-    expect(nodeById.get("merged_1_step_0")?.data.isInProgress).toBe(true);
-    expect(nodeById.get("merged_1_step_1")?.data.step.step_type).toBe(
-      "issue_update",
-    );
-    expect(nodeById.get("merged_1_step_2")?.data.step.step_type).toBe(
-      "slack_notification",
-    );
-    expect(nodeById.get("merged_1_step_3")?.data.step.step_type).toBe("script");
-
-    const branchEdge = edges.find((e) => e.target === "merged_1_step_0");
-    expect(branchEdge?.source).toBe("workflow_step_1");
-    expect(branchEdge?.type).toBe(TIMELINE_EDGE_TYPE.MERGED_BRANCH);
-    expect(branchEdge?.animated).toBe(true);
-
-    const seqEdge1 = edges.find((e) => e.target === "merged_1_step_1");
-    expect(seqEdge1?.source).toBe("merged_1_step_0");
-    expect(seqEdge1?.type).toBe(TIMELINE_EDGE_TYPE.MERGED_SEQUENCE);
-
-    const seqEdge2 = edges.find((e) => e.target === "merged_1_step_2");
-    expect(seqEdge2?.source).toBe("merged_1_step_1");
-    expect(seqEdge2?.animated).toBe(true);
-  });
-
-  it("renders horizontal GitHub Action failure sub-workflow entry and child nodes with animated branch edges", () => {
-    const task = {
-      id: 88,
-      worktree_name: "feat/action-failure-timeline",
-      worktree_path: "/tmp/wt/88",
-      created_at: "2026-12-15T10:00:00Z",
-    };
-    const steps = [
-      {
-        step_key: "workflow_step_1",
-        step_type: "create_pull_request",
-        title: "Create PR",
-        status: "completed",
-      },
-      {
-        step_key: "action_failure_1_step_0",
-        step_type: "pr_action_failure",
-        title: "CI Failed",
-        status: "completed",
-        config_json: JSON.stringify({
-          parent_step_key: "workflow_step_1",
-          github_run_id: 9012,
-          workflow: "CI",
-          workflow_path: ".github/workflows/ci.yml",
-          status: "failed",
-          step: "Run unit tests",
-          logs: "Assertion failed",
-        }),
-      },
-      {
-        step_key: "action_failure_1_step_1",
-        step_type: "ai_agent",
-        title: "Fix CI",
-        status: "in_progress",
-      },
-    ];
-
-    const { nodes, edges } = buildTimelineGraph({ task, steps });
-    const nodeById = new Map(nodes.map((n) => [n.id, n]));
-
-    expect(nodeById.get("action_failure_1_step_0")?.type).toBe(
-      TIMELINE_NODE_TYPE.ACTION_FAILURE_ENTRY,
-    );
-    expect(nodeById.get("action_failure_1_step_0")?.data.isInProgress).toBe(
-      true,
-    );
-    expect(nodeById.get("action_failure_1_step_1")?.data.step.step_type).toBe(
-      "ai_agent",
-    );
-
-    const branchEdge = edges.find(
-      (e) => e.target === "action_failure_1_step_0",
-    );
-    expect(branchEdge?.source).toBe("workflow_step_1");
-    expect(branchEdge?.type).toBe(TIMELINE_EDGE_TYPE.ACTION_FAILURE_BRANCH);
-    expect(branchEdge?.animated).toBe(true);
-
-    const seqEdge = edges.find((e) => e.target === "action_failure_1_step_1");
-    expect(seqEdge?.source).toBe("action_failure_1_step_0");
-    expect(seqEdge?.type).toBe(TIMELINE_EDGE_TYPE.ACTION_FAILURE_SEQUENCE);
-    expect(seqEdge?.animated).toBe(true);
-  });
-
-  it("places the start node above the first step with layout metadata and a downward connecting edge", () => {
-    const task = {
-      id: 101,
-      issue_provider: "github",
-      issue_key: " #218 ",
-      issue_summary: "  Add start node for input task  ",
-      worktree_name: "feat/218-start-node",
-      worktree_path: "/tmp/wt/218",
-    };
-    const steps = [
-      {
-        step_key: "worktree_created",
-        step_type: "worktree",
-        title: "Worktree created",
-        status: "in_progress",
-      },
-      {
-        step_key: "workflow_step_1",
-        step_type: "ai_agent",
-        title: "Implement start node",
-        status: "pending",
-      },
-    ];
-
-    const { nodes, edges } = buildTimelineGraph({
-      task,
-      steps,
-      layout: TIMELINE_FLOW_LAYOUT,
-    });
-
-    const startNode = nodes.find((n) => n.id === START_NODE_ID);
-    const firstStepNode = nodes.find((n) => n.id === "worktree_created");
-    expect(startNode).toBeTruthy();
-    expect(firstStepNode).toBeTruthy();
-
-    expect(startNode?.type).toBe(TIMELINE_NODE_TYPE.START);
-    expect(startNode?.position).toEqual({
-      x: TIMELINE_FLOW_LAYOUT.mainX,
-      y: TIMELINE_FLOW_LAYOUT.startY,
-    });
-    expect(startNode?.width).toBe(TIMELINE_FLOW_LAYOUT.startWidth);
-    expect(startNode?.height).toBe(TIMELINE_FLOW_LAYOUT.startHeight);
-    expect(startNode?.data).toEqual({
-      task,
-      issueKey: "#218",
-      issueSummary: "Add start node for input task",
-      issueProvider: "github",
-    });
-
-    expect(firstStepNode?.position).toEqual({
-      x: TIMELINE_FLOW_LAYOUT.mainX,
-      y:
-        TIMELINE_FLOW_LAYOUT.startY +
-        TIMELINE_FLOW_LAYOUT.startHeight +
-        TIMELINE_FLOW_LAYOUT.verticalGap,
-    });
-    expect(startNode!.position.y + startNode!.height).toBeLessThan(
-      firstStepNode!.position.y,
-    );
-
-    const startEdge = edges.find(
+    const startEdge = startGraph.edges.find(
       (e) => e.source === START_NODE_ID && e.target === "worktree_created",
     );
-    expect(startEdge).toBeTruthy();
-    expect(startEdge?.sourceHandle).toBe(TIMELINE_HANDLE.BOTTOM);
-    expect(startEdge?.targetHandle).toBe(TIMELINE_HANDLE.TOP);
-    expect(startEdge?.type).toBe(TIMELINE_EDGE_TYPE.SEQUENCE);
     expect(startEdge?.animated).toBe(true);
     expect(startEdge?.markerEnd).toEqual(TIMELINE_EDGE_MARKER);
-
-    for (let i = 0; i < nodes.length; i += 1) {
-      for (let j = i + 1; j < nodes.length; j += 1) {
-        expect(rectsOverlap(nodes[i], nodes[j])).toBe(false);
-      }
-    }
   });
 });

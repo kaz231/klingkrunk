@@ -273,28 +273,20 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
 
     await app.boot(seed);
 
-    await expect(app.timeline.reviewBranches).toHaveCount(2);
+    await expect(
+      app.timeline.edgeLabels.filter({ hasText: "Code review" }),
+    ).toHaveCount(2);
 
-    // Branch 1 (review 901): completed, request changes, 2 comments, 1m 15s, $0.35
-    await expect(app.timeline.reviewBranchType(0)).toHaveText(
-      "request changes",
-    );
-    await expect(app.timeline.reviewBranchCommentCount(0)).toHaveText(
-      "2 comments",
-    );
-    await expect(app.timeline.reviewBranchDuration(0)).toHaveText("1m 15s");
-    await expect(app.timeline.reviewBranchCost(0)).toHaveText("$0.35");
+    const reviewStep1 = app.timeline.stepByKey("review_901_step_0");
+    const subStep1 = app.timeline.stepByKey("review_901_step_1");
+    const subStep2 = app.timeline.stepByKey("review_901_step_2");
+    await expect(reviewStep1).toContainText("PR Review · @alice");
+    await expect(subStep1).toContainText("$0.35");
 
     // Verify horizontal layout of review step -> sub-step 1 -> sub-step 2
-    const reviewStep1Box = await app.timeline.reviewBranchStep(0).boundingBox();
-    const subStep1Box = await app.timeline
-      .reviewBranchSubSteps(0)
-      .nth(0)
-      .boundingBox();
-    const subStep2Box = await app.timeline
-      .reviewBranchSubSteps(0)
-      .nth(1)
-      .boundingBox();
+    const reviewStep1Box = await reviewStep1.boundingBox();
+    const subStep1Box = await subStep1.boundingBox();
+    const subStep2Box = await subStep2.boundingBox();
     expect(reviewStep1Box).toBeTruthy();
     expect(subStep1Box).toBeTruthy();
     expect(subStep2Box).toBeTruthy();
@@ -303,20 +295,13 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
     expect(Math.abs(reviewStep1Box.y - subStep1Box.y)).toBeLessThan(20);
     expect(Math.abs(subStep1Box.y - subStep2Box.y)).toBeLessThan(20);
 
-    // Branch 2 (review 902): failed step isolated, comments, 1 comment, 20s, $0.05
-    await expect(app.timeline.reviewBranchType(1)).toHaveText("comments");
-    await expect(app.timeline.reviewBranchCommentCount(1)).toHaveText(
-      "1 comment",
-    );
-    await expect(app.timeline.reviewBranchDuration(1)).toHaveText("20s");
-    await expect(app.timeline.reviewBranchCost(1)).toHaveText("$0.05");
-    await expect(app.timeline.reviewBranchSubSteps(1).first()).toHaveAttribute(
-      "data-step-status",
-      "failed",
-    );
+    // Branch 2 (review 902): failed step isolated, $0.05
+    const review2SubStep = app.timeline.stepByKey("review_902_step_1");
+    await expect(review2SubStep).toContainText("$0.05");
+    await expect(review2SubStep).toHaveAttribute("data-step-status", "failed");
 
     // Click the review step card -> opens PrReviewDetailDrawer with full details and comments
-    await app.timeline.openReviewBranchDetails(0);
+    await reviewStep1.click();
     await expect(app.drawer.prReview.root).toBeVisible();
     await expect(app.drawer.prReview.reviewType).toHaveText("request changes");
     await expect(app.drawer.prReview.commentCount).toHaveText("2 comments");

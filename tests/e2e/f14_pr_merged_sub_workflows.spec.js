@@ -196,17 +196,13 @@ test.describe("F14 — PR Merged Sub-Workflows", () => {
     );
 
     await expect(
-      app.page.getByTestId("merged-sub-workflow-branch"),
+      app.timeline.edgeLabels.filter({ hasText: "Merged" }),
     ).toHaveCount(1);
-    await expect(
-      app.page.getByTestId("timeline-merged-entry-step"),
-    ).toContainText("PR Merged · #149");
+    await expect(app.timeline.stepByKey("merged_1_step_0")).toContainText(
+      "PR Merged · #149",
+    );
 
-    await app.page
-      .locator(
-        '[data-testid="timeline-sub-workflow-step"][data-step-key="merged_1_step_1"]',
-      )
-      .click();
+    await app.timeline.stepByKey("merged_1_step_1").click();
     await expect(app.drawer.logs.root).toBeVisible();
     await expect(app.drawer.logs.output).toContainText(
       "Sent to C-RELEASES (AcmeWS)",

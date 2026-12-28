@@ -195,17 +195,17 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
       }),
     );
 
-    const branches = app.page.getByTestId("conflict-sub-workflow-branch");
-    await expect(branches).toHaveCount(2);
-    await expect(branches.nth(0)).toContainText("PR #88");
-    await expect(branches.nth(0)).toContainText("abc1234");
-    await expect(branches.nth(0)).toContainText("Target: main");
-    await expect(branches.nth(0)).toContainText("Completed");
-    await expect(branches.nth(1)).toContainText("Failed");
-
-    const checkSuccess = app.page.locator(
-      '[data-testid="timeline-sub-workflow-step"][data-step-key="conflict_1_step_2"]',
+    await expect(
+      app.timeline.edgeLabels.filter({ hasText: "PR conflict" }),
+    ).toHaveCount(2);
+    await expect(app.timeline.stepByKey("conflict_1_step_0")).toContainText(
+      "Merge Conflict · abc1234",
     );
+    await expect(app.timeline.stepByKey("conflict_2_step_0")).toContainText(
+      "Merge Conflict · fff9999",
+    );
+
+    const checkSuccess = app.timeline.stepByKey("conflict_1_step_2");
     await expect(checkSuccess).toHaveAttribute(
       "data-step-type",
       "mergeability_check",
@@ -213,17 +213,11 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
     await expect(checkSuccess).toHaveAttribute("data-step-status", "completed");
     await expect(checkSuccess).toContainText("Check Mergeability");
 
-    const checkFailed = app.page.locator(
-      '[data-testid="timeline-sub-workflow-step"][data-step-key="conflict_2_step_1"]',
-    );
+    const checkFailed = app.timeline.stepByKey("conflict_2_step_1");
     await expect(checkFailed).toHaveAttribute("data-step-status", "failed");
 
     // Inspect logs of conflict agent step and mergeability check step
-    await app.page
-      .locator(
-        '[data-testid="timeline-sub-workflow-step"][data-step-key="conflict_1_step_1"]',
-      )
-      .click();
+    await app.timeline.stepByKey("conflict_1_step_1").click();
     await expect(app.drawer.logs.root).toBeVisible();
     await expect(app.drawer.logs.output).toContainText(
       "resolved conflict markers in src/auth.js",

@@ -412,12 +412,12 @@ describe("TimelineStepCard PR step UX", () => {
       claudeBtn.querySelector("svg path")?.getAttribute("d"),
     );
 
-    // Review sub-step uses agent-specific tooltip and passes subStep to onResumeSession
+    // Review sub-step renders as TimelineStepCard with agent-specific icon button and passes subStep to onResumeSession
     const subStepCard = container.querySelector(
-      '[data-testid="timeline-sub-workflow-step"][data-step-key="review_501_step_1"]',
+      '[data-testid="timeline-step"][data-step-key="review_501_step_1"]',
     ) as HTMLElement;
     const subResumeBtn = within(subStepCard).getByRole("button", {
-      name: "Resume",
+      name: "Antigravity Session",
     });
     expect(subResumeBtn.getAttribute("title")).toBe(
       "Resume Antigravity session (conv-agy-rev)",
@@ -534,10 +534,10 @@ describe("TimelineStepCard PR step UX", () => {
     );
 
     const subStepCard = container.querySelector(
-      '[data-testid="timeline-sub-workflow-step"][data-step-key="review_501_step_1"]',
+      '[data-testid="timeline-step"][data-step-key="review_501_step_1"]',
     ) as HTMLElement;
     const subResumeBtn = within(subStepCard).getByRole("button", {
-      name: "Resume",
+      name: "Codex Session",
     });
     expect(subResumeBtn.getAttribute("title")).toBe(
       "Resume Codex session (thr-codex-rev)",

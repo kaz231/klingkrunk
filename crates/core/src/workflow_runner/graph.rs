@@ -119,7 +119,7 @@ fn save_persisted_workflow_graph(
 ) -> Result<(), String> {
     let config_json = serde_json::to_string(persisted).map_err(|e| e.to_string())?;
     let discard = [STEP_WORKFLOW_GRAPH.to_string()];
-    runner.discard_steps(task_id, Some(&discard), || {
+    let step = runner.discard_steps(task_id, Some(&discard), || {
         runner.repo.upsert_task_step_with_config(
             task_id,
             STEP_WORKFLOW_GRAPH,
@@ -133,6 +133,7 @@ fn save_persisted_workflow_graph(
             true,
         )
     })?;
+    runner.emit_step_updated(task_id, step);
     Ok(())
 }
 

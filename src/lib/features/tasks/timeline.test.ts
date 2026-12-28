@@ -7,20 +7,28 @@ import {
   canResumeSession,
   computeTotalWorkflowCost,
   deriveTimelineModel,
+  deriveUnifiedWorkflowModel,
   formatReviewCommentCount,
   formatReviewTypeLabel,
   formatSkillsTooltip,
+  formatWorkflowNodeEventLabel,
   getResumeSessionMeta,
-  groupSlackNotificationsByParent,
   groupActionFailureSubWorkflows,
   groupFailureSubWorkflows,
+  groupSlackNotificationsByParent,
+  isRetryableWorkflowStepKey,
   isReviewableStep,
+  LOOP_EXIT_STATUS,
   parseActionFailureStepConfig,
   parseConflictStepConfig,
   parseFailureStepConfig,
+  parsePersistedWorkflowGraph,
   pickBoundaryTimestamp,
   resolveStepAgent,
   REVIEW_TYPE,
+  STEP_KEY_WORKFLOW_GRAPH,
+  STEP_TYPE_LOOP_GROUP,
+  STEP_TYPE_WORKFLOW_GRAPH,
 } from "./timeline.js";
 
 describe("timeline", () => {
@@ -178,13 +186,6 @@ describe("timeline", () => {
     ).toBe(false);
     expect(
       isReviewableStep({
-        step_key: "manual_1_step_1",
-        step_type: "ai_agent",
-        status: "completed",
-      }),
-    ).toBe(false);
-    expect(
-      isReviewableStep({
         step_key: "workflow_step_2",
         step_type: "commit_push",
         status: "completed",
@@ -193,13 +194,6 @@ describe("timeline", () => {
     expect(
       isReviewableStep({
         step_key: "review_501_step_2",
-        step_type: "commit_push",
-        status: "completed",
-      }),
-    ).toBe(true);
-    expect(
-      isReviewableStep({
-        step_key: "manual_1_step_2",
         step_type: "commit_push",
         status: "completed",
       }),
@@ -254,6 +248,15 @@ describe("timeline", () => {
         { isArchived: true, worktreePath: "/wt", hasResumeHandler: true },
       ),
     ).toBe(false);
+
+    expect(isRetryableWorkflowStepKey("workflow_step_1")).toBe(true);
+    expect(isRetryableWorkflowStepKey("review_12_step_1")).toBe(true);
+    expect(isRetryableWorkflowStepKey("conflict_3_step_2")).toBe(true);
+    expect(isRetryableWorkflowStepKey("merged_4_step_1")).toBe(true);
+    expect(isRetryableWorkflowStepKey("action_failure_5_step_1")).toBe(true);
+    expect(isRetryableWorkflowStepKey("worktree_created")).toBe(false);
+    expect(isRetryableWorkflowStepKey("loop_group_fix_loop")).toBe(false);
+    expect(isRetryableWorkflowStepKey(null)).toBe(false);
 
     expect(formatSkillsTooltip([])).toBe("");
     expect(
@@ -872,5 +875,459 @@ describe("timeline", () => {
       telemetryByStep: { action_failure_1_step_1: { cost_usd: 0.12 } },
     });
     expect(model.actionFailureBranchesByParent.workflow_step_1).toHaveLength(1);
+  });
+
+  it("parses persisted workflow_graph, formats node events, and derives multi-branch fan-out and reached end nodes", () => {
+    expect(formatWorkflowNodeEventLabel("completed")).toBe("Completed");
+    expect(formatWorkflowNodeEventLabel("code_modified")).toBe("Code modified");
+    expect(formatWorkflowNodeEventLabel("not_modified")).toBe("Not modified");
+    expect(formatWorkflowNodeEventLabel("code_review_assigned")).toBe(
+      "Code review",
+    );
+    expect(formatWorkflowNodeEventLabel("pr_action_failed")).toBe(
+      "Action failed",
+    );
+    expect(parsePersistedWorkflowGraph([])).toBeNull();
+    expect(
+      parsePersistedWorkflowGraph([
+        {
+          step_key: STEP_KEY_WORKFLOW_GRAPH,
+          step_type: STEP_TYPE_WORKFLOW_GRAPH,
+          config_json: "{invalid",
+        },
+      ]),
+    ).toBeNull();
+
+    const graphStep = {
+      step_key: STEP_KEY_WORKFLOW_GRAPH,
+      step_type: STEP_TYPE_WORKFLOW_GRAPH,
+      status: "completed",
+      config_json: JSON.stringify({
+        graph: {
+          nodes: [
+            { node_key: "start", node_type: "start" },
+            { node_key: "prep", node_type: "script", label: "Prepare" },
+            {
+              node_key: "branch_a",
+              node_type: "script",
+              label: "Branch A",
+            },
+            {
+              node_key: "branch_b",
+              node_type: "ai_agent",
+              label: "Branch B",
+            },
+            { node_key: "end_a", node_type: "end", label: "End A" },
+            { node_key: "end_b", node_type: "end", label: "End B" },
+            { node_key: "end_unused", node_type: "end", label: "Unused" },
+          ],
+          edges: [
+            {
+              source_node_key: "start",
+              event: "completed",
+              target_node_key: "prep",
+            },
+            {
+              source_node_key: "prep",
+              event: "completed",
+              target_node_key: "branch_a",
+            },
+            {
+              source_node_key: "prep",
+              event: "completed",
+              target_node_key: "branch_b",
+            },
+            {
+              source_node_key: "branch_a",
+              event: "completed",
+              target_node_key: "end_a",
+            },
+            {
+              source_node_key: "branch_b",
+              event: "completed",
+              target_node_key: "end_b",
+            },
+            {
+              source_node_key: "branch_b",
+              event: "failed",
+              target_node_key: "end_unused",
+            },
+          ],
+          loop_groups: [],
+        },
+        node_step_keys: {
+          prep: "workflow_step_1",
+          branch_a: "workflow_step_2",
+          branch_b: "workflow_step_3",
+        },
+        step_node_keys: {
+          workflow_step_1: "prep",
+          workflow_step_2: "branch_a",
+          workflow_step_3: "branch_b",
+        },
+      }),
+    };
+
+    const steps = [
+      graphStep,
+      {
+        step_key: "workflow_step_1",
+        step_type: "script",
+        title: "Prepare",
+        status: "completed",
+        started_at: "2026-12-20T10:00:00Z",
+        completed_at: "2026-12-20T10:00:10Z",
+      },
+      {
+        step_key: "workflow_step_2",
+        step_type: "script",
+        title: "Branch A",
+        status: "completed",
+        started_at: "2026-12-20T10:00:10Z",
+        completed_at: "2026-12-20T10:00:25Z",
+      },
+      {
+        step_key: "workflow_step_3",
+        step_type: "ai_agent",
+        title: "Branch B",
+        status: "in_progress",
+        started_at: "2026-12-20T10:00:25Z",
+      },
+    ];
+
+    const model = deriveTimelineModel({
+      steps,
+      telemetryByStep: { workflow_step_3: { cost_usd: 0.2 } },
+    });
+
+    expect(model.workflowScriptSteps.map((s) => s.step_key)).toEqual([
+      "workflow_step_1",
+      "workflow_step_2",
+      "workflow_step_3",
+    ]);
+    expect(model.isWorkflowInProgress).toBe(true);
+    expect(model.hasWorkflowFailed).toBe(false);
+
+    const unified = model.unifiedWorkflow!;
+    expect(unified).toBeTruthy();
+    expect(unified.nodeRuns).toHaveLength(3);
+    expect(unified.reachedEndNodes.map((e) => e.nodeKey)).toEqual(["end_a"]);
+    expect(
+      unified.transitions.map((t) => [t.sourceId, t.eventLabel, t.targetId]),
+    ).toEqual([
+      ["worktree_created", "Completed", "workflow_step_1"],
+      ["workflow_step_1", "Completed", "workflow_step_2"],
+      ["workflow_step_1", "Completed", "workflow_step_3"],
+      ["workflow_step_2", "Completed", "end:end_a"],
+    ]);
+    expect(
+      unified.transitions.find((t) => t.targetId === "workflow_step_3")
+        ?.animated,
+    ).toBe(true);
+  });
+
+  it("derives loop group iterations, per-attempt node runs, exit status, and handled recovery without marking workflow failed", () => {
+    const graphStep = {
+      step_key: STEP_KEY_WORKFLOW_GRAPH,
+      step_type: STEP_TYPE_WORKFLOW_GRAPH,
+      status: "completed",
+      config_json: JSON.stringify({
+        graph: {
+          nodes: [
+            { node_key: "start", node_type: "start" },
+            {
+              node_key: "test",
+              node_type: "script",
+              label: "Run tests",
+              loop_group_key: "fix_loop",
+            },
+            {
+              node_key: "fix",
+              node_type: "ai_agent",
+              label: "Fix failure",
+              loop_group_key: "fix_loop",
+            },
+            {
+              node_key: "after_loop",
+              node_type: "commit_push",
+              label: "Commit & Push",
+            },
+            { node_key: "end_ok", node_type: "end", label: "Done" },
+          ],
+          edges: [
+            {
+              source_node_key: "start",
+              event: "completed",
+              target_node_key: "test",
+            },
+            {
+              source_node_key: "test",
+              event: "failed",
+              target_node_key: "fix",
+            },
+            {
+              source_node_key: "fix",
+              event: "completed",
+              target_node_key: "test",
+            },
+            {
+              source_node_key: "test",
+              event: "completed",
+              target_node_key: "after_loop",
+            },
+            {
+              source_node_key: "after_loop",
+              event: "completed",
+              target_node_key: "end_ok",
+            },
+          ],
+          loop_groups: [
+            {
+              group_key: "fix_loop",
+              label: "Fix Loop",
+              iteration_limit: 3,
+              entry_node_key: "test",
+            },
+          ],
+        },
+        node_step_keys: {
+          test: "workflow_step_3",
+          fix: "workflow_step_2",
+          after_loop: "workflow_step_4",
+        },
+        step_node_keys: {
+          workflow_step_1: "test",
+          workflow_step_2: "fix",
+          workflow_step_3: "test",
+          workflow_step_4: "after_loop",
+        },
+      }),
+    };
+
+    const steps = [
+      graphStep,
+      {
+        step_key: "loop_group_fix_loop",
+        step_type: STEP_TYPE_LOOP_GROUP,
+        title: "Fix Loop",
+        status: "completed",
+        subtitle: "Exited at iteration 2 of 3",
+        logs: "[Iteration 1/3] Entering 'test'\n[Iteration 2/3] Entering 'test'\n",
+        started_at: "2026-12-20T10:00:00Z",
+        completed_at: "2026-12-20T10:01:30Z",
+      },
+      {
+        step_key: "workflow_step_1",
+        step_type: "script",
+        title: "Run tests",
+        status: "failed",
+        started_at: "2026-12-20T10:00:05Z",
+        completed_at: "2026-12-20T10:00:20Z",
+      },
+      {
+        step_key: "workflow_step_2",
+        step_type: "ai_agent",
+        title: "Fix failure",
+        status: "completed",
+        started_at: "2026-12-20T10:00:21Z",
+        completed_at: "2026-12-20T10:01:10Z",
+      },
+      {
+        step_key: "workflow_step_3",
+        step_type: "script",
+        title: "Run tests",
+        status: "completed",
+        started_at: "2026-12-20T10:01:11Z",
+        completed_at: "2026-12-20T10:01:30Z",
+      },
+      {
+        step_key: "workflow_step_4",
+        step_type: "commit_push",
+        title: "Commit & Push",
+        status: "completed",
+        started_at: "2026-12-20T10:01:31Z",
+        completed_at: "2026-12-20T10:01:40Z",
+      },
+    ];
+
+    const model = deriveTimelineModel({
+      steps,
+      telemetryByStep: { workflow_step_2: { cost_usd: 0.45 } },
+    });
+
+    expect(model.hasWorkflowFailed).toBe(false);
+    expect(model.isWorkflowFinished).toBe(true);
+    expect(model.workflowDuration).toBe("1m 40s");
+
+    const unified = model.unifiedWorkflow!;
+    expect(unified.loopGroups).toHaveLength(1);
+    const loop = unified.loopGroups[0];
+    expect(loop.id).toBe("loop_group_fix_loop");
+    expect(loop.iterationCount).toBe(2);
+    expect(loop.iterationLimit).toBe(3);
+    expect(loop.exitStatus).toBe(LOOP_EXIT_STATUS.EXITED);
+    expect(loop.exitLabel).toBe("Exited at iteration 2 of 3");
+    expect(loop.totalCost).toBeCloseTo(0.45);
+    expect(loop.duration).toBe("1m 25s");
+    expect(loop.iterations).toHaveLength(2);
+    expect(loop.iterations[0].runs.map((r) => r.stepKey)).toEqual([
+      "workflow_step_1",
+      "workflow_step_2",
+    ]);
+    expect(loop.iterations[1].runs.map((r) => r.stepKey)).toEqual([
+      "workflow_step_3",
+    ]);
+    expect(unified.reachedEndNodes.map((e) => e.nodeKey)).toEqual(["end_ok"]);
+    expect(
+      unified.transitions.map((t) => [t.sourceId, t.eventLabel, t.targetId]),
+    ).toEqual([
+      ["worktree_created", "Completed", "workflow_step_1"],
+      ["workflow_step_1", "Failed", "workflow_step_2"],
+      ["workflow_step_2", "Completed", "workflow_step_3"],
+      ["workflow_step_3", "Completed", "workflow_step_4"],
+      ["workflow_step_4", "Completed", "end:end_ok"],
+    ]);
+
+    // Loop group that expires at iteration limit marks workflow failed
+    const expired = deriveTimelineModel({
+      steps: [
+        graphStep,
+        {
+          step_key: "loop_group_fix_loop",
+          step_type: STEP_TYPE_LOOP_GROUP,
+          title: "Fix Loop",
+          status: "failed",
+          subtitle: "Iteration limit (2) expired",
+          started_at: "2026-12-20T10:00:00Z",
+          completed_at: "2026-12-20T10:01:00Z",
+        },
+        steps[2],
+        steps[3],
+      ],
+    });
+    expect(expired.hasWorkflowFailed).toBe(true);
+    expect(expired.unifiedWorkflow?.loopGroups[0].exitStatus).toBe(
+      LOOP_EXIT_STATUS.LIMIT_EXPIRED,
+    );
+    expect(expired.unifiedWorkflow?.reachedEndNodes).toEqual([]);
+  });
+
+  it("derives unified PR lifecycle event transitions and multi-branch PR event runs", () => {
+    const unified = deriveUnifiedWorkflowModel({
+      steps: [
+        {
+          step_key: STEP_KEY_WORKFLOW_GRAPH,
+          step_type: STEP_TYPE_WORKFLOW_GRAPH,
+          status: "completed",
+          config_json: JSON.stringify({
+            graph: {
+              nodes: [
+                { node_key: "start", node_type: "start" },
+                {
+                  node_key: "open_pr",
+                  node_type: "create_pull_request",
+                  label: "Open PR",
+                },
+                {
+                  node_key: "handle_merged_a",
+                  node_type: "issue_update",
+                  label: "Close Issue",
+                },
+                {
+                  node_key: "handle_merged_b",
+                  node_type: "slack_notification",
+                  label: "Notify Release",
+                },
+                { node_key: "end_main", node_type: "end", label: "PR Opened" },
+                {
+                  node_key: "end_merged",
+                  node_type: "end",
+                  label: "Merged Done",
+                },
+              ],
+              edges: [
+                {
+                  source_node_key: "start",
+                  event: "completed",
+                  target_node_key: "open_pr",
+                },
+                {
+                  source_node_key: "open_pr",
+                  event: "completed",
+                  target_node_key: "end_main",
+                },
+                {
+                  source_node_key: "open_pr",
+                  event: "merged",
+                  target_node_key: "handle_merged_a",
+                },
+                {
+                  source_node_key: "open_pr",
+                  event: "merged",
+                  target_node_key: "handle_merged_b",
+                },
+                {
+                  source_node_key: "handle_merged_a",
+                  event: "completed",
+                  target_node_key: "end_merged",
+                },
+                {
+                  source_node_key: "handle_merged_b",
+                  event: "completed",
+                  target_node_key: "end_merged",
+                },
+              ],
+              loop_groups: [],
+            },
+            node_step_keys: { open_pr: "workflow_step_1" },
+            step_node_keys: { workflow_step_1: "open_pr" },
+          }),
+        },
+        {
+          step_key: "workflow_step_1",
+          step_type: "create_pull_request",
+          title: "Open PR",
+          status: "completed",
+        },
+        {
+          step_key: "merged_1_step_0",
+          step_type: "pr_merged",
+          title: "PR Merged · #100",
+          status: "completed",
+          config_json: JSON.stringify({
+            parent_step_key: "workflow_step_1",
+            merged_run_id: 1,
+          }),
+        },
+        {
+          step_key: "merged_1_step_1",
+          step_type: "issue_update",
+          title: "Close Issue",
+          status: "completed",
+        },
+        {
+          step_key: "merged_1_step_2",
+          step_type: "slack_notification",
+          title: "Notify Release",
+          status: "completed",
+        },
+      ],
+    })!;
+
+    expect(unified).toBeTruthy();
+    expect(unified.reachedEndNodes.map((e) => e.nodeKey)).toEqual([
+      "end_main",
+      "end_merged",
+    ]);
+    expect(
+      unified.transitions.map((t) => [t.sourceId, t.eventLabel, t.targetId]),
+    ).toEqual([
+      ["worktree_created", "Completed", "workflow_step_1"],
+      ["workflow_step_1", "Completed", "end:end_main"],
+      ["workflow_step_1", "Merged", "merged_1_step_1"],
+      ["workflow_step_1", "Merged", "merged_1_step_2"],
+      ["merged_1_step_1", "Completed", "end:end_merged"],
+      ["merged_1_step_2", "Completed", "end:end_merged"],
+    ]);
   });
 });

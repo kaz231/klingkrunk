@@ -1,10 +1,15 @@
 import { STEP_STATUS } from "./stepStatus.js";
 import {
   deriveTimelineModel,
-  STEP_TYPE_FAILURE_SUB_WORKFLOW,
+  formatWorkflowNodeEventLabel,
+  GRAPH_EVENT,
+  type TimelineGraphNodeRun,
+  type TimelineLoopGroupRun,
   type TimelineModel,
+  type TimelineReachedEndNode,
   type TimelineStepLike,
   type TimelineTelemetryLike,
+  type TimelineUnifiedWorkflowModel,
 } from "./timeline.js";
 import type { Task } from "./types.js";
 
@@ -16,14 +21,8 @@ export const TIMELINE_NODE_TYPE = Object.freeze({
   STEP: "timeline_step",
   SLACK_NOTIFICATION: "slack_notification",
   ISSUE_UPDATE: "issue_update",
-  REVIEW_ENTRY: "pr_review",
-  REVIEW_STEP: "review_sub_step",
-  CONFLICT_ENTRY: "pr_conflict",
-  MERGED_ENTRY: "pr_merged",
-  ACTION_FAILURE_ENTRY: "pr_action_failure",
-  MANUAL_TRIGGER: "manual_trigger",
-  MANUAL_ENTRY: "pr_manual",
-  FAILURE_ENTRY: STEP_TYPE_FAILURE_SUB_WORKFLOW,
+  LOOP_GROUP: "loop_group",
+  END: "workflow_end",
   ARCHIVE: "archive_step",
 } as const);
 
@@ -32,20 +31,8 @@ export type TimelineNodeType =
 
 export const TIMELINE_EDGE_TYPE = Object.freeze({
   SEQUENCE: "sequence",
+  EVENT: "event",
   NOTIFICATION: "notification",
-  REVIEW_BRANCH: "review_branch",
-  REVIEW_SEQUENCE: "review_sequence",
-  CONFLICT_BRANCH: "conflict_branch",
-  CONFLICT_SEQUENCE: "conflict_sequence",
-  MERGED_BRANCH: "merged_branch",
-  MERGED_SEQUENCE: "merged_sequence",
-  ACTION_FAILURE_BRANCH: "action_failure_branch",
-  ACTION_FAILURE_SEQUENCE: "action_failure_sequence",
-  MANUAL_TRIGGER: "manual_trigger",
-  MANUAL_BRANCH: "manual_branch",
-  MANUAL_SEQUENCE: "manual_sequence",
-  FAILURE_BRANCH: "failure_branch",
-  FAILURE_SEQUENCE: "failure_sequence",
   ARCHIVE: "archive",
 } as const);
 
@@ -80,11 +67,17 @@ export interface TimelineGraphLayout {
   horizontalGap: number;
   notifyWidth: number;
   notifyHeight: number;
-  reviewStepWidth: number;
-  reviewStepHeight: number;
   branchHorizontalGap: number;
   branchVerticalGap: number;
-  manualTriggerSize: number;
+  loopHeaderHeight: number;
+  loopPaddingX: number;
+  loopPaddingTop: number;
+  loopPaddingBottom: number;
+  loopStepGapY: number;
+  loopIterGapX: number;
+  loopEmptyBodyHeight: number;
+  endWidth: number;
+  endHeight: number;
   archiveWidth: number;
   archiveHeight: number;
 }
@@ -102,11 +95,17 @@ export const TIMELINE_GRAPH_LAYOUT: Readonly<TimelineGraphLayout> =
     horizontalGap: 64,
     notifyWidth: 300,
     notifyHeight: 64,
-    reviewStepWidth: 240,
-    reviewStepHeight: 112,
     branchHorizontalGap: 48,
     branchVerticalGap: 40,
-    manualTriggerSize: 44,
+    loopHeaderHeight: 52,
+    loopPaddingX: 24,
+    loopPaddingTop: 20,
+    loopPaddingBottom: 24,
+    loopStepGapY: 56,
+    loopIterGapX: 72,
+    loopEmptyBodyHeight: 64,
+    endWidth: 260,
+    endHeight: 76,
     archiveWidth: 360,
     archiveHeight: 104,
   });
@@ -120,15 +119,21 @@ export const TIMELINE_FLOW_LAYOUT: Readonly<TimelineGraphLayout> =
     stepWidth: 540,
     stepHeight: 148,
     prStepExtraHeight: 96,
-    verticalGap: 48,
+    verticalGap: 68,
     horizontalGap: 72,
     notifyWidth: 360,
     notifyHeight: 72,
-    reviewStepWidth: 264,
-    reviewStepHeight: 152,
-    branchHorizontalGap: 44,
+    branchHorizontalGap: 56,
     branchVerticalGap: 36,
-    manualTriggerSize: 44,
+    loopHeaderHeight: 56,
+    loopPaddingX: 28,
+    loopPaddingTop: 24,
+    loopPaddingBottom: 28,
+    loopStepGapY: 64,
+    loopIterGapX: 88,
+    loopEmptyBodyHeight: 72,
+    endWidth: 300,
+    endHeight: 84,
     archiveWidth: 540,
     archiveHeight: 112,
   });
@@ -139,6 +144,7 @@ export interface TimelineGraphNode {
   position: { x: number; y: number };
   width: number;
   height: number;
+  zIndex?: number;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   data: Record<string, any>;
 }
@@ -150,6 +156,7 @@ export interface TimelineGraphEdge {
   sourceHandle: TimelineHandle;
   targetHandle: TimelineHandle;
   type: TimelineEdgeType;
+  label?: string;
   animated: boolean;
   markerEnd: { type: "arrowclosed"; width: number; height: number };
   class: string;
@@ -258,16 +265,6 @@ function normalizeLayoutConfig(
       TIMELINE_GRAPH_LAYOUT.notifyHeight,
       { min: 1 },
     ),
-    reviewStepWidth: finiteNumberOr(
-      overrides.reviewStepWidth,
-      TIMELINE_GRAPH_LAYOUT.reviewStepWidth,
-      { min: 1 },
-    ),
-    reviewStepHeight: finiteNumberOr(
-      overrides.reviewStepHeight,
-      TIMELINE_GRAPH_LAYOUT.reviewStepHeight,
-      { min: 1 },
-    ),
     branchHorizontalGap: finiteNumberOr(
       overrides.branchHorizontalGap,
       TIMELINE_GRAPH_LAYOUT.branchHorizontalGap,
@@ -278,9 +275,49 @@ function normalizeLayoutConfig(
       TIMELINE_GRAPH_LAYOUT.branchVerticalGap,
       { min: 0 },
     ),
-    manualTriggerSize: finiteNumberOr(
-      overrides.manualTriggerSize,
-      TIMELINE_GRAPH_LAYOUT.manualTriggerSize,
+    loopHeaderHeight: finiteNumberOr(
+      overrides.loopHeaderHeight,
+      TIMELINE_GRAPH_LAYOUT.loopHeaderHeight,
+      { min: 1 },
+    ),
+    loopPaddingX: finiteNumberOr(
+      overrides.loopPaddingX,
+      TIMELINE_GRAPH_LAYOUT.loopPaddingX,
+      { min: 0 },
+    ),
+    loopPaddingTop: finiteNumberOr(
+      overrides.loopPaddingTop,
+      TIMELINE_GRAPH_LAYOUT.loopPaddingTop,
+      { min: 0 },
+    ),
+    loopPaddingBottom: finiteNumberOr(
+      overrides.loopPaddingBottom,
+      TIMELINE_GRAPH_LAYOUT.loopPaddingBottom,
+      { min: 0 },
+    ),
+    loopStepGapY: finiteNumberOr(
+      overrides.loopStepGapY,
+      TIMELINE_GRAPH_LAYOUT.loopStepGapY,
+      { min: 0 },
+    ),
+    loopIterGapX: finiteNumberOr(
+      overrides.loopIterGapX,
+      TIMELINE_GRAPH_LAYOUT.loopIterGapX,
+      { min: 0 },
+    ),
+    loopEmptyBodyHeight: finiteNumberOr(
+      overrides.loopEmptyBodyHeight,
+      TIMELINE_GRAPH_LAYOUT.loopEmptyBodyHeight,
+      { min: 1 },
+    ),
+    endWidth: finiteNumberOr(
+      overrides.endWidth,
+      TIMELINE_GRAPH_LAYOUT.endWidth,
+      { min: 1 },
+    ),
+    endHeight: finiteNumberOr(
+      overrides.endHeight,
+      TIMELINE_GRAPH_LAYOUT.endHeight,
       { min: 1 },
     ),
     archiveWidth: finiteNumberOr(
@@ -313,47 +350,48 @@ function reserveNodeId(
   return candidate;
 }
 
-const HORIZONTAL_EDGE_TYPES = new Set<TimelineEdgeType>([
-  TIMELINE_EDGE_TYPE.NOTIFICATION,
-  TIMELINE_EDGE_TYPE.REVIEW_BRANCH,
-  TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE,
-  TIMELINE_EDGE_TYPE.CONFLICT_BRANCH,
-  TIMELINE_EDGE_TYPE.CONFLICT_SEQUENCE,
-  TIMELINE_EDGE_TYPE.MERGED_BRANCH,
-  TIMELINE_EDGE_TYPE.MERGED_SEQUENCE,
-  TIMELINE_EDGE_TYPE.ACTION_FAILURE_BRANCH,
-  TIMELINE_EDGE_TYPE.ACTION_FAILURE_SEQUENCE,
-  TIMELINE_EDGE_TYPE.MANUAL_TRIGGER,
-  TIMELINE_EDGE_TYPE.MANUAL_BRANCH,
-  TIMELINE_EDGE_TYPE.MANUAL_SEQUENCE,
-  TIMELINE_EDGE_TYPE.FAILURE_BRANCH,
-  TIMELINE_EDGE_TYPE.FAILURE_SEQUENCE,
-]);
-
 function createEdge({
   source,
   target,
   type,
+  sourceHandle,
+  targetHandle,
+  label,
   animated = false,
   data = {},
 }: {
   source: string;
   target: string;
   type: TimelineEdgeType;
+  sourceHandle?: TimelineHandle;
+  targetHandle?: TimelineHandle;
+  label?: string;
   animated?: boolean;
   data?: Record<string, unknown>;
 }): TimelineGraphEdge {
-  const isHorizontal = HORIZONTAL_EDGE_TYPES.has(type);
+  const isHorizontalDefault = type === TIMELINE_EDGE_TYPE.NOTIFICATION;
+  const resolvedSourceHandle =
+    sourceHandle ??
+    (isHorizontalDefault ? TIMELINE_HANDLE.RIGHT : TIMELINE_HANDLE.BOTTOM);
+  const resolvedTargetHandle =
+    targetHandle ??
+    (isHorizontalDefault ? TIMELINE_HANDLE.LEFT : TIMELINE_HANDLE.TOP);
+  const eventSuffix =
+    typeof data.event === "string" && data.event
+      ? ` timeline-edge--event-${data.event}`
+      : "";
+
   return {
-    id: `edge:${type}:${source}->${target}`,
+    id: `edge:${type}:${typeof data.event === "string" ? `${data.event}:` : ""}${source}->${target}`,
     source,
     target,
-    sourceHandle: isHorizontal ? TIMELINE_HANDLE.RIGHT : TIMELINE_HANDLE.BOTTOM,
-    targetHandle: isHorizontal ? TIMELINE_HANDLE.LEFT : TIMELINE_HANDLE.TOP,
+    sourceHandle: resolvedSourceHandle,
+    targetHandle: resolvedTargetHandle,
     type,
+    ...(label ? { label } : {}),
     animated,
     markerEnd: { ...TIMELINE_EDGE_MARKER },
-    class: `timeline-edge timeline-edge--${type}`,
+    class: `timeline-edge timeline-edge--${type}${eventSuffix}`,
     data,
   };
 }
@@ -376,784 +414,923 @@ function computeGraphBounds(nodes: TimelineGraphNode[]): TimelineGraphBounds {
   };
 }
 
-interface BranchLayoutResult {
+function buildStartNodeData(task: Task | Record<string, unknown>) {
+  const rec = task as Record<string, unknown>;
+  return {
+    task,
+    issueKey: typeof rec.issue_key === "string" ? rec.issue_key.trim() : "",
+    issueSummary:
+      typeof rec.issue_summary === "string" ? rec.issue_summary.trim() : "",
+    issueProvider:
+      typeof rec.issue_provider === "string" ? rec.issue_provider.trim() : "",
+  };
+}
+
+function computeSidekickBlockDimensions(
+  slackStep: TimelineStepLike | null | undefined,
+  issueUpdateStep: TimelineStepLike | null | undefined,
+  layout: TimelineGraphLayout,
+): { hasSidekick: boolean; totalHeight: number } {
+  const count =
+    (isRecord(slackStep) ? 1 : 0) + (isRecord(issueUpdateStep) ? 1 : 0);
+  if (count === 0) return { hasSidekick: false, totalHeight: 0 };
+  return {
+    hasSidekick: true,
+    totalHeight:
+      count * layout.notifyHeight + (count - 1) * layout.branchVerticalGap,
+  };
+}
+
+function appendSidekickNodesAndEdges({
+  parentNodeId,
+  parentX,
+  parentY,
+  stepWidth,
+  slackStep,
+  issueUpdateStep,
+  layout,
+  usedIds,
+  nodes,
+  edges,
+}: {
+  parentNodeId: string;
+  parentX: number;
+  parentY: number;
+  stepWidth: number;
+  slackStep: TimelineStepLike | null | undefined;
+  issueUpdateStep: TimelineStepLike | null | undefined;
+  layout: TimelineGraphLayout;
+  usedIds: Set<string>;
   nodes: TimelineGraphNode[];
   edges: TimelineGraphEdge[];
-  bottomY: number;
-}
+}): void {
+  const sideStartX = parentX + stepWidth + layout.horizontalGap;
+  let sideCursorY = parentY;
 
-function layoutFailureBranch({
-  branch,
-  parentId,
-  startX,
-  startY,
-  layout,
-  telemetryByStep,
-  usedIds,
-}: {
-  branch: Record<string, unknown> | null | undefined;
-  parentId: string | null;
-  startX: number;
-  startY: number;
-  layout: TimelineGraphLayout;
-  telemetryByStep: Record<string, unknown>;
-  usedIds: Set<string>;
-}): BranchLayoutResult {
-  if (!isRecord(branch) || !isRecord(branch.entryStep)) {
-    return { nodes: [], edges: [], bottomY: startY };
-  }
-
-  const nodes: TimelineGraphNode[] = [];
-  const edges: TimelineGraphEdge[] = [];
-  const entryStep = branch.entryStep;
-  const parentStepKey =
-    (branch.parentStepKey as string | undefined) ??
-    parentId ??
-    "workflow_step_1";
-  const entryFallbackId = `failure_${parentStepKey}_step_0`;
-  const entryNodeId = reserveNodeId(
-    entryStep.step_key,
-    entryFallbackId,
-    usedIds,
-  );
-
-  nodes.push({
-    id: entryNodeId,
-    type: TIMELINE_NODE_TYPE.FAILURE_ENTRY,
-    position: { x: startX, y: startY },
-    width: layout.reviewStepWidth,
-    height: layout.reviewStepHeight,
-    data: {
-      step: entryStep,
-      stepKey: entryNodeId,
-      parentStepKey,
-      tryCount: Number(branch.tryCount) || 1,
-      retryLimit: Number(branch.retryLimit) || 0,
-      failureConfig: branch.failureConfig ?? null,
-      startedAt: branch.startedAt ?? null,
-      completedAt: branch.completedAt ?? null,
-      duration: branch.duration ?? "",
-      totalCost: Number(branch.totalCost) || 0,
-      isInProgress: Boolean(branch.isInProgress),
-      hasFailed: Boolean(branch.hasFailed),
-      isFinished: Boolean(branch.isFinished),
-    },
-  });
-
-  if (parentId) {
-    edges.push(
-      createEdge({
-        source: parentId,
-        target: entryNodeId,
-        type: TIMELINE_EDGE_TYPE.FAILURE_BRANCH,
-        animated: Boolean(branch.isInProgress),
-      }),
+  if (isRecord(slackStep)) {
+    const notifyNodeId = reserveNodeId(
+      slackStep.step_key,
+      `${parentNodeId}_notify`,
+      usedIds,
     );
-  }
-
-  const subSteps = Array.isArray(branch.steps)
-    ? branch.steps.filter(isRecord)
-    : [];
-  const colStride = layout.reviewStepWidth + layout.branchHorizontalGap;
-  let prevNodeId = entryNodeId;
-
-  for (let i = 0; i < subSteps.length; i += 1) {
-    const subStep = subSteps[i];
-    const subFallbackId = `failure_${parentStepKey}_step_${i + 1}`;
-    const subStepKey =
-      typeof subStep.step_key === "string" && subStep.step_key.trim()
-        ? subStep.step_key.trim()
-        : subFallbackId;
-    const subNodeId = reserveNodeId(subStep.step_key, subFallbackId, usedIds);
-    const x = startX + (i + 1) * colStride;
-
     nodes.push({
-      id: subNodeId,
-      type: TIMELINE_NODE_TYPE.REVIEW_STEP,
-      position: { x, y: startY },
-      width: layout.reviewStepWidth,
-      height: layout.reviewStepHeight,
+      id: notifyNodeId,
+      type: TIMELINE_NODE_TYPE.SLACK_NOTIFICATION,
+      position: { x: sideStartX, y: sideCursorY },
+      width: layout.notifyWidth,
+      height: layout.notifyHeight,
+      zIndex: 2,
       data: {
-        step: subStep,
-        stepKey: subNodeId,
-        isFailureSubWorkflow: true,
-        parentStepKey: parentId,
-        telemetry: telemetryByStep[subStepKey] ?? null,
+        step: slackStep,
+        stepKey: notifyNodeId,
+        parentStepKey: parentNodeId,
       },
     });
-
     edges.push(
       createEdge({
-        source: prevNodeId,
-        target: subNodeId,
-        type: TIMELINE_EDGE_TYPE.FAILURE_SEQUENCE,
-        animated: subStep.status === STEP_STATUS.IN_PROGRESS,
+        source: parentNodeId,
+        target: notifyNodeId,
+        type: TIMELINE_EDGE_TYPE.NOTIFICATION,
+        animated: slackStep.status === STEP_STATUS.IN_PROGRESS,
       }),
     );
-
-    prevNodeId = subNodeId;
+    sideCursorY += layout.notifyHeight + layout.branchVerticalGap;
   }
 
-  return {
-    nodes,
-    edges,
-    bottomY: startY + layout.reviewStepHeight,
+  if (isRecord(issueUpdateStep)) {
+    const issueUpdateNodeId = reserveNodeId(
+      issueUpdateStep.step_key,
+      `${parentNodeId}_issue_update`,
+      usedIds,
+    );
+    nodes.push({
+      id: issueUpdateNodeId,
+      type: TIMELINE_NODE_TYPE.ISSUE_UPDATE,
+      position: { x: sideStartX, y: sideCursorY },
+      width: layout.notifyWidth,
+      height: layout.notifyHeight,
+      zIndex: 2,
+      data: {
+        step: issueUpdateStep,
+        stepKey: issueUpdateNodeId,
+        parentStepKey: parentNodeId,
+      },
+    });
+    edges.push(
+      createEdge({
+        source: parentNodeId,
+        target: issueUpdateNodeId,
+        type: TIMELINE_EDGE_TYPE.NOTIFICATION,
+        animated: issueUpdateStep.status === STEP_STATUS.IN_PROGRESS,
+      }),
+    );
+  }
+}
+
+interface UnifiedLayoutUnit {
+  id: string;
+  kind: "start" | "worktree" | "step" | "loop_group" | "end" | "archive";
+  coreWidth: number;
+  coreHeight: number;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  layer: number;
+  orderHint: number;
+  run?: TimelineGraphNodeRun;
+  loopGroup?: TimelineLoopGroupRun;
+  endNode?: TimelineReachedEndNode;
+  loopIterLayout?: {
+    iterWidths: number[];
+    iterHeights: number[];
+    runDimensions: Map<
+      string,
+      { width: number; height: number; sidekickHeight: number }
+    >;
   };
 }
 
-function layoutReviewBranch({
-  branch,
-  branchIndex,
-  parentId,
-  startX,
-  startY,
-  layout,
-  telemetryByStep,
-  usedIds,
-}: {
-  branch: Record<string, unknown> | null | undefined;
-  branchIndex: number;
-  parentId: string | null;
-  startX: number;
-  startY: number;
-  layout: TimelineGraphLayout;
-  telemetryByStep: Record<string, unknown>;
-  usedIds: Set<string>;
-}): BranchLayoutResult {
-  if (!isRecord(branch) || !isRecord(branch.reviewStep)) {
-    return { nodes: [], edges: [], bottomY: startY };
-  }
-
-  const nodes: TimelineGraphNode[] = [];
-  const edges: TimelineGraphEdge[] = [];
-  const reviewStep = branch.reviewStep;
-  const reviewFallbackId = `review_${branch.reviewId ?? "branch"}_step_0`;
-  const reviewNodeId = reserveNodeId(
-    reviewStep.step_key,
-    reviewFallbackId,
-    usedIds,
-  );
-
-  nodes.push({
-    id: reviewNodeId,
-    type: TIMELINE_NODE_TYPE.REVIEW_ENTRY,
-    position: { x: startX, y: startY },
-    width: layout.reviewStepWidth,
-    height: layout.reviewStepHeight,
-    data: {
-      step: reviewStep,
-      stepKey: reviewNodeId,
-      reviewId: branch.reviewId ?? null,
-      branchIndex,
-      parentStepKey: parentId,
-      reviewConfig: branch.reviewConfig ?? null,
-      startedAt: branch.startedAt ?? null,
-      completedAt: branch.completedAt ?? null,
-      duration: branch.duration ?? "",
-      totalCost: Number(branch.totalCost) || 0,
-      isInProgress: Boolean(branch.isInProgress),
-      hasFailed: Boolean(branch.hasFailed),
-      isFinished: Boolean(branch.isFinished),
-    },
-  });
-
-  if (parentId) {
-    edges.push(
-      createEdge({
-        source: parentId,
-        target: reviewNodeId,
-        type: TIMELINE_EDGE_TYPE.REVIEW_BRANCH,
-        animated: Boolean(branch.isInProgress),
-        data: { reviewId: branch.reviewId ?? null },
-      }),
-    );
-  }
-
-  const subSteps = Array.isArray(branch.steps)
-    ? branch.steps.filter(isRecord)
-    : [];
-  const colStride = layout.reviewStepWidth + layout.branchHorizontalGap;
-  let prevNodeId = reviewNodeId;
-
-  for (let i = 0; i < subSteps.length; i += 1) {
-    const subStep = subSteps[i];
-    const subFallbackId = `review_${branch.reviewId ?? "branch"}_step_${i + 1}`;
-    const subStepKey =
-      typeof subStep.step_key === "string" && subStep.step_key.trim()
-        ? subStep.step_key.trim()
-        : subFallbackId;
-    const subNodeId = reserveNodeId(subStep.step_key, subFallbackId, usedIds);
-    const x = startX + (i + 1) * colStride;
-
-    nodes.push({
-      id: subNodeId,
-      type: TIMELINE_NODE_TYPE.REVIEW_STEP,
-      position: { x, y: startY },
-      width: layout.reviewStepWidth,
-      height: layout.reviewStepHeight,
-      data: {
-        step: subStep,
-        stepKey: subNodeId,
-        reviewId: branch.reviewId ?? null,
-        branchIndex,
-        parentStepKey: parentId,
-        telemetry: telemetryByStep[subStepKey] ?? null,
-      },
-    });
-
-    edges.push(
-      createEdge({
-        source: prevNodeId,
-        target: subNodeId,
-        type: TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE,
-        animated: subStep.status === STEP_STATUS.IN_PROGRESS,
-        data: { reviewId: branch.reviewId ?? null },
-      }),
-    );
-
-    prevNodeId = subNodeId;
-  }
-
-  return {
-    nodes,
-    edges,
-    bottomY: startY + layout.reviewStepHeight,
-  };
-}
-
-function layoutManualBranch({
-  branch,
-  branchIndex,
-  parentId,
-  startX,
-  startY,
-  layout,
-  telemetryByStep,
-  usedIds,
-}: {
-  branch: Record<string, unknown> | null | undefined;
-  branchIndex: number;
-  parentId: string | null;
-  startX: number;
-  startY: number;
-  layout: TimelineGraphLayout;
-  telemetryByStep: Record<string, unknown>;
-  usedIds: Set<string>;
-}): BranchLayoutResult {
-  if (!isRecord(branch) || !isRecord(branch.entryStep)) {
-    return { nodes: [], edges: [], bottomY: startY };
-  }
-
-  const nodes: TimelineGraphNode[] = [];
-  const edges: TimelineGraphEdge[] = [];
-  const entryStep = branch.entryStep;
-  const entryFallbackId = `manual_${branch.manualRunId ?? "run"}_step_0`;
-  const entryNodeId = reserveNodeId(
-    entryStep.step_key,
-    entryFallbackId,
-    usedIds,
-  );
-
-  nodes.push({
-    id: entryNodeId,
-    type: TIMELINE_NODE_TYPE.MANUAL_ENTRY,
-    position: { x: startX, y: startY },
-    width: layout.reviewStepWidth,
-    height: layout.reviewStepHeight,
-    data: {
-      step: entryStep,
-      stepKey: entryNodeId,
-      manualRunId: branch.manualRunId ?? null,
-      branchIndex,
-      parentStepKey: parentId,
-      manualConfig: branch.manualConfig ?? null,
-      startedAt: branch.startedAt ?? null,
-      completedAt: branch.completedAt ?? null,
-      duration: branch.duration ?? "",
-      totalCost: Number(branch.totalCost) || 0,
-      isInProgress: Boolean(branch.isInProgress),
-      hasFailed: Boolean(branch.hasFailed),
-      isFinished: Boolean(branch.isFinished),
-    },
-  });
-
-  if (parentId) {
-    edges.push(
-      createEdge({
-        source: parentId,
-        target: entryNodeId,
-        type: TIMELINE_EDGE_TYPE.MANUAL_BRANCH,
-        animated: Boolean(branch.isInProgress),
-        data: { manualRunId: branch.manualRunId ?? null },
-      }),
-    );
-  }
-
-  const subSteps = Array.isArray(branch.steps)
-    ? branch.steps.filter(isRecord)
-    : [];
-  const colStride = layout.reviewStepWidth + layout.branchHorizontalGap;
-  let prevNodeId = entryNodeId;
-
-  for (let i = 0; i < subSteps.length; i += 1) {
-    const subStep = subSteps[i];
-    const subFallbackId = `manual_${branch.manualRunId ?? "run"}_step_${i + 1}`;
-    const subStepKey =
-      typeof subStep.step_key === "string" && subStep.step_key.trim()
-        ? subStep.step_key.trim()
-        : subFallbackId;
-    const subNodeId = reserveNodeId(subStep.step_key, subFallbackId, usedIds);
-    const x = startX + (i + 1) * colStride;
-
-    nodes.push({
-      id: subNodeId,
-      type: TIMELINE_NODE_TYPE.REVIEW_STEP,
-      position: { x, y: startY },
-      width: layout.reviewStepWidth,
-      height: layout.reviewStepHeight,
-      data: {
-        step: subStep,
-        stepKey: subNodeId,
-        manualRunId: branch.manualRunId ?? null,
-        branchIndex,
-        parentStepKey: parentId,
-        telemetry: telemetryByStep[subStepKey] ?? null,
-      },
-    });
-
-    edges.push(
-      createEdge({
-        source: prevNodeId,
-        target: subNodeId,
-        type: TIMELINE_EDGE_TYPE.MANUAL_SEQUENCE,
-        animated: subStep.status === STEP_STATUS.IN_PROGRESS,
-        data: { manualRunId: branch.manualRunId ?? null },
-      }),
-    );
-
-    prevNodeId = subNodeId;
-  }
-
-  return {
-    nodes,
-    edges,
-    bottomY: startY + layout.reviewStepHeight,
-  };
-}
-
-function layoutConflictBranch({
-  branch,
-  branchIndex,
-  parentId,
-  startX,
-  startY,
-  layout,
-  telemetryByStep,
-  usedIds,
-}: {
-  branch: Record<string, unknown> | null | undefined;
-  branchIndex: number;
-  parentId: string | null;
-  startX: number;
-  startY: number;
-  layout: TimelineGraphLayout;
-  telemetryByStep: Record<string, unknown>;
-  usedIds: Set<string>;
-}): BranchLayoutResult {
-  if (!isRecord(branch) || !isRecord(branch.entryStep)) {
-    return { nodes: [], edges: [], bottomY: startY };
-  }
-
-  const nodes: TimelineGraphNode[] = [];
-  const edges: TimelineGraphEdge[] = [];
-  const entryStep = branch.entryStep;
-  const entryFallbackId = `conflict_${branch.conflictRunId ?? "run"}_step_0`;
-  const entryNodeId = reserveNodeId(
-    entryStep.step_key,
-    entryFallbackId,
-    usedIds,
-  );
-
-  nodes.push({
-    id: entryNodeId,
-    type: TIMELINE_NODE_TYPE.CONFLICT_ENTRY,
-    position: { x: startX, y: startY },
-    width: layout.reviewStepWidth,
-    height: layout.reviewStepHeight,
-    data: {
-      step: entryStep,
-      stepKey: entryNodeId,
-      conflictRunId: branch.conflictRunId ?? null,
-      branchIndex,
-      parentStepKey: parentId,
-      conflictConfig: branch.conflictConfig ?? null,
-      startedAt: branch.startedAt ?? null,
-      completedAt: branch.completedAt ?? null,
-      duration: branch.duration ?? "",
-      totalCost: Number(branch.totalCost) || 0,
-      isInProgress: Boolean(branch.isInProgress),
-      hasFailed: Boolean(branch.hasFailed),
-      isFinished: Boolean(branch.isFinished),
-    },
-  });
-
-  if (parentId) {
-    edges.push(
-      createEdge({
-        source: parentId,
-        target: entryNodeId,
-        type: TIMELINE_EDGE_TYPE.CONFLICT_BRANCH,
-        animated: Boolean(branch.isInProgress),
-        data: { conflictRunId: branch.conflictRunId ?? null },
-      }),
-    );
-  }
-
-  const subSteps = Array.isArray(branch.steps)
-    ? branch.steps.filter(isRecord)
-    : [];
-  const colStride = layout.reviewStepWidth + layout.branchHorizontalGap;
-  let prevNodeId = entryNodeId;
-
-  for (let i = 0; i < subSteps.length; i += 1) {
-    const subStep = subSteps[i];
-    const subFallbackId = `conflict_${branch.conflictRunId ?? "run"}_step_${i + 1}`;
-    const subStepKey =
-      typeof subStep.step_key === "string" && subStep.step_key.trim()
-        ? subStep.step_key.trim()
-        : subFallbackId;
-    const subNodeId = reserveNodeId(subStep.step_key, subFallbackId, usedIds);
-    const x = startX + (i + 1) * colStride;
-
-    nodes.push({
-      id: subNodeId,
-      type: TIMELINE_NODE_TYPE.REVIEW_STEP,
-      position: { x, y: startY },
-      width: layout.reviewStepWidth,
-      height: layout.reviewStepHeight,
-      data: {
-        step: subStep,
-        stepKey: subNodeId,
-        conflictRunId: branch.conflictRunId ?? null,
-        branchIndex,
-        parentStepKey: parentId,
-        telemetry: telemetryByStep[subStepKey] ?? null,
-      },
-    });
-
-    edges.push(
-      createEdge({
-        source: prevNodeId,
-        target: subNodeId,
-        type: TIMELINE_EDGE_TYPE.CONFLICT_SEQUENCE,
-        animated: subStep.status === STEP_STATUS.IN_PROGRESS,
-        data: { conflictRunId: branch.conflictRunId ?? null },
-      }),
-    );
-
-    prevNodeId = subNodeId;
-  }
-
-  return {
-    nodes,
-    edges,
-    bottomY: startY + layout.reviewStepHeight,
-  };
-}
-
-function layoutMergedBranch({
-  branch,
-  branchIndex,
-  parentId,
-  startX,
-  startY,
-  layout,
-  telemetryByStep,
-  usedIds,
-}: {
-  branch: Record<string, unknown> | null | undefined;
-  branchIndex: number;
-  parentId: string | null;
-  startX: number;
-  startY: number;
-  layout: TimelineGraphLayout;
-  telemetryByStep: Record<string, unknown>;
-  usedIds: Set<string>;
-}): BranchLayoutResult {
-  if (!isRecord(branch) || !isRecord(branch.entryStep)) {
-    return { nodes: [], edges: [], bottomY: startY };
-  }
-
-  const nodes: TimelineGraphNode[] = [];
-  const edges: TimelineGraphEdge[] = [];
-  const entryStep = branch.entryStep;
-  const entryFallbackId = `merged_${branch.mergedRunId ?? "run"}_step_0`;
-  const entryNodeId = reserveNodeId(
-    entryStep.step_key,
-    entryFallbackId,
-    usedIds,
-  );
-
-  nodes.push({
-    id: entryNodeId,
-    type: TIMELINE_NODE_TYPE.MERGED_ENTRY,
-    position: { x: startX, y: startY },
-    width: layout.reviewStepWidth,
-    height: layout.reviewStepHeight,
-    data: {
-      step: entryStep,
-      stepKey: entryNodeId,
-      mergedRunId: branch.mergedRunId ?? null,
-      branchIndex,
-      parentStepKey: parentId,
-      mergedConfig: branch.mergedConfig ?? null,
-      startedAt: branch.startedAt ?? null,
-      completedAt: branch.completedAt ?? null,
-      duration: branch.duration ?? "",
-      totalCost: Number(branch.totalCost) || 0,
-      isInProgress: Boolean(branch.isInProgress),
-      hasFailed: Boolean(branch.hasFailed),
-      isFinished: Boolean(branch.isFinished),
-    },
-  });
-
-  if (parentId) {
-    edges.push(
-      createEdge({
-        source: parentId,
-        target: entryNodeId,
-        type: TIMELINE_EDGE_TYPE.MERGED_BRANCH,
-        animated: Boolean(branch.isInProgress),
-        data: { mergedRunId: branch.mergedRunId ?? null },
-      }),
-    );
-  }
-
-  const subSteps = Array.isArray(branch.steps)
-    ? branch.steps.filter(isRecord)
-    : [];
-  const colStride = layout.reviewStepWidth + layout.branchHorizontalGap;
-  let prevNodeId = entryNodeId;
-
-  for (let i = 0; i < subSteps.length; i += 1) {
-    const subStep = subSteps[i];
-    const subFallbackId = `merged_${branch.mergedRunId ?? "run"}_step_${i + 1}`;
-    const subStepKey =
-      typeof subStep.step_key === "string" && subStep.step_key.trim()
-        ? subStep.step_key.trim()
-        : subFallbackId;
-    const subNodeId = reserveNodeId(subStep.step_key, subFallbackId, usedIds);
-    const x = startX + (i + 1) * colStride;
-
-    nodes.push({
-      id: subNodeId,
-      type: TIMELINE_NODE_TYPE.REVIEW_STEP,
-      position: { x, y: startY },
-      width: layout.reviewStepWidth,
-      height: layout.reviewStepHeight,
-      data: {
-        step: subStep,
-        stepKey: subNodeId,
-        mergedRunId: branch.mergedRunId ?? null,
-        branchIndex,
-        parentStepKey: parentId,
-        telemetry: telemetryByStep[subStepKey] ?? null,
-      },
-    });
-
-    edges.push(
-      createEdge({
-        source: prevNodeId,
-        target: subNodeId,
-        type: TIMELINE_EDGE_TYPE.MERGED_SEQUENCE,
-        animated: subStep.status === STEP_STATUS.IN_PROGRESS,
-        data: { mergedRunId: branch.mergedRunId ?? null },
-      }),
-    );
-
-    prevNodeId = subNodeId;
-  }
-
-  return {
-    nodes,
-    edges,
-    bottomY: startY + layout.reviewStepHeight,
-  };
-}
-
-function layoutActionFailureBranch({
-  branch,
-  branchIndex,
-  parentId,
-  startX,
-  startY,
-  layout,
-  telemetryByStep,
-  usedIds,
-}: {
-  branch: Record<string, unknown> | null | undefined;
-  branchIndex: number;
-  parentId: string | null;
-  startX: number;
-  startY: number;
-  layout: TimelineGraphLayout;
-  telemetryByStep: Record<string, unknown>;
-  usedIds: Set<string>;
-}): BranchLayoutResult {
-  if (!isRecord(branch) || !isRecord(branch.entryStep)) {
-    return { nodes: [], edges: [], bottomY: startY };
-  }
-
-  const nodes: TimelineGraphNode[] = [];
-  const edges: TimelineGraphEdge[] = [];
-  const entryStep = branch.entryStep;
-  const entryFallbackId = `action_failure_${branch.actionFailureRunId ?? "run"}_step_0`;
-  const entryNodeId = reserveNodeId(
-    entryStep.step_key,
-    entryFallbackId,
-    usedIds,
-  );
-
-  nodes.push({
-    id: entryNodeId,
-    type: TIMELINE_NODE_TYPE.ACTION_FAILURE_ENTRY,
-    position: { x: startX, y: startY },
-    width: layout.reviewStepWidth,
-    height: layout.reviewStepHeight,
-    data: {
-      step: entryStep,
-      stepKey: entryNodeId,
-      actionFailureRunId: branch.actionFailureRunId ?? null,
-      branchIndex,
-      parentStepKey: parentId,
-      actionFailureConfig: branch.actionFailureConfig ?? null,
-      startedAt: branch.startedAt ?? null,
-      completedAt: branch.completedAt ?? null,
-      duration: branch.duration ?? "",
-      totalCost: Number(branch.totalCost) || 0,
-      isInProgress: Boolean(branch.isInProgress),
-      hasFailed: Boolean(branch.hasFailed),
-      isFinished: Boolean(branch.isFinished),
-    },
-  });
-
-  if (parentId) {
-    edges.push(
-      createEdge({
-        source: parentId,
-        target: entryNodeId,
-        type: TIMELINE_EDGE_TYPE.ACTION_FAILURE_BRANCH,
-        animated: Boolean(branch.isInProgress),
-        data: { actionFailureRunId: branch.actionFailureRunId ?? null },
-      }),
-    );
-  }
-
-  const subSteps = Array.isArray(branch.steps)
-    ? branch.steps.filter(isRecord)
-    : [];
-  const colStride = layout.reviewStepWidth + layout.branchHorizontalGap;
-  let prevNodeId = entryNodeId;
-
-  for (let i = 0; i < subSteps.length; i += 1) {
-    const subStep = subSteps[i];
-    const subFallbackId = `action_failure_${branch.actionFailureRunId ?? "run"}_step_${i + 1}`;
-    const subStepKey =
-      typeof subStep.step_key === "string" && subStep.step_key.trim()
-        ? subStep.step_key.trim()
-        : subFallbackId;
-    const subNodeId = reserveNodeId(subStep.step_key, subFallbackId, usedIds);
-    const x = startX + (i + 1) * colStride;
-
-    nodes.push({
-      id: subNodeId,
-      type: TIMELINE_NODE_TYPE.REVIEW_STEP,
-      position: { x, y: startY },
-      width: layout.reviewStepWidth,
-      height: layout.reviewStepHeight,
-      data: {
-        step: subStep,
-        stepKey: subNodeId,
-        actionFailureRunId: branch.actionFailureRunId ?? null,
-        branchIndex,
-        parentStepKey: parentId,
-        telemetry: telemetryByStep[subStepKey] ?? null,
-      },
-    });
-
-    edges.push(
-      createEdge({
-        source: prevNodeId,
-        target: subNodeId,
-        type: TIMELINE_EDGE_TYPE.ACTION_FAILURE_SEQUENCE,
-        animated: subStep.status === STEP_STATUS.IN_PROGRESS,
-        data: { actionFailureRunId: branch.actionFailureRunId ?? null },
-      }),
-    );
-
-    prevNodeId = subNodeId;
-  }
-
-  return {
-    nodes,
-    edges,
-    bottomY: startY + layout.reviewStepHeight,
-  };
-}
-
-/**
- * Maps `deriveTimelineModel` output into positioned graph nodes and wired edges.
- */
-export function layoutTimelineGraph(
-  model: Partial<TimelineModel> | Record<string, unknown> | null | undefined,
-  options: LayoutTimelineGraphOptions | null | undefined = {},
-): TimelineGraphResult {
-  if (!isRecord(model)) {
+function measureLoopGroupUnit(
+  loopGroup: TimelineLoopGroupRun,
+  task: Task | Record<string, unknown> | null,
+  layout: TimelineGraphLayout,
+): {
+  width: number;
+  height: number;
+  iterWidths: number[];
+  iterHeights: number[];
+  runDimensions: Map<
+    string,
+    { width: number; height: number; sidekickHeight: number }
+  >;
+} {
+  const runDimensions = new Map<
+    string,
+    { width: number; height: number; sidekickHeight: number }
+  >();
+  if (loopGroup.iterations.length === 0) {
     return {
-      nodes: [],
-      edges: [],
-      bounds: { width: 0, height: 0 },
+      width: layout.stepWidth,
+      height: layout.loopHeaderHeight + layout.loopEmptyBodyHeight,
+      iterWidths: [],
+      iterHeights: [],
+      runDimensions,
     };
   }
 
-  const safeOptions = isRecord(options) ? options : {};
-  const task = safeOptions.task ?? null;
-  const telemetryByStep = safeOptions.telemetryByStep ?? {};
-  const layoutOverrides = safeOptions.layout ?? null;
+  const iterWidths: number[] = [];
+  const iterHeights: number[] = [];
 
-  const layout = normalizeLayoutConfig(
-    layoutOverrides as Partial<TimelineGraphLayout> | null | undefined,
+  for (const iter of loopGroup.iterations) {
+    let colWidth = layout.stepWidth;
+    let colHeight = 0;
+
+    for (let i = 0; i < iter.runs.length; i += 1) {
+      const run = iter.runs[i];
+      const isPrStep = run.step.step_type === "create_pull_request";
+      const baseHeight =
+        layout.stepHeight +
+        (isPrStep && isRecord(task) && task.pr_url
+          ? layout.prStepExtraHeight
+          : 0);
+      const sidekick = computeSidekickBlockDimensions(
+        run.slackNotifyStep,
+        run.issueUpdateStep,
+        layout,
+      );
+      const rowHeight = Math.max(baseHeight, sidekick.totalHeight);
+      const rowWidth = sidekick.hasSidekick
+        ? layout.stepWidth + layout.horizontalGap + layout.notifyWidth
+        : layout.stepWidth;
+
+      colWidth = Math.max(colWidth, rowWidth);
+      colHeight += rowHeight + (i > 0 ? layout.loopStepGapY : 0);
+      runDimensions.set(run.id, {
+        width: layout.stepWidth,
+        height: baseHeight,
+        sidekickHeight: sidekick.totalHeight,
+      });
+    }
+
+    iterWidths.push(colWidth);
+    iterHeights.push(colHeight);
+  }
+
+  const bodyWidth =
+    iterWidths.reduce((sum, w) => sum + w, 0) +
+    Math.max(0, iterWidths.length - 1) * layout.loopIterGapX;
+  const bodyHeight = Math.max(0, ...iterHeights);
+
+  return {
+    width: Math.max(layout.stepWidth, bodyWidth + layout.loopPaddingX * 2),
+    height:
+      layout.loopHeaderHeight +
+      layout.loopPaddingTop +
+      bodyHeight +
+      layout.loopPaddingBottom,
+    iterWidths,
+    iterHeights,
+    runDimensions,
+  };
+}
+
+function layoutUnifiedWorkflowGraph({
+  model,
+  unified,
+  task,
+  layout,
+}: {
+  model: TimelineModel;
+  unified: TimelineUnifiedWorkflowModel;
+  task: Task | Record<string, unknown> | null;
+  layout: TimelineGraphLayout;
+}): TimelineGraphResult {
+  const nodes: TimelineGraphNode[] = [];
+  const edges: TimelineGraphEdge[] = [];
+  const usedIds = new Set<string>();
+
+  const units = new Map<string, UnifiedLayoutUnit>();
+  const runIdToUnitId = new Map<string, string>();
+  let orderCounter = 0;
+
+  if (isRecord(task)) {
+    units.set(START_NODE_ID, {
+      id: START_NODE_ID,
+      kind: "start",
+      coreWidth: layout.startWidth,
+      coreHeight: layout.startHeight,
+      width: layout.startWidth,
+      height: layout.startHeight,
+      x: layout.mainX,
+      y: layout.startY,
+      layer: 0,
+      orderHint: orderCounter++,
+    });
+  }
+
+  const worktreeStep = model.worktreeStep;
+  const worktreeKey =
+    typeof worktreeStep?.step_key === "string" && worktreeStep.step_key.trim()
+      ? worktreeStep.step_key.trim()
+      : "worktree_created";
+  units.set(worktreeKey, {
+    id: worktreeKey,
+    kind: "worktree",
+    coreWidth: layout.stepWidth,
+    coreHeight: layout.stepHeight,
+    width: layout.stepWidth,
+    height: layout.stepHeight,
+    x: layout.mainX,
+    y: layout.startY,
+    layer: isRecord(task) ? 1 : 0,
+    orderHint: orderCounter++,
+  });
+
+  for (const loopGroup of unified.loopGroups) {
+    const measured = measureLoopGroupUnit(loopGroup, task, layout);
+    units.set(loopGroup.id, {
+      id: loopGroup.id,
+      kind: "loop_group",
+      coreWidth: measured.width,
+      coreHeight: measured.height,
+      width: measured.width,
+      height: measured.height,
+      x: layout.mainX,
+      y: layout.startY,
+      layer: (isRecord(task) ? 1 : 0) + 1,
+      orderHint: orderCounter++,
+      loopGroup,
+      loopIterLayout: {
+        iterWidths: measured.iterWidths,
+        iterHeights: measured.iterHeights,
+        runDimensions: measured.runDimensions,
+      },
+    });
+    for (const iter of loopGroup.iterations) {
+      for (const run of iter.runs) {
+        runIdToUnitId.set(run.id, loopGroup.id);
+      }
+    }
+  }
+
+  for (const run of unified.nodeRuns) {
+    if (run.loopContainerId) continue;
+    runIdToUnitId.set(run.id, run.id);
+    const isPrStep = run.step.step_type === "create_pull_request";
+    const coreHeight =
+      layout.stepHeight +
+      (isPrStep && isRecord(task) && task.pr_url
+        ? layout.prStepExtraHeight
+        : 0);
+    const sidekick = computeSidekickBlockDimensions(
+      run.slackNotifyStep,
+      run.issueUpdateStep,
+      layout,
+    );
+    const width = sidekick.hasSidekick
+      ? layout.stepWidth + layout.horizontalGap + layout.notifyWidth
+      : layout.stepWidth;
+    const height = Math.max(coreHeight, sidekick.totalHeight);
+
+    units.set(run.id, {
+      id: run.id,
+      kind: "step",
+      coreWidth: layout.stepWidth,
+      coreHeight,
+      width,
+      height,
+      x: layout.mainX,
+      y: layout.startY,
+      layer: (isRecord(task) ? 1 : 0) + 1,
+      orderHint: orderCounter++,
+      run,
+    });
+  }
+
+  for (const endNode of unified.reachedEndNodes) {
+    units.set(endNode.id, {
+      id: endNode.id,
+      kind: "end",
+      coreWidth: layout.endWidth,
+      coreHeight: layout.endHeight,
+      width: layout.endWidth,
+      height: layout.endHeight,
+      x: layout.mainX,
+      y: layout.startY,
+      layer: (isRecord(task) ? 1 : 0) + 2,
+      orderHint: orderCounter++,
+      endNode,
+    });
+  }
+
+  // Build unit-level DAG edges for topological layering
+  const unitAdj = new Map<string, string[]>();
+  const unitParents = new Map<string, string[]>();
+  const addUnitEdge = (src: string, dst: string) => {
+    if (src === dst || !units.has(src) || !units.has(dst)) return;
+    const outs = unitAdj.get(src) ?? [];
+    if (!outs.includes(dst)) outs.push(dst);
+    unitAdj.set(src, outs);
+    const ins = unitParents.get(dst) ?? [];
+    if (!ins.includes(src)) ins.push(src);
+    unitParents.set(dst, ins);
+  };
+
+  if (units.has(START_NODE_ID)) {
+    addUnitEdge(START_NODE_ID, worktreeKey);
+  }
+  for (const t of unified.transitions) {
+    const srcUnit = runIdToUnitId.get(t.sourceId) ?? t.sourceId;
+    const dstUnit = runIdToUnitId.get(t.targetId) ?? t.targetId;
+    addUnitEdge(srcUnit, dstUnit);
+  }
+
+  // Assign topological longest-path layers with cycle guard
+  const maxIterations = units.size * 2 + 4;
+  for (let pass = 0; pass < maxIterations; pass += 1) {
+    let updated = false;
+    for (const [src, outs] of unitAdj.entries()) {
+      const srcUnit = units.get(src);
+      if (!srcUnit) continue;
+      for (const dst of outs) {
+        const dstUnit = units.get(dst);
+        if (!dstUnit) continue;
+        const nextLayer = srcUnit.layer + 1;
+        if (nextLayer > dstUnit.layer && nextLayer <= units.size + 2) {
+          dstUnit.layer = nextLayer;
+          updated = true;
+        }
+      }
+    }
+    if (!updated) break;
+  }
+
+  let maxLayer = 0;
+  for (const unit of units.values()) {
+    maxLayer = Math.max(maxLayer, unit.layer);
+  }
+
+  if (model.showFinalArchiveStep) {
+    const archiveUnit: UnifiedLayoutUnit = {
+      id: ARCHIVE_NODE_ID,
+      kind: "archive",
+      coreWidth: layout.archiveWidth,
+      coreHeight: layout.archiveHeight,
+      width: layout.archiveWidth,
+      height: layout.archiveHeight,
+      x: layout.mainX,
+      y: layout.startY,
+      layer: maxLayer + 1,
+      orderHint: orderCounter,
+    };
+    units.set(ARCHIVE_NODE_ID, archiveUnit);
+    maxLayer = archiveUnit.layer;
+  }
+
+  // Group units by layer and assign non-overlapping Y and X coordinates
+  const layers = new Map<number, UnifiedLayoutUnit[]>();
+  for (const unit of units.values()) {
+    const list = layers.get(unit.layer) ?? [];
+    list.push(unit);
+    layers.set(unit.layer, list);
+  }
+
+  let currentY = layout.startY;
+  const spineCenterX = layout.mainX + layout.stepWidth / 2;
+
+  for (let l = 0; l <= maxLayer; l += 1) {
+    const layerUnits = layers.get(l);
+    if (!layerUnits || layerUnits.length === 0) continue;
+
+    layerUnits.sort((a, b) => {
+      const aParents = unitParents.get(a.id) ?? [];
+      const bParents = unitParents.get(b.id) ?? [];
+      const avgX = (pids: string[]) => {
+        if (pids.length === 0) return spineCenterX;
+        let sum = 0;
+        for (const pid of pids) {
+          const pu = units.get(pid);
+          sum += pu ? pu.x + pu.coreWidth / 2 : spineCenterX;
+        }
+        return sum / pids.length;
+      };
+      const diff = avgX(aParents) - avgX(bParents);
+      return Math.abs(diff) > 0.5 ? diff : a.orderHint - b.orderHint;
+    });
+
+    if (layerUnits.length === 1) {
+      const unit = layerUnits[0];
+      if (unit.kind === "end") {
+        unit.x = Math.round(spineCenterX - unit.coreWidth / 2);
+      } else if (unit.kind === "loop_group") {
+        unit.x = Math.round(
+          Math.min(layout.mainX, spineCenterX - unit.width / 2),
+        );
+      } else {
+        unit.x = layout.mainX;
+      }
+      unit.y = currentY;
+    } else {
+      const totalWidth =
+        layerUnits.reduce((sum, u) => sum + u.width, 0) +
+        (layerUnits.length - 1) * layout.branchHorizontalGap;
+
+      // Center around parent centers when possible
+      const parentCenters: number[] = [];
+      for (const u of layerUnits) {
+        for (const pid of unitParents.get(u.id) ?? []) {
+          const pu = units.get(pid);
+          if (pu) parentCenters.push(pu.x + pu.coreWidth / 2);
+        }
+      }
+      const targetCenter =
+        parentCenters.length > 0
+          ? parentCenters.reduce((s, c) => s + c, 0) / parentCenters.length
+          : spineCenterX;
+      let cursorX = Math.round(targetCenter - totalWidth / 2);
+
+      for (const unit of layerUnits) {
+        unit.x = cursorX;
+        unit.y = currentY;
+        cursorX += unit.width + layout.branchHorizontalGap;
+      }
+    }
+
+    const layerMaxHeight = Math.max(...layerUnits.map((u) => u.height));
+    currentY += layerMaxHeight + layout.verticalGap;
+  }
+
+  // Emit Svelte Flow nodes
+  const innerRunCoords = new Map<
+    string,
+    { x: number; y: number; iterIndex: number }
+  >();
+
+  for (const unit of units.values()) {
+    if (unit.kind === "start" && isRecord(task)) {
+      const startNodeId = reserveNodeId(START_NODE_ID, START_NODE_ID, usedIds);
+      nodes.push({
+        id: startNodeId,
+        type: TIMELINE_NODE_TYPE.START,
+        position: { x: unit.x, y: unit.y },
+        width: unit.coreWidth,
+        height: unit.coreHeight,
+        zIndex: 2,
+        data: buildStartNodeData(task),
+      });
+    } else if (unit.kind === "worktree") {
+      const wtId = reserveNodeId(worktreeKey, worktreeKey, usedIds);
+      nodes.push({
+        id: wtId,
+        type: TIMELINE_NODE_TYPE.STEP,
+        position: { x: unit.x, y: unit.y },
+        width: unit.coreWidth,
+        height: unit.coreHeight,
+        zIndex: 2,
+        data: {
+          step: worktreeStep,
+          stepKey: wtId,
+          telemetry: null,
+          isWorktree: true,
+          isPrStep: false,
+        },
+      });
+    } else if (unit.kind === "step" && unit.run) {
+      const run = unit.run;
+      const stepId = reserveNodeId(run.id, run.stepKey, usedIds);
+      nodes.push({
+        id: stepId,
+        type: TIMELINE_NODE_TYPE.STEP,
+        position: { x: unit.x, y: unit.y },
+        width: unit.coreWidth,
+        height: unit.coreHeight,
+        zIndex: 2,
+        data: {
+          step: run.step,
+          stepKey: stepId,
+          nodeKey: run.nodeKey,
+          telemetry: run.telemetry,
+          prEventStep: run.prEventStep,
+          isWorktree: false,
+          isPrStep: run.step.step_type === "create_pull_request",
+        },
+      });
+      appendSidekickNodesAndEdges({
+        parentNodeId: stepId,
+        parentX: unit.x,
+        parentY: unit.y,
+        stepWidth: unit.coreWidth,
+        slackStep: run.slackNotifyStep,
+        issueUpdateStep: run.issueUpdateStep,
+        layout,
+        usedIds,
+        nodes,
+        edges,
+      });
+    } else if (unit.kind === "loop_group" && unit.loopGroup) {
+      const lg = unit.loopGroup;
+      const containerId = reserveNodeId(lg.id, lg.id, usedIds);
+      nodes.push({
+        id: containerId,
+        type: TIMELINE_NODE_TYPE.LOOP_GROUP,
+        position: { x: unit.x, y: unit.y },
+        width: unit.width,
+        height: unit.height,
+        zIndex: 0,
+        data: {
+          loopGroup: lg,
+          step: lg.loopStep,
+          stepKey: lg.loopStep?.step_key ?? containerId,
+          groupKey: lg.groupKey,
+          label: lg.label,
+          iterationCount: lg.iterationCount,
+          iterationLimit: lg.iterationLimit,
+          exitStatus: lg.exitStatus,
+          exitLabel: lg.exitLabel,
+          duration: lg.duration,
+          totalCost: lg.totalCost,
+        },
+      });
+
+      const iterLayout = unit.loopIterLayout;
+      if (iterLayout) {
+        let iterX = unit.x + layout.loopPaddingX;
+        const iterStartY =
+          unit.y + layout.loopHeaderHeight + layout.loopPaddingTop;
+
+        for (let i = 0; i < lg.iterations.length; i += 1) {
+          const iter = lg.iterations[i];
+          const colW = iterLayout.iterWidths[i] ?? layout.stepWidth;
+          let rowY = iterStartY;
+
+          for (const run of iter.runs) {
+            const dims = iterLayout.runDimensions.get(run.id) ?? {
+              width: layout.stepWidth,
+              height: layout.stepHeight,
+              sidekickHeight: 0,
+            };
+            const runNodeId = reserveNodeId(run.id, run.stepKey, usedIds);
+            nodes.push({
+              id: runNodeId,
+              type: TIMELINE_NODE_TYPE.STEP,
+              position: { x: iterX, y: rowY },
+              width: dims.width,
+              height: dims.height,
+              zIndex: 2,
+              data: {
+                step: run.step,
+                stepKey: runNodeId,
+                nodeKey: run.nodeKey,
+                telemetry: run.telemetry,
+                loopGroupKey: lg.groupKey,
+                loopContainerId: containerId,
+                iterationNumber: iter.iterationNumber,
+                prEventStep: run.prEventStep,
+                isWorktree: false,
+                isPrStep: run.step.step_type === "create_pull_request",
+              },
+            });
+            innerRunCoords.set(runNodeId, {
+              x: iterX,
+              y: rowY,
+              iterIndex: i,
+            });
+            appendSidekickNodesAndEdges({
+              parentNodeId: runNodeId,
+              parentX: iterX,
+              parentY: rowY,
+              stepWidth: dims.width,
+              slackStep: run.slackNotifyStep,
+              issueUpdateStep: run.issueUpdateStep,
+              layout,
+              usedIds,
+              nodes,
+              edges,
+            });
+            rowY +=
+              Math.max(dims.height, dims.sidekickHeight) + layout.loopStepGapY;
+          }
+
+          iterX += colW + layout.loopIterGapX;
+        }
+      }
+    } else if (unit.kind === "end" && unit.endNode) {
+      const end = unit.endNode;
+      const endNodeId = reserveNodeId(end.id, end.id, usedIds);
+      nodes.push({
+        id: endNodeId,
+        type: TIMELINE_NODE_TYPE.END,
+        position: { x: unit.x, y: unit.y },
+        width: unit.coreWidth,
+        height: unit.coreHeight,
+        zIndex: 2,
+        data: {
+          nodeKey: end.nodeKey,
+          label: end.label,
+          reachedStatus: end.reachedStatus,
+          reachedFromRunIds: end.reachedFromRunIds,
+        },
+      });
+    } else if (unit.kind === "archive") {
+      const archiveNodeId = reserveNodeId(
+        ARCHIVE_NODE_ID,
+        ARCHIVE_NODE_ID,
+        usedIds,
+      );
+      nodes.push({
+        id: archiveNodeId,
+        type: TIMELINE_NODE_TYPE.ARCHIVE,
+        position: { x: unit.x, y: unit.y },
+        width: unit.coreWidth,
+        height: unit.coreHeight,
+        zIndex: 2,
+        data: {
+          task: isRecord(task) ? task : null,
+          isArchived: Boolean(model.isArchived),
+          isPrMerged: Boolean(model.isPrMerged),
+        },
+      });
+    }
+  }
+
+  // Emit edges
+  if (units.has(START_NODE_ID)) {
+    edges.push(
+      createEdge({
+        source: START_NODE_ID,
+        target: worktreeKey,
+        type: TIMELINE_EDGE_TYPE.SEQUENCE,
+        animated: worktreeStep?.status === STEP_STATUS.IN_PROGRESS,
+      }),
+    );
+  }
+
+  const nodeIdSet = new Set(nodes.map((n) => n.id));
+  for (const t of unified.transitions) {
+    if (!nodeIdSet.has(t.sourceId) || !nodeIdSet.has(t.targetId)) continue;
+    const srcInner = innerRunCoords.get(t.sourceId);
+    const dstInner = innerRunCoords.get(t.targetId);
+    const isHorizontalLoopJump = Boolean(
+      srcInner &&
+      dstInner &&
+      runIdToUnitId.get(t.sourceId) === runIdToUnitId.get(t.targetId) &&
+      dstInner.iterIndex > srcInner.iterIndex,
+    );
+
+    edges.push(
+      createEdge({
+        source: t.sourceId,
+        target: t.targetId,
+        type: TIMELINE_EDGE_TYPE.EVENT,
+        sourceHandle: isHorizontalLoopJump
+          ? TIMELINE_HANDLE.RIGHT
+          : TIMELINE_HANDLE.BOTTOM,
+        targetHandle: isHorizontalLoopJump
+          ? TIMELINE_HANDLE.LEFT
+          : TIMELINE_HANDLE.TOP,
+        label: t.eventLabel,
+        animated: t.animated,
+        data: {
+          event: t.event,
+          eventLabel: t.eventLabel,
+          sourceNodeKey: t.sourceNodeKey,
+          targetNodeKey: t.targetNodeKey,
+          prEventStep: t.prEventStep ?? null,
+        },
+      }),
+    );
+  }
+
+  if (units.has(ARCHIVE_NODE_ID)) {
+    const archiveSources =
+      unified.reachedEndNodes.length > 0
+        ? unified.reachedEndNodes.map((e) => e.id)
+        : [unified.nodeRuns[unified.nodeRuns.length - 1]?.id ?? worktreeKey];
+    for (const src of archiveSources) {
+      const resolvedSrc = nodeIdSet.has(src) ? src : worktreeKey;
+      if (!nodeIdSet.has(resolvedSrc)) continue;
+      edges.push(
+        createEdge({
+          source: resolvedSrc,
+          target: ARCHIVE_NODE_ID,
+          type: TIMELINE_EDGE_TYPE.ARCHIVE,
+        }),
+      );
+    }
+  }
+
+  return {
+    nodes,
+    edges,
+    bounds: computeGraphBounds(nodes),
+  };
+}
+
+interface LegacyBranchDescriptor {
+  event: string;
+  entryStep: Record<string, unknown>;
+  steps: Record<string, unknown>[];
+  isInProgress: boolean;
+}
+
+function collectLegacyBranchesByParent(
+  model: Partial<TimelineModel> | Record<string, unknown>,
+): Record<string, LegacyBranchDescriptor[]> {
+  const byParent: Record<string, LegacyBranchDescriptor[]> = {};
+  const append = (parentKey: string, branch: LegacyBranchDescriptor) => {
+    if (!byParent[parentKey]) byParent[parentKey] = [];
+    byParent[parentKey].push(branch);
+  };
+
+  const addList = (
+    mapRaw: unknown,
+    event: string,
+    entryField: "reviewStep" | "entryStep",
+  ) => {
+    if (!isRecord(mapRaw)) return;
+    for (const [parentKey, list] of Object.entries(mapRaw)) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (!isRecord(item) || !isRecord(item[entryField])) continue;
+        append(parentKey, {
+          event,
+          entryStep: item[entryField],
+          steps: Array.isArray(item.steps) ? item.steps.filter(isRecord) : [],
+          isInProgress: Boolean(item.isInProgress),
+        });
+      }
+    }
+  };
+
+  addList(
+    model.reviewBranchesByParent,
+    GRAPH_EVENT.CODE_REVIEW_ASSIGNED,
+    "reviewStep",
   );
-  const safeTelemetry = isRecord(telemetryByStep) ? telemetryByStep : {};
+  addList(model.conflictBranchesByParent, GRAPH_EVENT.PR_CONFLICT, "entryStep");
+  addList(model.mergedBranchesByParent, GRAPH_EVENT.MERGED, "entryStep");
+  addList(
+    model.actionFailureBranchesByParent,
+    GRAPH_EVENT.PR_ACTION_FAILED,
+    "entryStep",
+  );
+
+  if (isRecord(model.failureBranchesByParent)) {
+    for (const [parentKey, item] of Object.entries(
+      model.failureBranchesByParent,
+    )) {
+      if (!isRecord(item) || !isRecord(item.entryStep)) continue;
+      append(parentKey, {
+        event: GRAPH_EVENT.FAILED,
+        entryStep: item.entryStep,
+        steps: Array.isArray(item.steps) ? item.steps.filter(isRecord) : [],
+        isInProgress: Boolean(item.isInProgress),
+      });
+    }
+  }
+
+  return byParent;
+}
+
+function layoutLegacyBranch({
+  branch,
+  parentId,
+  startX,
+  startY,
+  layout,
+  telemetryByStep,
+  usedIds,
+}: {
+  branch: LegacyBranchDescriptor;
+  parentId: string | null;
+  startX: number;
+  startY: number;
+  layout: TimelineGraphLayout;
+  telemetryByStep: Record<string, unknown>;
+  usedIds: Set<string>;
+}): {
+  nodes: TimelineGraphNode[];
+  edges: TimelineGraphEdge[];
+  bottomY: number;
+} {
+  const nodes: TimelineGraphNode[] = [];
+  const edges: TimelineGraphEdge[] = [];
+  const chainSteps = [branch.entryStep, ...branch.steps];
+  const colStride = layout.stepWidth + layout.branchHorizontalGap;
+  let prevNodeId = parentId;
+
+  for (let i = 0; i < chainSteps.length; i += 1) {
+    const step = chainSteps[i];
+    const rawKey =
+      typeof step.step_key === "string" && step.step_key.trim()
+        ? step.step_key.trim()
+        : `branch_step_${i}`;
+    const nodeId = reserveNodeId(step.step_key, rawKey, usedIds);
+    const x = startX + i * colStride;
+
+    nodes.push({
+      id: nodeId,
+      type: TIMELINE_NODE_TYPE.STEP,
+      position: { x, y: startY },
+      width: layout.stepWidth,
+      height: layout.stepHeight,
+      zIndex: 2,
+      data: {
+        step,
+        stepKey: nodeId,
+        telemetry: telemetryByStep[rawKey] ?? null,
+        isWorktree: false,
+        isPrStep: false,
+      },
+    });
+
+    if (prevNodeId) {
+      const isEntryEdge = i === 0;
+      const edgeEvent = isEntryEdge ? branch.event : GRAPH_EVENT.COMPLETED;
+      const edgeLabel = formatWorkflowNodeEventLabel(edgeEvent);
+      edges.push(
+        createEdge({
+          source: prevNodeId,
+          target: nodeId,
+          type: TIMELINE_EDGE_TYPE.EVENT,
+          sourceHandle: TIMELINE_HANDLE.RIGHT,
+          targetHandle: TIMELINE_HANDLE.LEFT,
+          label: edgeLabel,
+          animated:
+            (isEntryEdge && branch.isInProgress) ||
+            step.status === STEP_STATUS.IN_PROGRESS,
+          data: {
+            event: edgeEvent,
+            eventLabel: edgeLabel,
+          },
+        }),
+      );
+    }
+
+    prevNodeId = nodeId;
+  }
+
+  return {
+    nodes,
+    edges,
+    bottomY: startY + layout.stepHeight,
+  };
+}
+
+function layoutLegacyTimelineGraph(
+  model: Partial<TimelineModel> | Record<string, unknown>,
+  task: Task | Record<string, unknown> | null,
+  safeTelemetry: Record<string, unknown>,
+  layout: TimelineGraphLayout,
+): TimelineGraphResult {
   const slackByParent = isRecord(model.slackNotifyByParent)
     ? model.slackNotifyByParent
     : {};
   const issueUpdateByParent = isRecord(model.issueUpdateByParent)
     ? model.issueUpdateByParent
     : {};
-  const branchesByParent = isRecord(model.reviewBranchesByParent)
-    ? model.reviewBranchesByParent
-    : {};
-  const conflictBranchesByParent = isRecord(model.conflictBranchesByParent)
-    ? model.conflictBranchesByParent
-    : {};
-  const mergedBranchesByParent = isRecord(model.mergedBranchesByParent)
-    ? model.mergedBranchesByParent
-    : {};
-  const actionFailureBranchesByParent = isRecord(
-    model.actionFailureBranchesByParent,
-  )
-    ? model.actionFailureBranchesByParent
-    : {};
-  const manualBranchesByParent = isRecord(model.manualBranchesByParent)
-    ? model.manualBranchesByParent
-    : {};
-  const failureBranchesByParent = isRecord(model.failureBranchesByParent)
-    ? model.failureBranchesByParent
-    : {};
-  const manualSubWorkflowsByParent = isRecord(model.manualSubWorkflowsByParent)
-    ? model.manualSubWorkflowsByParent
-    : {};
+  const legacyBranchesByParent = collectLegacyBranchesByParent(model);
   const timelineSteps = Array.isArray(model.timelineSteps)
     ? model.timelineSteps.filter(isRecord)
     : [];
@@ -1162,44 +1339,22 @@ export function layoutTimelineGraph(
   const edges: TimelineGraphEdge[] = [];
   const usedIds = new Set<string>();
   const attachedBranchParents = new Set<string>();
-  const attachedConflictBranchParents = new Set<string>();
-  const attachedMergedBranchParents = new Set<string>();
-  const attachedActionFailureBranchParents = new Set<string>();
-  const attachedManualBranchParents = new Set<string>();
-  const attachedFailureBranchParents = new Set<string>();
   const sideStartX = layout.mainX + layout.stepWidth + layout.horizontalGap;
 
   let currentY = layout.startY;
   let prevMainNodeId: string | null = null;
-  let nextBranchIndex = 0;
-  let nextConflictBranchIndex = 0;
-  let nextMergedBranchIndex = 0;
-  let nextActionFailureBranchIndex = 0;
-  let nextManualBranchIndex = 0;
 
   if (isRecord(task)) {
     const startNodeId = reserveNodeId(START_NODE_ID, START_NODE_ID, usedIds);
-    const issueKey =
-      typeof task.issue_key === "string" ? task.issue_key.trim() : "";
-    const issueSummary =
-      typeof task.issue_summary === "string" ? task.issue_summary.trim() : "";
-    const issueProvider =
-      typeof task.issue_provider === "string" ? task.issue_provider.trim() : "";
-
     nodes.push({
       id: startNodeId,
       type: TIMELINE_NODE_TYPE.START,
       position: { x: layout.mainX, y: currentY },
       width: layout.startWidth,
       height: layout.startHeight,
-      data: {
-        task,
-        issueKey,
-        issueSummary,
-        issueProvider,
-      },
+      zIndex: 2,
+      data: buildStartNodeData(task),
     });
-
     prevMainNodeId = startNodeId;
     currentY += layout.startHeight + layout.verticalGap;
   }
@@ -1224,6 +1379,7 @@ export function layoutTimelineGraph(
       position: { x: layout.mainX, y: currentY },
       width: layout.stepWidth,
       height: stepNodeHeight,
+      zIndex: 2,
       data: {
         step,
         stepKey: stepNodeId,
@@ -1247,85 +1403,41 @@ export function layoutTimelineGraph(
     let rowBottomY = currentY + stepNodeHeight;
     let sideCursorY = currentY;
 
-    const notifyStep = slackByParent[stepKey];
-    if (isRecord(notifyStep)) {
-      const notifyNodeId = reserveNodeId(
-        notifyStep.step_key,
-        `${stepNodeId}_notify`,
+    const slackStep = isRecord(slackByParent[stepKey])
+      ? slackByParent[stepKey]
+      : null;
+    const issueStep = isRecord(issueUpdateByParent[stepKey])
+      ? issueUpdateByParent[stepKey]
+      : null;
+    if (slackStep || issueStep) {
+      appendSidekickNodesAndEdges({
+        parentNodeId: stepNodeId,
+        parentX: layout.mainX,
+        parentY: sideCursorY,
+        stepWidth: layout.stepWidth,
+        slackStep,
+        issueUpdateStep: issueStep,
+        layout,
         usedIds,
-      );
-
-      nodes.push({
-        id: notifyNodeId,
-        type: TIMELINE_NODE_TYPE.SLACK_NOTIFICATION,
-        position: { x: sideStartX, y: sideCursorY },
-        width: layout.notifyWidth,
-        height: layout.notifyHeight,
-        data: {
-          step: notifyStep,
-          stepKey: notifyNodeId,
-          parentStepKey: stepNodeId,
-        },
+        nodes,
+        edges,
       });
-
-      edges.push(
-        createEdge({
-          source: stepNodeId,
-          target: notifyNodeId,
-          type: TIMELINE_EDGE_TYPE.NOTIFICATION,
-          animated: notifyStep.status === STEP_STATUS.IN_PROGRESS,
-        }),
+      const sidekickDims = computeSidekickBlockDimensions(
+        slackStep,
+        issueStep,
+        layout,
       );
-
-      const notifyBottomY = sideCursorY + layout.notifyHeight;
-      rowBottomY = Math.max(rowBottomY, notifyBottomY);
-      sideCursorY = notifyBottomY + layout.branchVerticalGap;
+      const sideBottomY = sideCursorY + sidekickDims.totalHeight;
+      rowBottomY = Math.max(rowBottomY, sideBottomY);
+      sideCursorY = sideBottomY + layout.branchVerticalGap;
     }
 
-    const issueUpdateStep = issueUpdateByParent[stepKey];
-    if (isRecord(issueUpdateStep)) {
-      const issueUpdateNodeId = reserveNodeId(
-        issueUpdateStep.step_key,
-        `${stepNodeId}_issue_update`,
-        usedIds,
-      );
-
-      nodes.push({
-        id: issueUpdateNodeId,
-        type: TIMELINE_NODE_TYPE.ISSUE_UPDATE,
-        position: { x: sideStartX, y: sideCursorY },
-        width: layout.notifyWidth,
-        height: layout.notifyHeight,
-        data: {
-          step: issueUpdateStep,
-          stepKey: issueUpdateNodeId,
-          parentStepKey: stepNodeId,
-        },
-      });
-
-      edges.push(
-        createEdge({
-          source: stepNodeId,
-          target: issueUpdateNodeId,
-          type: TIMELINE_EDGE_TYPE.NOTIFICATION,
-          animated: issueUpdateStep.status === STEP_STATUS.IN_PROGRESS,
-        }),
-      );
-
-      const issueUpdateBottomY = sideCursorY + layout.notifyHeight;
-      rowBottomY = Math.max(rowBottomY, issueUpdateBottomY);
-      sideCursorY = issueUpdateBottomY + layout.branchVerticalGap;
-    }
-
-    const attachedBranches = Array.isArray(branchesByParent[stepKey])
-      ? branchesByParent[stepKey]
-      : [];
+    const attachedBranches = legacyBranchesByParent[stepKey] ?? [];
     if (attachedBranches.length > 0) {
       attachedBranchParents.add(stepKey);
       for (const branch of attachedBranches) {
-        const result = layoutReviewBranch({
+        const result = layoutLegacyBranch({
           branch,
-          branchIndex: nextBranchIndex,
           parentId: stepNodeId,
           startX: sideStartX,
           startY: sideCursorY,
@@ -1333,143 +1445,6 @@ export function layoutTimelineGraph(
           telemetryByStep: safeTelemetry,
           usedIds,
         });
-        if (result.nodes.length > 0) {
-          nextBranchIndex += 1;
-          nodes.push(...result.nodes);
-          edges.push(...result.edges);
-          rowBottomY = Math.max(rowBottomY, result.bottomY);
-          sideCursorY = result.bottomY + layout.branchVerticalGap;
-        }
-      }
-    }
-
-    const attachedConflictBranches = Array.isArray(
-      conflictBranchesByParent[stepKey],
-    )
-      ? conflictBranchesByParent[stepKey]
-      : [];
-    if (attachedConflictBranches.length > 0) {
-      attachedConflictBranchParents.add(stepKey);
-      for (const branch of attachedConflictBranches) {
-        const result = layoutConflictBranch({
-          branch,
-          branchIndex: nextConflictBranchIndex,
-          parentId: stepNodeId,
-          startX: sideStartX,
-          startY: sideCursorY,
-          layout,
-          telemetryByStep: safeTelemetry,
-          usedIds,
-        });
-        if (result.nodes.length > 0) {
-          nextConflictBranchIndex += 1;
-          nodes.push(...result.nodes);
-          edges.push(...result.edges);
-          rowBottomY = Math.max(rowBottomY, result.bottomY);
-          sideCursorY = result.bottomY + layout.branchVerticalGap;
-        }
-      }
-    }
-
-    const attachedMergedBranches = Array.isArray(
-      mergedBranchesByParent[stepKey],
-    )
-      ? mergedBranchesByParent[stepKey]
-      : [];
-    if (attachedMergedBranches.length > 0) {
-      attachedMergedBranchParents.add(stepKey);
-      for (const branch of attachedMergedBranches) {
-        const result = layoutMergedBranch({
-          branch,
-          branchIndex: nextMergedBranchIndex,
-          parentId: stepNodeId,
-          startX: sideStartX,
-          startY: sideCursorY,
-          layout,
-          telemetryByStep: safeTelemetry,
-          usedIds,
-        });
-        if (result.nodes.length > 0) {
-          nextMergedBranchIndex += 1;
-          nodes.push(...result.nodes);
-          edges.push(...result.edges);
-          rowBottomY = Math.max(rowBottomY, result.bottomY);
-          sideCursorY = result.bottomY + layout.branchVerticalGap;
-        }
-      }
-    }
-
-    const attachedActionFailureBranches = Array.isArray(
-      actionFailureBranchesByParent[stepKey],
-    )
-      ? actionFailureBranchesByParent[stepKey]
-      : [];
-    if (attachedActionFailureBranches.length > 0) {
-      attachedActionFailureBranchParents.add(stepKey);
-      for (const branch of attachedActionFailureBranches) {
-        const result = layoutActionFailureBranch({
-          branch,
-          branchIndex: nextActionFailureBranchIndex,
-          parentId: stepNodeId,
-          startX: sideStartX,
-          startY: sideCursorY,
-          layout,
-          telemetryByStep: safeTelemetry,
-          usedIds,
-        });
-        if (result.nodes.length > 0) {
-          nextActionFailureBranchIndex += 1;
-          nodes.push(...result.nodes);
-          edges.push(...result.edges);
-          rowBottomY = Math.max(rowBottomY, result.bottomY);
-          sideCursorY = result.bottomY + layout.branchVerticalGap;
-        }
-      }
-    }
-
-    const attachedManualBranches = Array.isArray(
-      manualBranchesByParent[stepKey],
-    )
-      ? manualBranchesByParent[stepKey]
-      : [];
-    if (attachedManualBranches.length > 0) {
-      attachedManualBranchParents.add(stepKey);
-      for (const branch of attachedManualBranches) {
-        const result = layoutManualBranch({
-          branch,
-          branchIndex: nextManualBranchIndex,
-          parentId: stepNodeId,
-          startX: sideStartX,
-          startY: sideCursorY,
-          layout,
-          telemetryByStep: safeTelemetry,
-          usedIds,
-        });
-        if (result.nodes.length > 0) {
-          nextManualBranchIndex += 1;
-          nodes.push(...result.nodes);
-          edges.push(...result.edges);
-          rowBottomY = Math.max(rowBottomY, result.bottomY);
-          sideCursorY = result.bottomY + layout.branchVerticalGap;
-        }
-      }
-    }
-
-    const attachedFailureBranch = isRecord(failureBranchesByParent[stepKey])
-      ? failureBranchesByParent[stepKey]
-      : null;
-    if (attachedFailureBranch) {
-      attachedFailureBranchParents.add(stepKey);
-      const result = layoutFailureBranch({
-        branch: attachedFailureBranch,
-        parentId: stepNodeId,
-        startX: sideStartX,
-        startY: sideCursorY,
-        layout,
-        telemetryByStep: safeTelemetry,
-        usedIds,
-      });
-      if (result.nodes.length > 0) {
         nodes.push(...result.nodes);
         edges.push(...result.edges);
         rowBottomY = Math.max(rowBottomY, result.bottomY);
@@ -1477,56 +1452,15 @@ export function layoutTimelineGraph(
       }
     }
 
-    const configuredManualSubWorkflows = Array.isArray(
-      manualSubWorkflowsByParent[stepKey],
-    )
-      ? manualSubWorkflowsByParent[stepKey]
-      : [];
-    if (isPrStep && configuredManualSubWorkflows.length > 0) {
-      const triggerNodeId = reserveNodeId(
-        `manual_trigger:${stepNodeId}`,
-        `manual_trigger:${stepKey}`,
-        usedIds,
-      );
-      const triggerY =
-        sideCursorY === currentY
-          ? currentY +
-            Math.round((stepNodeHeight - layout.manualTriggerSize) / 2)
-          : sideCursorY;
-      nodes.push({
-        id: triggerNodeId,
-        type: TIMELINE_NODE_TYPE.MANUAL_TRIGGER,
-        position: { x: sideStartX, y: triggerY },
-        width: layout.manualTriggerSize,
-        height: layout.manualTriggerSize,
-        data: {
-          parentStepKey: stepKey,
-          manualSubWorkflows: configuredManualSubWorkflows,
-        },
-      });
-      edges.push(
-        createEdge({
-          source: stepNodeId,
-          target: triggerNodeId,
-          type: TIMELINE_EDGE_TYPE.MANUAL_TRIGGER,
-        }),
-      );
-      const triggerBottomY = triggerY + layout.manualTriggerSize;
-      rowBottomY = Math.max(rowBottomY, triggerBottomY);
-    }
-
     prevMainNodeId = stepNodeId;
     currentY = rowBottomY + layout.verticalGap;
   }
 
-  for (const [parentKey, branches] of Object.entries(branchesByParent)) {
-    if (attachedBranchParents.has(parentKey) || !Array.isArray(branches)) {
-      continue;
-    }
+  for (const [parentKey, branches] of Object.entries(legacyBranchesByParent)) {
+    if (attachedBranchParents.has(parentKey)) continue;
     for (const branch of branches) {
-      const result = layoutReviewBranch({
+      const result = layoutLegacyBranch({
         branch,
-        branchIndex: nextBranchIndex,
         parentId: null,
         startX: sideStartX,
         startY: currentY,
@@ -1534,117 +1468,9 @@ export function layoutTimelineGraph(
         telemetryByStep: safeTelemetry,
         usedIds,
       });
-      if (result.nodes.length > 0) {
-        nextBranchIndex += 1;
-        nodes.push(...result.nodes);
-        edges.push(...result.edges);
-        currentY = result.bottomY + layout.verticalGap;
-      }
-    }
-  }
-
-  for (const [parentKey, branch] of Object.entries(failureBranchesByParent)) {
-    if (attachedFailureBranchParents.has(parentKey) || !isRecord(branch)) {
-      continue;
-    }
-    const result = layoutFailureBranch({
-      branch,
-      parentId: null,
-      startX: sideStartX,
-      startY: currentY,
-      layout,
-      telemetryByStep: safeTelemetry,
-      usedIds,
-    });
-    if (result.nodes.length > 0) {
       nodes.push(...result.nodes);
       edges.push(...result.edges);
       currentY = result.bottomY + layout.verticalGap;
-    }
-  }
-
-  for (const [parentKey, branches] of Object.entries(
-    conflictBranchesByParent,
-  )) {
-    if (
-      attachedConflictBranchParents.has(parentKey) ||
-      !Array.isArray(branches)
-    ) {
-      continue;
-    }
-    for (const branch of branches) {
-      const result = layoutConflictBranch({
-        branch,
-        branchIndex: nextConflictBranchIndex,
-        parentId: null,
-        startX: sideStartX,
-        startY: currentY,
-        layout,
-        telemetryByStep: safeTelemetry,
-        usedIds,
-      });
-      if (result.nodes.length > 0) {
-        nextConflictBranchIndex += 1;
-        nodes.push(...result.nodes);
-        edges.push(...result.edges);
-        currentY = result.bottomY + layout.verticalGap;
-      }
-    }
-  }
-
-  for (const [parentKey, branches] of Object.entries(mergedBranchesByParent)) {
-    if (
-      attachedMergedBranchParents.has(parentKey) ||
-      !Array.isArray(branches)
-    ) {
-      continue;
-    }
-    for (const branch of branches) {
-      const result = layoutMergedBranch({
-        branch,
-        branchIndex: nextMergedBranchIndex,
-        parentId: null,
-        startX: sideStartX,
-        startY: currentY,
-        layout,
-        telemetryByStep: safeTelemetry,
-        usedIds,
-      });
-      if (result.nodes.length > 0) {
-        nextMergedBranchIndex += 1;
-        nodes.push(...result.nodes);
-        edges.push(...result.edges);
-        currentY = result.bottomY + layout.verticalGap;
-      }
-    }
-  }
-
-  for (const [parentKey, branches] of Object.entries(
-    actionFailureBranchesByParent,
-  )) {
-    if (
-      attachedActionFailureBranchParents.has(parentKey) ||
-      !Array.isArray(branches)
-    ) {
-      continue;
-    }
-    for (const branch of branches) {
-      const result = layoutActionFailureBranch({
-        branch,
-        branchIndex: nextActionFailureBranchIndex,
-        parentId: null,
-        startX: sideStartX,
-        startY: currentY,
-        layout,
-        telemetryByStep: safeTelemetry,
-        usedIds,
-      });
-      if (result.nodes.length > 0) {
-        nextActionFailureBranchIndex += 1;
-        nodes.push(...result.nodes);
-        edges.push(...result.edges);
-        currentY = result.bottomY + layout.verticalGap;
-      }
     }
   }
 
@@ -1660,13 +1486,13 @@ export function layoutTimelineGraph(
       position: { x: layout.mainX, y: currentY },
       width: layout.archiveWidth,
       height: layout.archiveHeight,
+      zIndex: 2,
       data: {
         task: isRecord(task) ? task : null,
         isArchived: Boolean(model.isArchived),
         isPrMerged: Boolean(model.isPrMerged),
       },
     });
-
     if (prevMainNodeId) {
       edges.push(
         createEdge({
@@ -1683,6 +1509,42 @@ export function layoutTimelineGraph(
     edges,
     bounds: computeGraphBounds(nodes),
   };
+}
+
+/**
+ * Maps `deriveTimelineModel` output into positioned graph nodes and event-labeled edges.
+ */
+export function layoutTimelineGraph(
+  model: Partial<TimelineModel> | Record<string, unknown> | null | undefined,
+  options: LayoutTimelineGraphOptions | null | undefined = {},
+): TimelineGraphResult {
+  if (!isRecord(model)) {
+    return {
+      nodes: [],
+      edges: [],
+      bounds: { width: 0, height: 0 },
+    };
+  }
+
+  const safeOptions = isRecord(options) ? options : {};
+  const task = isRecord(safeOptions.task) ? safeOptions.task : null;
+  const safeTelemetry = isRecord(safeOptions.telemetryByStep)
+    ? safeOptions.telemetryByStep
+    : {};
+  const layout = normalizeLayoutConfig(
+    safeOptions.layout as Partial<TimelineGraphLayout> | null | undefined,
+  );
+
+  if (isRecord(model.unifiedWorkflow)) {
+    return layoutUnifiedWorkflowGraph({
+      model: model as TimelineModel,
+      unified: model.unifiedWorkflow as TimelineUnifiedWorkflowModel,
+      task,
+      layout,
+    });
+  }
+
+  return layoutLegacyTimelineGraph(model, task, safeTelemetry, layout);
 }
 
 /**

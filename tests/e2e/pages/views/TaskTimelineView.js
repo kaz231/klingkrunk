@@ -50,9 +50,9 @@ export class TaskTimelineView {
       name: "Retry from here",
       exact: true,
     });
-    this.reviewBranches = this.main.getByTestId("review-sub-workflow-branch");
-    this.failureBranches = this.main.getByTestId("failure-sub-workflow-branch");
-    this.failureSubSteps = this.main.getByTestId("timeline-failure-sub-step");
+    this.loopGroups = this.main.getByTestId("timeline-loop-group");
+    this.endNodes = this.main.getByTestId("timeline-end-node");
+    this.edgeLabels = this.main.getByTestId("timeline-edge-label");
     this.prSummary = this.main.getByTestId("timeline-pr-summary");
     this.prChecksBadge = this.main.getByTestId("pr-checks-badge");
     this.prReviewBadge = this.main.getByTestId("pr-review-badge");
@@ -81,55 +81,36 @@ export class TaskTimelineView {
     );
   }
 
-  reviewBranch(index) {
-    return this.reviewBranches.nth(index);
+  loopGroup(index = 0) {
+    return this.loopGroups.nth(index);
   }
 
-  reviewBranchStep(branchIndex) {
-    return this.reviewBranch(branchIndex).getByTestId("timeline-review-step");
-  }
-
-  reviewBranchSubSteps(branchIndex) {
+  loopGroupByKey(groupKey) {
     return this.main.locator(
-      `[data-testid="timeline-sub-workflow-step"][data-review-branch-index="${branchIndex}"]`,
+      `[data-testid="timeline-loop-group"][data-loop-group-key="${groupKey}"]`,
     );
   }
 
-  reviewBranchType(branchIndex) {
-    return this.reviewBranch(branchIndex).getByTestId("review-step-type");
+  loopGroupHeader(index = 0) {
+    return this.loopGroup(index).getByTestId("timeline-loop-group-header");
   }
 
-  reviewBranchCommentCount(branchIndex) {
-    return this.reviewBranch(branchIndex).getByTestId(
-      "review-step-comment-count",
+  loopGroupIterationCount(index = 0) {
+    return this.loopGroup(index).getByTestId("loop-group-iteration-count");
+  }
+
+  loopGroupExitStatus(index = 0) {
+    return this.loopGroup(index).getByTestId("loop-group-exit-status");
+  }
+
+  endNode(nodeKey) {
+    return this.main.locator(
+      `[data-testid="timeline-end-node"][data-node-key="${nodeKey}"]`,
     );
   }
 
-  reviewBranchDuration(branchIndex) {
-    return this.reviewBranch(branchIndex).getByTestId("sub-workflow-duration");
-  }
-
-  reviewBranchCost(branchIndex) {
-    return this.reviewBranch(branchIndex).getByTestId("sub-workflow-cost");
-  }
-
-  failureBranch(index = 0) {
-    return this.failureBranches.nth(index);
-  }
-
-  failureBranchTryCount(index = 0) {
-    return this.failureBranch(index).getByTestId(
-      "failure-sub-workflow-try-count",
-    );
-  }
-
-  failureBranchStep(index = 0) {
-    return this.failureBranch(index).getByTestId("timeline-failure-step");
-  }
-
-  async openReviewBranchDetails(branchIndex) {
-    await this.waitForLayoutSettled();
-    await this.reviewBranchStep(branchIndex).click();
+  stepAttemptBadge(stepKey) {
+    return this.stepByKey(stepKey).getByTestId("step-attempt-badge");
   }
 
   stepByKey(stepKey) {

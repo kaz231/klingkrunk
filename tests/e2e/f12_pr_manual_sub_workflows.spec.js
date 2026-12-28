@@ -98,7 +98,7 @@ test.describe("F12 — PR Manual Sub-Workflows", () => {
     );
   });
 
-  test("triggers a manual sub-workflow from the task timeline play button with prompt validation", async ({
+  test("does not render manual sub-workflow trigger UI on the task timeline", async ({
     app,
   }) => {
     const baseSteps = createTaskSteps(1).map((step) =>
@@ -126,21 +126,6 @@ test.describe("F12 — PR Manual Sub-Workflows", () => {
                     },
                   ],
                 },
-                {
-                  id: "add_tests",
-                  name: "Add Tests",
-                  steps: [
-                    {
-                      step_type: "ai_agent",
-                      label: "Write Tests",
-                      config: {
-                        agent: "claude",
-                        permission_mode: "default",
-                        prompt: "Write tests for: {prompt}",
-                      },
-                    },
-                  ],
-                },
               ],
             }),
           }
@@ -152,41 +137,15 @@ test.describe("F12 — PR Manual Sub-Workflows", () => {
     });
     await app.boot(seed);
 
-    const playButton = app.page.getByTestId("timeline-manual-trigger-button");
-    await expect(playButton).toBeVisible();
-    await playButton.click();
-
-    const dialog = app.page.getByTestId("manual-sub-workflow-dialog");
-    await expect(dialog).toBeVisible();
-
-    // Empty prompt blocks submission with validation error
-    await app.page.getByTestId("manual-sub-workflow-submit").click();
+    await expect(app.timeline.heading).toBeVisible();
     await expect(
-      app.page.getByTestId("manual-sub-workflow-prompt-error"),
-    ).toBeVisible();
-    expect(await app.getCalls("trigger_manual_sub_workflow")).toHaveLength(0);
-
-    // Select sub-workflow, fill prompt, and submit
-    await app.page
-      .getByTestId("manual-sub-workflow-select")
-      .selectOption("add_tests");
-    await app.page
-      .getByTestId("manual-sub-workflow-prompt")
-      .fill("Cover empty prompt validation");
-    await app.page.getByTestId("manual-sub-workflow-submit").click();
-
-    await expect(dialog).toBeHidden();
-    const calls = await app.getCalls("trigger_manual_sub_workflow");
-    expect(calls).toHaveLength(1);
-    expect(calls[0].args).toEqual({
-      taskId: 1,
-      stepKey: "workflow_step_2",
-      subWorkflowId: "add_tests",
-      prompt: "Cover empty prompt validation",
-    });
-
+      app.page.getByTestId("timeline-manual-trigger-node"),
+    ).toHaveCount(0);
     await expect(
-      app.page.getByTestId("manual-sub-workflow-branch"),
-    ).toBeVisible();
+      app.page.getByTestId("timeline-manual-trigger-button"),
+    ).toHaveCount(0);
+    await expect(
+      app.page.getByTestId("manual-sub-workflow-dialog"),
+    ).toHaveCount(0);
   });
 });
