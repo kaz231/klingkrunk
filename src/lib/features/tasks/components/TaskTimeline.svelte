@@ -22,25 +22,14 @@
     type AgentApprovalResolvePayload,
   } from "./timeline/AgentApprovalDialog.svelte";
   import TimelineArchiveStep from "./timeline/TimelineArchiveStep.svelte";
-  import TimelineConflictEntryNode from "./timeline/TimelineConflictEntryNode.svelte";
+  import TimelineEndNode from "./timeline/TimelineEndNode.svelte";
+  import TimelineEventEdge from "./timeline/TimelineEventEdge.svelte";
   import TimelineIssueUpdateNode from "./timeline/TimelineIssueUpdateNode.svelte";
-  import {
-    setTimelineFlowContext,
-    type ManualSubWorkflowDialogTarget,
-  } from "./timeline/timelineFlowContext.js";
-  import TimelineFailureEntryNode from "./timeline/TimelineFailureEntryNode.svelte";
-  import TimelineManualEntryNode from "./timeline/TimelineManualEntryNode.svelte";
-  import TimelineManualTriggerNode from "./timeline/TimelineManualTriggerNode.svelte";
-  import TimelineMergedEntryNode from "./timeline/TimelineMergedEntryNode.svelte";
-  import TimelineActionFailureEntryNode from "./timeline/TimelineActionFailureEntryNode.svelte";
-  import TimelineReviewEntryNode from "./timeline/TimelineReviewEntryNode.svelte";
-  import TimelineReviewStepNode from "./timeline/TimelineReviewStepNode.svelte";
+  import { setTimelineFlowContext } from "./timeline/timelineFlowContext.js";
+  import TimelineLoopGroupNode from "./timeline/TimelineLoopGroupNode.svelte";
   import TimelineSlackNode from "./timeline/TimelineSlackNode.svelte";
   import TimelineStartNode from "./timeline/TimelineStartNode.svelte";
   import TimelineStepCard from "./timeline/TimelineStepCard.svelte";
-  import TriggerManualSubWorkflowDialog, {
-    type ManualSubWorkflowSubmitPayload,
-  } from "./timeline/TriggerManualSubWorkflowDialog.svelte";
   import type { TimelineStepLike, TimelineTelemetryLike } from "../timeline.js";
   import {
     buildTimelineGraph,
@@ -55,33 +44,15 @@
     [TIMELINE_NODE_TYPE.STEP]: TimelineStepCard,
     [TIMELINE_NODE_TYPE.SLACK_NOTIFICATION]: TimelineSlackNode,
     [TIMELINE_NODE_TYPE.ISSUE_UPDATE]: TimelineIssueUpdateNode,
-    [TIMELINE_NODE_TYPE.REVIEW_ENTRY]: TimelineReviewEntryNode,
-    [TIMELINE_NODE_TYPE.REVIEW_STEP]: TimelineReviewStepNode,
-    [TIMELINE_NODE_TYPE.CONFLICT_ENTRY]: TimelineConflictEntryNode,
-    [TIMELINE_NODE_TYPE.MERGED_ENTRY]: TimelineMergedEntryNode,
-    [TIMELINE_NODE_TYPE.ACTION_FAILURE_ENTRY]: TimelineActionFailureEntryNode,
-    [TIMELINE_NODE_TYPE.MANUAL_TRIGGER]: TimelineManualTriggerNode,
-    [TIMELINE_NODE_TYPE.MANUAL_ENTRY]: TimelineManualEntryNode,
-    [TIMELINE_NODE_TYPE.FAILURE_ENTRY]: TimelineFailureEntryNode,
+    [TIMELINE_NODE_TYPE.LOOP_GROUP]: TimelineLoopGroupNode,
+    [TIMELINE_NODE_TYPE.END]: TimelineEndNode,
     [TIMELINE_NODE_TYPE.ARCHIVE]: TimelineArchiveStep,
   } as unknown as NodeTypes;
 
   const EDGE_TYPES: EdgeTypes = {
     [TIMELINE_EDGE_TYPE.SEQUENCE]: SmoothStepEdge,
+    [TIMELINE_EDGE_TYPE.EVENT]: TimelineEventEdge,
     [TIMELINE_EDGE_TYPE.NOTIFICATION]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.REVIEW_BRANCH]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.CONFLICT_BRANCH]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.CONFLICT_SEQUENCE]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.MERGED_BRANCH]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.MERGED_SEQUENCE]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.ACTION_FAILURE_BRANCH]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.ACTION_FAILURE_SEQUENCE]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.MANUAL_TRIGGER]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.MANUAL_BRANCH]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.MANUAL_SEQUENCE]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.FAILURE_BRANCH]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.FAILURE_SEQUENCE]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.ARCHIVE]: SmoothStepEdge,
   } as unknown as EdgeTypes;
 
@@ -89,10 +60,6 @@
     padding: 0.16,
     maxZoom: 1,
   };
-
-  interface TriggerManualSubWorkflowPayload extends ManualSubWorkflowSubmitPayload {
-    stepKey: string;
-  }
 
   interface TaskTimelineProps {
     task?: Task | null;
@@ -117,9 +84,6 @@
     onRetryWorkflow?: (stepKey?: string | null) => void;
     onRetrySlackNotification?: (stepKey: string) => void;
     onRetryIssueUpdate?: (stepKey: string) => void;
-    onTriggerManualSubWorkflow?: (
-      payload: TriggerManualSubWorkflowPayload,
-    ) => Promise<void> | void;
     onResolveApproval?: (
       requestId: string,
       decision: AgentApprovalResolvePayload["decision"],
@@ -150,16 +114,11 @@
     onRetryWorkflow,
     onRetrySlackNotification,
     onRetryIssueUpdate,
-    onTriggerManualSubWorkflow,
     onResolveApproval,
     onRefreshPr,
     archiving = false,
     onArchiveAndRemoveWorktree,
   }: TaskTimelineProps = $props();
-
-  let manualDialogTarget = $state<ManualSubWorkflowDialogTarget | null>(null);
-  let manualSubmitting = $state(false);
-  let manualSubmitError = $state("");
 
   let activeApprovalDialog = $state<AgentApprovalEvent | null>(null);
   let approvalSubmitting = $state(false);
@@ -194,28 +153,6 @@
     }
   }
 
-  async function handleSubmitManualSubWorkflow({
-    subWorkflowId,
-    prompt,
-  }: ManualSubWorkflowSubmitPayload) {
-    if (!manualDialogTarget || !onTriggerManualSubWorkflow || manualSubmitting)
-      return;
-    manualSubmitting = true;
-    manualSubmitError = "";
-    try {
-      await onTriggerManualSubWorkflow({
-        stepKey: manualDialogTarget.stepKey,
-        subWorkflowId,
-        prompt,
-      });
-      manualDialogTarget = null;
-    } catch (err) {
-      manualSubmitError = String(err);
-    } finally {
-      manualSubmitting = false;
-    }
-  }
-
   let graph = $derived(
     buildTimelineGraph({
       task,
@@ -234,10 +171,11 @@
   let nodeIdsKey = $derived(flowNodes.map((node) => node.id).join("|"));
 
   $effect.pre(() => {
-    flowNodes = graph.nodes.map(({ height, ...node }) => ({
-      ...node,
-      initialHeight: height,
-    })) as unknown as Node[];
+    flowNodes = graph.nodes.map(({ height, ...node }) =>
+      node.type === TIMELINE_NODE_TYPE.LOOP_GROUP
+        ? { ...node, height, initialHeight: height }
+        : { ...node, initialHeight: height },
+    ) as unknown as Node[];
     flowEdges = graph.edges as unknown as Edge[];
   });
 
@@ -295,14 +233,6 @@
     },
     get onRetryIssueUpdate() {
       return onRetryIssueUpdate;
-    },
-    get onOpenManualSubWorkflowDialog() {
-      return onTriggerManualSubWorkflow
-        ? (target: ManualSubWorkflowDialogTarget) => {
-            manualSubmitError = "";
-            manualDialogTarget = target;
-          }
-        : undefined;
     },
     get onRefreshPr() {
       return onRefreshPr;
@@ -421,20 +351,6 @@
     {/key}
   </div>
 
-  <TriggerManualSubWorkflowDialog
-    open={Boolean(manualDialogTarget)}
-    manualSubWorkflows={manualDialogTarget?.manualSubWorkflows ?? []}
-    submitting={manualSubmitting}
-    submitError={manualSubmitError}
-    onClose={() => {
-      if (!manualSubmitting) {
-        manualDialogTarget = null;
-        manualSubmitError = "";
-      }
-    }}
-    onSubmit={handleSubmitManualSubWorkflow}
-  />
-
   <AgentApprovalDialog
     open={Boolean(activeApprovalDialog)}
     approval={activeApprovalDialog}
@@ -477,31 +393,26 @@
     --xy-edge-stroke: var(--ui-accent-notify-border);
   }
 
-  [data-testid="timeline-flow-canvas"] :global(.timeline-edge--review_branch),
   [data-testid="timeline-flow-canvas"]
-    :global(.timeline-edge--review_sequence) {
+    :global(.timeline-edge--event-code_review_assigned),
+  [data-testid="timeline-flow-canvas"]
+    :global(.timeline-edge--event-code_modified) {
     --xy-edge-stroke: var(--ui-accent-info-border);
   }
 
-  [data-testid="timeline-flow-canvas"] :global(.timeline-edge--failure_branch),
+  [data-testid="timeline-flow-canvas"] :global(.timeline-edge--event-failed),
   [data-testid="timeline-flow-canvas"]
-    :global(.timeline-edge--failure_sequence),
-  [data-testid="timeline-flow-canvas"]
-    :global(.timeline-edge--action_failure_branch),
-  [data-testid="timeline-flow-canvas"]
-    :global(.timeline-edge--action_failure_sequence) {
+    :global(.timeline-edge--event-pr_action_failed) {
     --xy-edge-stroke: var(--ui-status-danger-border);
   }
 
-  [data-testid="timeline-flow-canvas"] :global(.timeline-edge--conflict_branch),
   [data-testid="timeline-flow-canvas"]
-    :global(.timeline-edge--conflict_sequence) {
+    :global(.timeline-edge--event-pr_conflict) {
     --xy-edge-stroke: var(--ui-status-warning-border);
   }
 
-  [data-testid="timeline-flow-canvas"] :global(.timeline-edge--merged_branch),
-  [data-testid="timeline-flow-canvas"]
-    :global(.timeline-edge--merged_sequence) {
+  [data-testid="timeline-flow-canvas"] :global(.timeline-edge--event-completed),
+  [data-testid="timeline-flow-canvas"] :global(.timeline-edge--event-merged) {
     --xy-edge-stroke: var(--ui-status-success-border);
   }
 

@@ -1,18 +1,12 @@
 import { getContext, setContext } from "svelte";
 import type { AgentApprovalEvent } from "$lib/features/approvals";
 import type {
-  ManualSubWorkflowDefinition,
   TimelineStepLike,
   TimelineTelemetryLike,
 } from "../../timeline.js";
 import type { PullRequestDetails, Task, TaskStep } from "../../types.js";
 
 const TIMELINE_FLOW_CONTEXT_KEY = Symbol("timeline-flow-context");
-
-export interface ManualSubWorkflowDialogTarget {
-  stepKey: string;
-  manualSubWorkflows: ManualSubWorkflowDefinition[];
-}
 
 export interface TimelineFlowContext {
   readonly task: Task | null | undefined;
@@ -37,9 +31,6 @@ export interface TimelineFlowContext {
   readonly onRetryWorkflow?: (stepKey?: string | null) => void;
   readonly onRetrySlackNotification?: (stepKey: string) => void;
   readonly onRetryIssueUpdate?: (stepKey: string) => void;
-  readonly onOpenManualSubWorkflowDialog?: (
-    target: ManualSubWorkflowDialogTarget,
-  ) => void;
   readonly onRefreshPr?: () => void;
   readonly onArchiveAndRemoveWorktree?: () => void;
   readonly onOpenApprovalDialog?: (approval: AgentApprovalEvent) => void;

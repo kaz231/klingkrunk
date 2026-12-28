@@ -177,17 +177,13 @@ test.describe("F15 — PR GitHub Action Failure Sub-Workflows", () => {
     );
 
     await expect(
-      app.page.getByTestId("action-failure-sub-workflow-branch"),
+      app.timeline.edgeLabels.filter({ hasText: "Action failed" }),
     ).toHaveCount(1);
     await expect(
-      app.page.getByTestId("timeline-action-failure-entry-step"),
+      app.timeline.stepByKey("action_failure_1_step_0"),
     ).toContainText("CI");
 
-    await app.page
-      .locator(
-        '[data-testid="timeline-sub-workflow-step"][data-step-key="action_failure_1_step_1"]',
-      )
-      .click();
+    await app.timeline.stepByKey("action_failure_1_step_1").click();
     await expect(app.drawer.logs.root).toBeVisible();
     await expect(app.drawer.logs.output).toContainText(
       "Fixed failing assertion in test suite.",

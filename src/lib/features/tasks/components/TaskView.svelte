@@ -44,11 +44,6 @@
     onRetryWorkflow?: (stepKey?: string | null) => void;
     onRetrySlackNotification?: (stepKey: string) => void;
     onRetryIssueUpdate?: (stepKey: string) => void;
-    onTriggerManualSubWorkflow?: (payload: {
-      stepKey: string;
-      subWorkflowId: string;
-      prompt: string;
-    }) => Promise<void> | void;
     onResolveApproval?: (
       requestId: string,
       decision: ApprovalDecision,
@@ -85,7 +80,6 @@
     onRetryWorkflow,
     onRetrySlackNotification,
     onRetryIssueUpdate,
-    onTriggerManualSubWorkflow,
     onResolveApproval,
     onRefreshPr,
   }: TaskViewProps = $props();
@@ -177,7 +171,6 @@
         {onRetryWorkflow}
         {onRetrySlackNotification}
         {onRetryIssueUpdate}
-        {onTriggerManualSubWorkflow}
         {onResolveApproval}
         {onRefreshPr}
         {archiving}

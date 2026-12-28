@@ -163,7 +163,7 @@ describe("TaskTimeline", () => {
     expect(onSelectStep).toHaveBeenNthCalledWith(2, slackStep);
   });
 
-  it("renders horizontal PR review sub-workflow branches with comment count, review type, duration, cost, and click selection", async () => {
+  it("renders PR review branch steps via unified TimelineStepCard with Review diff, cost, and click selection", async () => {
     const onSelectStep = vi.fn();
     const prStep = {
       step_key: "workflow_step_1",
@@ -236,37 +236,33 @@ describe("TaskTimeline", () => {
       },
     });
 
-    expect(screen.getByTestId("review-sub-workflow-branch")).toBeTruthy();
-    expect(screen.getByTestId("review-step-type").textContent.trim()).toBe(
-      "request changes",
-    );
-    expect(
-      screen.getByTestId("review-step-comment-count").textContent.trim(),
-    ).toBe("2 comments");
-    expect(screen.getByTestId("sub-workflow-duration").textContent.trim()).toBe(
-      "1m 20s",
-    );
-    expect(screen.getByTestId("sub-workflow-cost").textContent.trim()).toBe(
-      "$0.42",
-    );
+    const reviewCard = container.querySelector(
+      '[data-testid="timeline-step"][data-step-key="review_701_step_0"]',
+    ) as HTMLElement;
+    expect(reviewCard).toBeTruthy();
+    expect(within(reviewCard).getByText("PR Review · @alice")).toBeTruthy();
 
     const aiSubNode = container.querySelector(
-      '[data-testid="timeline-sub-workflow-step"][data-step-key="review_701_step_1"]',
+      '[data-testid="timeline-step"][data-step-key="review_701_step_1"]',
     ) as HTMLElement;
     expect(aiSubNode).toBeTruthy();
-    expect(aiSubNode.querySelector("button")).toBeNull();
+    expect(within(aiSubNode).getByText("$0.42")).toBeTruthy();
 
     const commitSubNode = container.querySelector(
-      '[data-testid="timeline-sub-workflow-step"][data-step-key="review_701_step_2"]',
+      '[data-testid="timeline-step"][data-step-key="review_701_step_2"]',
     ) as HTMLElement;
     expect(commitSubNode).toBeTruthy();
-    const diffBtns = screen.getAllByRole("button", { name: "Diff" });
-    expect(diffBtns).toHaveLength(1);
-    expect(commitSubNode.contains(diffBtns[0])).toBe(true);
-    await fireEvent.click(diffBtns[0]);
+    const reviewBtns = within(commitSubNode).getAllByRole("button", {
+      name: "Review",
+    });
+    expect(reviewBtns).toHaveLength(1);
+    await fireEvent.click(reviewBtns[0]);
     expect(onReviewStep).toHaveBeenCalledWith(commitSubStep);
 
-    await fireEvent.click(screen.getByTestId("timeline-review-step"));
+    const reviewBtn = reviewCard.querySelector(
+      '[role="button"][tabindex="0"]',
+    ) as HTMLElement;
+    await fireEvent.click(reviewBtn);
     expect(onSelectStep).toHaveBeenCalledWith(reviewStep);
   });
 
@@ -330,37 +326,7 @@ describe("TaskTimeline", () => {
     expect(screen.queryByRole("button", { name: "Diff" })).toBeNull();
   });
 
-  it("hides manual trigger node when PR step has no manual sub-workflows", () => {
-    render(TaskTimeline, {
-      props: {
-        task: makeTask({
-          id: 2,
-          worktree_name: "wt-2",
-          worktree_path: "/tmp/wt-2",
-          pr_url: "https://github.com/acme/web/pull/2",
-        }),
-        steps: [
-          {
-            step_key: "workflow_step_1",
-            step_type: "create_pull_request",
-            title: "Create PR",
-            status: "completed",
-            config_json: JSON.stringify({
-              agent: "claude",
-              manual_sub_workflows: [],
-            }),
-          },
-        ],
-        onTriggerManualSubWorkflow: vi.fn(),
-      },
-    });
-
-    expect(screen.queryByTestId("timeline-manual-trigger-node")).toBeNull();
-    expect(screen.queryByTestId("timeline-manual-trigger-button")).toBeNull();
-  });
-
-  it("renders play button for PR step with manual sub-workflows, validates prompt, and submits selected sub-workflow", async () => {
-    const onTriggerManualSubWorkflow = vi.fn().mockResolvedValue(undefined);
+  it("never renders manual sub-workflow trigger nodes or dialogs even when legacy manual config is present", () => {
     render(TaskTimeline, {
       props: {
         task: makeTask({
@@ -383,58 +349,16 @@ describe("TaskTimeline", () => {
                   name: "Fix Lint",
                   steps: [{ step_type: "script", command: "pnpm lint" }],
                 },
-                {
-                  id: "add_tests",
-                  name: "Add Tests",
-                  steps: [
-                    {
-                      step_type: "ai_agent",
-                      config: { agent: "claude", prompt: "{prompt}" },
-                    },
-                  ],
-                },
               ],
             }),
           },
         ],
-        onTriggerManualSubWorkflow,
       },
     });
 
-    const playBtn = screen.getByTestId("timeline-manual-trigger-button");
-    expect(playBtn).toBeTruthy();
-    expect(playBtn.querySelector("svg")).toBeTruthy();
-
-    await fireEvent.click(playBtn);
-
-    const selectEl = screen.getByTestId("manual-sub-workflow-select");
-    const promptEl = screen.getByTestId("manual-sub-workflow-prompt");
-    const submitBtn = screen.getByTestId("manual-sub-workflow-submit");
-
-    // Empty prompt blocks submission and shows a validation error
-    await fireEvent.click(submitBtn);
-    expect(screen.getByTestId("manual-sub-workflow-prompt-error")).toBeTruthy();
-    expect(onTriggerManualSubWorkflow).not.toHaveBeenCalled();
-
-    // Whitespace-only prompt also blocks submission
-    await fireEvent.input(promptEl, { target: { value: "   \n  " } });
-    await fireEvent.click(submitBtn);
-    expect(screen.getByTestId("manual-sub-workflow-prompt-error")).toBeTruthy();
-    expect(onTriggerManualSubWorkflow).not.toHaveBeenCalled();
-
-    // Select second manual sub-workflow, enter valid prompt, and submit
-    await fireEvent.change(selectEl, { target: { value: "add_tests" } });
-    await fireEvent.input(promptEl, {
-      target: { value: "Add edge-case tests for empty prompts" },
-    });
-    expect(screen.queryByTestId("manual-sub-workflow-prompt-error")).toBeNull();
-
-    await fireEvent.click(submitBtn);
-    expect(onTriggerManualSubWorkflow).toHaveBeenCalledWith({
-      stepKey: "workflow_step_1",
-      subWorkflowId: "add_tests",
-      prompt: "Add edge-case tests for empty prompts",
-    });
+    expect(screen.queryByTestId("timeline-manual-trigger-node")).toBeNull();
+    expect(screen.queryByTestId("timeline-manual-trigger-button")).toBeNull();
+    expect(screen.queryByTestId("manual-sub-workflow-dialog")).toBeNull();
   });
 
   it("displays interruption status, reason, and retry actions on interrupted workflow, review, Slack, and issue update steps", async () => {
@@ -558,7 +482,7 @@ describe("TaskTimeline", () => {
     );
 
     const reviewStep = container.querySelector(
-      '[data-testid="timeline-sub-workflow-step"][data-step-key="review_801_step_1"]',
+      '[data-testid="timeline-step"][data-step-key="review_801_step_1"]',
     ) as HTMLElement;
     expect(reviewStep).toBeTruthy();
     expect(within(reviewStep).getByText("Interrupted")).toBeTruthy();
@@ -568,83 +492,231 @@ describe("TaskTimeline", () => {
       ),
     ).toBeTruthy();
     await fireEvent.click(
-      within(reviewStep).getByRole("button", { name: "Retry" }),
+      within(reviewStep).getByRole("button", { name: "Retry from here" }),
     );
     expect(onRetryWorkflow).toHaveBeenCalledWith("review_801_step_1");
   });
 
-  it("renders horizontal failure sub-workflow branch with try count badge and sub-step card", async () => {
+  it("renders unified workflow graph multi-branch fan-out, loop group retries, and reached end nodes", async () => {
     const onSelectStep = vi.fn();
 
-    const scriptStep = {
-      step_key: "workflow_step_1",
-      step_type: "script",
-      title: "Cargo test",
+    const graphStep = {
+      step_key: "workflow_graph",
+      step_type: "workflow_graph",
+      title: "Workflow Graph",
       status: "completed",
-      started_at: "2026-11-28T10:00:00Z",
-      completed_at: "2026-11-28T10:02:00Z",
-    };
-
-    const failureEntry = {
-      step_key: "failure_workflow_step_1_step_0",
-      step_type: "failure_sub_workflow",
-      title: "Failure Sub-Workflow",
-      status: "completed",
-      started_at: "2026-11-28T10:00:20Z",
-      completed_at: "2026-11-28T10:00:25Z",
       config_json: JSON.stringify({
-        parent_step_key: "workflow_step_1",
-        try_count: 2,
-        retry_limit: 3,
-        script_output: "Assertion failed at test_foo",
+        graph: {
+          nodes: [
+            { node_key: "start", node_type: "start" },
+            {
+              node_key: "test",
+              node_type: "script",
+              label: "Cargo test",
+              loop_group_key: "fix_loop",
+            },
+            {
+              node_key: "fix",
+              node_type: "ai_agent",
+              label: "Fix test",
+              loop_group_key: "fix_loop",
+            },
+            {
+              node_key: "branch_a",
+              node_type: "script",
+              label: "Deploy Staging",
+            },
+            {
+              node_key: "branch_b",
+              node_type: "slack_notification",
+              label: "Notify Team",
+            },
+            { node_key: "end_a", node_type: "end", label: "Staged" },
+            { node_key: "end_b", node_type: "end", label: "Notified" },
+          ],
+          edges: [
+            {
+              source_node_key: "start",
+              event: "completed",
+              target_node_key: "test",
+            },
+            {
+              source_node_key: "test",
+              event: "failed",
+              target_node_key: "fix",
+            },
+            {
+              source_node_key: "fix",
+              event: "completed",
+              target_node_key: "test",
+            },
+            {
+              source_node_key: "test",
+              event: "completed",
+              target_node_key: "branch_a",
+            },
+            {
+              source_node_key: "test",
+              event: "completed",
+              target_node_key: "branch_b",
+            },
+            {
+              source_node_key: "branch_a",
+              event: "completed",
+              target_node_key: "end_a",
+            },
+            {
+              source_node_key: "branch_b",
+              event: "completed",
+              target_node_key: "end_b",
+            },
+          ],
+          loop_groups: [
+            {
+              group_key: "fix_loop",
+              label: "Fix Loop",
+              iteration_limit: 3,
+              entry_node_key: "test",
+            },
+          ],
+        },
+        node_step_keys: {
+          test: "workflow_step_3",
+          fix: "workflow_step_2",
+          branch_a: "workflow_step_4",
+          branch_b: "workflow_step_5",
+        },
+        step_node_keys: {
+          workflow_step_1: "test",
+          workflow_step_2: "fix",
+          workflow_step_3: "test",
+          workflow_step_4: "branch_a",
+          workflow_step_5: "branch_b",
+        },
       }),
     };
 
-    const failureSubStep = {
-      step_key: "failure_workflow_step_1_step_1",
-      step_type: "ai_agent",
-      title: "Repair failing test",
+    const loopStep = {
+      step_key: "loop_group_fix_loop",
+      step_type: "loop_group",
+      title: "Fix Loop",
       status: "completed",
-      started_at: "2026-11-28T10:00:25Z",
-      completed_at: "2026-11-28T10:01:05Z",
+      subtitle: "Exited at iteration 2 of 3",
+      started_at: "2026-12-20T10:00:00Z",
+      completed_at: "2026-12-20T10:01:00Z",
     };
+
+    const steps = [
+      graphStep,
+      loopStep,
+      {
+        step_key: "workflow_step_1",
+        step_type: "script",
+        title: "Cargo test",
+        status: "failed",
+        started_at: "2026-12-20T10:00:05Z",
+        completed_at: "2026-12-20T10:00:20Z",
+      },
+      {
+        step_key: "workflow_step_2",
+        step_type: "ai_agent",
+        title: "Fix test",
+        status: "completed",
+        started_at: "2026-12-20T10:00:21Z",
+        completed_at: "2026-12-20T10:00:45Z",
+      },
+      {
+        step_key: "workflow_step_3",
+        step_type: "script",
+        title: "Cargo test",
+        status: "completed",
+        started_at: "2026-12-20T10:00:46Z",
+        completed_at: "2026-12-20T10:01:00Z",
+      },
+      {
+        step_key: "workflow_step_4",
+        step_type: "script",
+        title: "Deploy Staging",
+        status: "completed",
+        started_at: "2026-12-20T10:01:01Z",
+        completed_at: "2026-12-20T10:01:10Z",
+      },
+      {
+        step_key: "workflow_step_5",
+        step_type: "slack_notification",
+        title: "Notify Team",
+        status: "completed",
+        started_at: "2026-12-20T10:01:11Z",
+        completed_at: "2026-12-20T10:01:12Z",
+      },
+    ];
 
     const { container } = render(TaskTimeline, {
       props: {
         task: makeTask(),
-        steps: [scriptStep, failureEntry, failureSubStep],
-        telemetryByStep: {
-          failure_workflow_step_1_step_1: { cost_usd: 0.03 },
-        },
+        steps,
+        telemetryByStep: { workflow_step_2: { cost_usd: 0.22 } },
         onSelectStep,
       },
     });
 
-    const failureBranch = container.querySelector(
-      '[data-testid="failure-sub-workflow-branch"]',
+    const loopGroupEl = container.querySelector(
+      '[data-testid="timeline-loop-group"]',
     ) as HTMLElement;
-    expect(failureBranch).toBeTruthy();
-    expect(failureBranch.getAttribute("data-try-count")).toBe("2");
+    expect(loopGroupEl).toBeTruthy();
     expect(
-      within(failureBranch).getByTestId("failure-sub-workflow-try-count")
-        .textContent,
-    ).toContain("Tries: 2 / 3");
+      within(loopGroupEl).getByTestId("loop-group-iteration-count").textContent,
+    ).toContain("2 / 3 iterations");
     expect(
-      within(failureBranch).getByTestId("failure-sub-workflow-duration")
-        .textContent,
-    ).toContain("40s");
+      within(loopGroupEl).getByTestId("loop-group-exit-status").textContent,
+    ).toContain("Exited");
+    expect(
+      within(loopGroupEl).getByTestId("loop-group-cost").textContent,
+    ).toContain("$0.22");
 
-    const entryButton = within(failureBranch).getByTestId(
-      "timeline-failure-step",
+    await fireEvent.click(
+      within(loopGroupEl).getByTestId("timeline-loop-group-header"),
     );
-    await fireEvent.click(entryButton);
-    expect(onSelectStep).toHaveBeenCalledWith(failureEntry);
+    expect(onSelectStep).toHaveBeenCalledWith(loopStep);
 
-    const subCard = container.querySelector(
-      '[data-testid="timeline-failure-sub-step"]',
+    const attempt1Test = container.querySelector(
+      '[data-testid="timeline-step"][data-step-key="workflow_step_1"]',
     ) as HTMLElement;
-    expect(subCard).toBeTruthy();
-    expect(within(subCard).getByText("Repair failing test")).toBeTruthy();
+    const attempt2Test = container.querySelector(
+      '[data-testid="timeline-step"][data-step-key="workflow_step_3"]',
+    ) as HTMLElement;
+    expect(
+      within(attempt1Test).getByTestId("step-attempt-badge").textContent,
+    ).toContain("Attempt 1");
+    expect(
+      within(attempt2Test).getByTestId("step-attempt-badge").textContent,
+    ).toContain("Attempt 2");
+
+    expect(
+      container.querySelector(
+        '[data-testid="timeline-step"][data-step-key="workflow_step_4"]',
+      ),
+    ).toBeTruthy();
+    expect(
+      container.querySelector(
+        '[data-testid="timeline-step"][data-step-key="workflow_step_5"]',
+      ),
+    ).toBeTruthy();
+
+    const endNodes = container.querySelectorAll(
+      '[data-testid="timeline-end-node"]',
+    );
+    expect(endNodes).toHaveLength(2);
+    expect(
+      container.querySelector(
+        '[data-testid="timeline-end-node"][data-node-key="end_a"]',
+      )?.textContent,
+    ).toContain("Staged");
+    expect(
+      container.querySelector(
+        '[data-testid="timeline-end-node"][data-node-key="end_b"]',
+      )?.textContent,
+    ).toContain("Notified");
   });
 
   it("renders standalone issue_update step as a main timeline card with Retry from here", async () => {
@@ -696,7 +768,7 @@ describe("TaskTimeline", () => {
     ).toBeNull();
   });
 
-  it("renders conflict sub-workflow branch, conflict entry metadata, sub-steps, and mergeability check status", async () => {
+  it("renders conflict sub-workflow branch steps via unified TimelineStepCard", async () => {
     const onSelectStep = vi.fn();
     const prStep = {
       step_key: "workflow_step_1",
@@ -738,26 +810,6 @@ describe("TaskTimeline", () => {
       started_at: "2026-12-01T11:00:42Z",
       completed_at: "2026-12-01T11:00:45Z",
     };
-    const conflictEntryFailed = {
-      step_key: "conflict_2_step_0",
-      step_type: "pr_conflict",
-      title: "Merge Conflict · fff9999",
-      status: "completed",
-      config_json: JSON.stringify({
-        parent_step_key: "workflow_step_1",
-        conflict_run_id: 2,
-        head_sha: "fff99990000",
-        base_branch: "main",
-        pr_number: 42,
-      }),
-    };
-    const mergeCheckFailed = {
-      step_key: "conflict_2_step_1",
-      step_type: "mergeability_check",
-      title: "Check Mergeability",
-      status: "failed",
-      subtitle: "Merge conflicts still present against main",
-    };
 
     const { container } = render(TaskTimeline, {
       props: {
@@ -767,57 +819,37 @@ describe("TaskTimeline", () => {
           worktree_path: "/tmp/wt-42",
           pr_url: "https://github.com/acme/web/pull/42",
         }),
-        steps: [
-          prStep,
-          conflictEntry,
-          resolveStep,
-          mergeCheckSuccess,
-          conflictEntryFailed,
-          mergeCheckFailed,
-        ],
+        steps: [prStep, conflictEntry, resolveStep, mergeCheckSuccess],
         telemetryByStep: { conflict_1_step_1: { cost_usd: 0.33 } },
         onSelectStep,
       },
     });
 
-    const branches = screen.getAllByTestId("conflict-sub-workflow-branch");
-    expect(branches).toHaveLength(2);
-    expect(within(branches[0]).getByText("PR #42")).toBeTruthy();
-    expect(within(branches[0]).getByText("abc1234")).toBeTruthy();
-    expect(within(branches[0]).getByText("Target: main")).toBeTruthy();
-    expect(within(branches[0]).getByText("$0.33")).toBeTruthy();
-    expect(within(branches[0]).getByText("Completed")).toBeTruthy();
-    expect(within(branches[1]).getByText("Failed")).toBeTruthy();
-
-    const successCheck = container.querySelector(
-      '[data-testid="timeline-sub-workflow-step"][data-step-key="conflict_1_step_2"]',
+    const conflictCard = container.querySelector(
+      '[data-testid="timeline-step"][data-step-key="conflict_1_step_0"]',
     ) as HTMLElement;
-    expect(successCheck).toBeTruthy();
-    expect(successCheck.getAttribute("data-step-type")).toBe(
-      "mergeability_check",
-    );
-    expect(successCheck.getAttribute("data-step-status")).toBe("completed");
-    expect(within(successCheck).getByText("Check Mergeability")).toBeTruthy();
-
-    const failedCheck = container.querySelector(
-      '[data-testid="timeline-sub-workflow-step"][data-step-key="conflict_2_step_1"]',
+    const resolveCard = container.querySelector(
+      '[data-testid="timeline-step"][data-step-key="conflict_1_step_1"]',
     ) as HTMLElement;
-    expect(failedCheck).toBeTruthy();
-    expect(failedCheck.getAttribute("data-step-status")).toBe("failed");
+    const checkCard = container.querySelector(
+      '[data-testid="timeline-step"][data-step-key="conflict_1_step_2"]',
+    ) as HTMLElement;
+
+    expect(conflictCard).toBeTruthy();
+    expect(resolveCard).toBeTruthy();
+    expect(within(resolveCard).getByText("$0.33")).toBeTruthy();
+    expect(checkCard).toBeTruthy();
+    expect(checkCard.getAttribute("data-step-type")).toBe("mergeability_check");
 
     await fireEvent.click(
-      screen.getAllByTestId("timeline-conflict-entry-step")[0],
-    );
-    expect(onSelectStep).toHaveBeenCalledWith(conflictEntry);
-
-    await fireEvent.click(
-      container.querySelector(
-        '[data-testid="timeline-sub-workflow-step"][data-step-key="conflict_1_step_1"]',
+      conflictCard.querySelector(
+        '[role="button"][tabindex="0"]',
       ) as HTMLElement,
     );
-    expect(onSelectStep).toHaveBeenCalledWith(resolveStep);
-
-    await fireEvent.click(successCheck);
+    expect(onSelectStep).toHaveBeenCalledWith(conflictEntry);
+    await fireEvent.click(
+      checkCard.querySelector('[role="button"][tabindex="0"]') as HTMLElement,
+    );
     expect(onSelectStep).toHaveBeenCalledWith(mergeCheckSuccess);
   });
 
@@ -974,18 +1006,6 @@ describe("TaskTimeline", () => {
         }),
       },
       {
-        step_key: "manual_600_step_0",
-        step_type: "manual_sub_workflow",
-        title: "Manual check",
-        status: "completed",
-        config_json: JSON.stringify({
-          parent_step_key: "workflow_step_1",
-          sub_workflow_name: "Manual check",
-          prompt: "Check edge cases",
-          triggered_at: "2026-12-01T10:09:00Z",
-        }),
-      },
-      {
         step_key: "failure_workflow_step_1_try_1_step_0",
         step_type: "on_failure",
         title: "Recover from failure",
@@ -1020,32 +1040,33 @@ describe("TaskTimeline", () => {
       },
       {
         stepKey: "review_501_step_0",
-        selector: '[data-testid="timeline-review-step"]',
+        selector:
+          '[data-testid="timeline-step"][data-step-key="review_501_step_0"] [role="button"][tabindex="0"]',
       },
       {
         stepKey: "review_501_step_1",
         selector:
-          '[data-testid="timeline-sub-workflow-step"][data-step-key="review_501_step_1"]',
+          '[data-testid="timeline-step"][data-step-key="review_501_step_1"] [role="button"][tabindex="0"]',
       },
       {
         stepKey: "conflict_700_step_0",
-        selector: '[data-testid="timeline-conflict-entry-step"]',
+        selector:
+          '[data-testid="timeline-step"][data-step-key="conflict_700_step_0"] [role="button"][tabindex="0"]',
       },
       {
         stepKey: "merged_800_step_0",
-        selector: '[data-testid="timeline-merged-entry-step"]',
+        selector:
+          '[data-testid="timeline-step"][data-step-key="merged_800_step_0"] [role="button"][tabindex="0"]',
       },
       {
         stepKey: "action_failure_900_step_0",
-        selector: '[data-testid="timeline-action-failure-entry-step"]',
-      },
-      {
-        stepKey: "manual_600_step_0",
-        selector: '[data-testid="timeline-manual-entry-step"]',
+        selector:
+          '[data-testid="timeline-step"][data-step-key="action_failure_900_step_0"] [role="button"][tabindex="0"]',
       },
       {
         stepKey: "failure_workflow_step_1_try_1_step_0",
-        selector: '[data-testid="timeline-failure-step"]',
+        selector:
+          '[data-testid="timeline-step"][data-step-key="failure_workflow_step_1_try_1_step_0"] [role="button"][tabindex="0"]',
       },
     ];
 

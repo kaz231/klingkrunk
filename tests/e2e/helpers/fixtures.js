@@ -444,6 +444,112 @@ export function createCodingAgents(
   return agents.map((agent) => ({ ...agent }));
 }
 
+function convertLegacyStepsToGraph(workflowId, rawSteps = []) {
+  let nextId = workflowId * 1000 + 1;
+  const makeNode = (nodeKey, nodeType, step = {}) => ({
+    id: step.id ?? nextId++,
+    workflow_id: workflowId,
+    node_key: nodeKey,
+    node_type: nodeType,
+    label: step.label ?? null,
+    command: step.command ?? "",
+    loop_group_key: step.loop_group_key ?? null,
+    start_config: nodeType === "start" ? {} : null,
+    end_config: nodeType === "end" ? {} : null,
+    config: step.config ?? null,
+    github_config: step.github_config ?? null,
+    commit_push_config: step.commit_push_config ?? null,
+    create_pr_config: step.create_pr_config ?? null,
+    update_pr_description_config: step.update_pr_description_config ?? null,
+    js_script_config: step.js_script_config ?? null,
+    js_install_config: step.js_install_config ?? null,
+    makefile_config: step.makefile_config ?? null,
+    slack_notification: step.slack_notification ?? null,
+    issue_update: step.issue_update ?? null,
+    retry_limit: step.retry_limit ?? null,
+  });
+
+  const nodes = [makeNode("start", "start")];
+  const edges = [];
+  const loopGroups = [];
+  let edgeOrder = 0;
+  let prevKey = "start";
+
+  rawSteps.forEach((step, idx) => {
+    const nodeKey = `step_${idx + 1}`;
+    const failureSteps = Array.isArray(step.failure_sub_workflow)
+      ? step.failure_sub_workflow
+      : [];
+    const loopGroupKey = failureSteps.length > 0 ? `loop_${nodeKey}` : null;
+    nodes.push(
+      makeNode(nodeKey, step.step_type, {
+        ...step,
+        loop_group_key: loopGroupKey,
+      }),
+    );
+    edges.push({
+      id: nextId++,
+      workflow_id: workflowId,
+      source_node_key: prevKey,
+      event: "completed",
+      target_node_key: nodeKey,
+      edge_order: edgeOrder++,
+    });
+    if (loopGroupKey) {
+      loopGroups.push({
+        id: nextId++,
+        workflow_id: workflowId,
+        group_key: loopGroupKey,
+        label: step.label ?? null,
+        iteration_limit: step.retry_limit ?? 3,
+        entry_node_key: nodeKey,
+      });
+      let failPrev = nodeKey;
+      let failEvent = "failed";
+      failureSteps.forEach((sub, subIdx) => {
+        const subKey = `${nodeKey}_failure_${subIdx + 1}`;
+        nodes.push(
+          makeNode(subKey, sub.step_type, {
+            ...sub,
+            loop_group_key: loopGroupKey,
+          }),
+        );
+        edges.push({
+          id: nextId++,
+          workflow_id: workflowId,
+          source_node_key: failPrev,
+          event: failEvent,
+          target_node_key: subKey,
+          edge_order: edgeOrder++,
+        });
+        failPrev = subKey;
+        failEvent = "completed";
+      });
+      edges.push({
+        id: nextId++,
+        workflow_id: workflowId,
+        source_node_key: failPrev,
+        event: "completed",
+        target_node_key: nodeKey,
+        edge_order: edgeOrder++,
+      });
+    }
+    prevKey = nodeKey;
+  });
+
+  nodes.push(makeNode("end", "end"));
+  edges.push({
+    id: nextId++,
+    workflow_id: workflowId,
+    source_node_key: prevKey,
+    event: "completed",
+    target_node_key: "end",
+    edge_order: edgeOrder++,
+  });
+
+  return { nodes, edges, loop_groups: loopGroups };
+}
+
 export function createWorkflow(overrides = {}) {
   const workflowId = overrides.id ?? 1;
   const projectId = overrides.project_id ?? 1;
@@ -612,117 +718,13 @@ export function createWorkflow(overrides = {}) {
 
   const { steps: overrideSteps, ...restOverrides } = overrides;
 
-  if (Array.isArray(restOverrides.nodes)) {
-    return {
-      id: workflowId,
-      project_id: projectId,
-      name: "Full Delivery Pipeline",
-      is_default: true,
-      branch_template: "feat/{key}-{title}",
-      base_branch: "main",
-      edges: [],
-      loop_groups: [],
-      updated_at: DEFAULT_TIMESTAMP,
-      created_at: DEFAULT_TIMESTAMP,
-      ...restOverrides,
-    };
-  }
-
-  const sourceSteps = Array.isArray(overrideSteps)
-    ? overrideSteps
-    : defaultSteps;
-
-  const nodes = [
-    {
-      id: workflowId * 1000 + 1,
-      workflow_id: workflowId,
-      node_key: "start",
-      node_type: "start",
-      label: null,
-      command: "",
-      loop_group_key: null,
-      start_config: {},
-      end_config: null,
-      config: null,
-      github_config: null,
-      commit_push_config: null,
-      create_pr_config: null,
-      update_pr_description_config: null,
-      js_script_config: null,
-      js_install_config: null,
-      makefile_config: null,
-      slack_notification: null,
-      issue_update: null,
-      retry_limit: null,
-    },
-    ...sourceSteps.map((s, idx) => ({
-      id: s.id ?? workflowId * 1000 + idx + 2,
-      workflow_id: workflowId,
-      node_key: s.node_key ?? `step_${idx + 1}`,
-      node_type: s.node_type ?? s.step_type ?? "script",
-      label: s.label ?? null,
-      command: s.command ?? "",
-      loop_group_key: s.loop_group_key ?? null,
-      start_config: null,
-      end_config: null,
-      config: s.config ?? null,
-      github_config: s.github_config ?? null,
-      commit_push_config: s.commit_push_config ?? null,
-      create_pr_config: s.create_pr_config ?? null,
-      update_pr_description_config: s.update_pr_description_config ?? null,
-      js_script_config: s.js_script_config ?? null,
-      js_install_config: s.js_install_config ?? null,
-      makefile_config: s.makefile_config ?? null,
-      slack_notification: s.slack_notification ?? null,
-      issue_update: s.issue_update ?? null,
-      retry_limit: s.retry_limit ?? null,
-    })),
-    {
-      id: workflowId * 1000 + sourceSteps.length + 2,
-      workflow_id: workflowId,
-      node_key: "end",
-      node_type: "end",
-      label: null,
-      command: "",
-      loop_group_key: null,
-      start_config: null,
-      end_config: {},
-      config: null,
-      github_config: null,
-      commit_push_config: null,
-      create_pr_config: null,
-      update_pr_description_config: null,
-      js_script_config: null,
-      js_install_config: null,
-      makefile_config: null,
-      slack_notification: null,
-      issue_update: null,
-      retry_limit: null,
-    },
-  ];
-
-  const edges = [];
-  let prevKey = "start";
-  for (let idx = 0; idx < sourceSteps.length; idx += 1) {
-    const targetKey = sourceSteps[idx].node_key ?? `step_${idx + 1}`;
-    edges.push({
-      id: workflowId * 1000 + idx + 1,
-      workflow_id: workflowId,
-      source_node_key: prevKey,
-      event: "completed",
-      target_node_key: targetKey,
-      edge_order: idx + 1,
-    });
-    prevKey = targetKey;
-  }
-  edges.push({
-    id: workflowId * 1000 + sourceSteps.length + 1,
-    workflow_id: workflowId,
-    source_node_key: prevKey,
-    event: "completed",
-    target_node_key: "end",
-    edge_order: sourceSteps.length + 1,
-  });
+  const graph = Array.isArray(restOverrides.nodes)
+    ? {
+        nodes: restOverrides.nodes,
+        edges: restOverrides.edges ?? [],
+        loop_groups: restOverrides.loop_groups ?? [],
+      }
+    : convertLegacyStepsToGraph(workflowId, overrideSteps ?? defaultSteps);
 
   return {
     id: workflowId,
@@ -731,9 +733,7 @@ export function createWorkflow(overrides = {}) {
     is_default: true,
     branch_template: "feat/{key}-{title}",
     base_branch: "main",
-    nodes,
-    edges,
-    loop_groups: [],
+    ...graph,
     updated_at: DEFAULT_TIMESTAMP,
     created_at: DEFAULT_TIMESTAMP,
     ...restOverrides,

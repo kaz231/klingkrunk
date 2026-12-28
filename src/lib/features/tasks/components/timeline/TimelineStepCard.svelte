@@ -49,9 +49,11 @@
     canResumeSession,
     formatSkillsTooltip,
     getResumeSessionMeta,
+    isRetryableWorkflowStepKey,
     isReviewableStep,
     STEP_TYPE_CREATE_PR,
     STEP_TYPE_ISSUE_UPDATE,
+    STEP_TYPE_PR_REVIEW,
     type ResumableCodingAgent,
     type TimelineStepLike,
     type TimelineTelemetryLike,
@@ -68,7 +70,12 @@
   interface StepNodeData {
     step: TimelineStepLike;
     stepKey: string;
+    nodeKey?: string;
     telemetry: TimelineTelemetryLike | null;
+    iterationNumber?: number | null;
+    loopGroupKey?: string | null;
+    loopContainerId?: string | null;
+    prEventStep?: TimelineStepLike | null;
     isWorktree: boolean;
     isPrStep: boolean;
   }
@@ -100,6 +107,15 @@
   );
   let prUrl = $derived(ctx.task?.pr_url ?? safeHttpUrl(step?.subtitle));
   let stepRunId = $derived(formatStepRunId(ctx.task?.id, step?.step_key));
+  let prEventStep = $derived(data.prEventStep ?? null);
+  let canRetryStep = $derived(
+    Boolean(
+      !data.loopContainerId &&
+      ctx.onRetryWorkflow &&
+      isRetryableFailureStatus(step?.status) &&
+      isRetryableWorkflowStepKey(step?.step_key),
+    ),
+  );
   let pendingApproval = $derived(
     step?.status === STEP_STATUS.IN_PROGRESS && stepRunId
       ? (ctx.pendingApprovalsByRunId?.[stepRunId]?.[0] ?? null)
@@ -111,11 +127,22 @@
   class="relative w-full"
   data-testid="timeline-step"
   data-step-key={step.step_key}
+  data-step-type={step.step_type}
+  data-step-status={step.status}
+  data-node-key={data.nodeKey ?? undefined}
+  data-iteration={data.iterationNumber ?? undefined}
 >
   <Handle
     type="target"
     position={Position.Top}
     id={TIMELINE_HANDLE.TOP}
+    isConnectable={false}
+    class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
+  />
+  <Handle
+    type="target"
+    position={Position.Left}
+    id={TIMELINE_HANDLE.LEFT}
     isConnectable={false}
     class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
   />
@@ -216,6 +243,16 @@
           {/if}
           {statusLabel(step.status)}
         </Badge>
+        {#if data.iterationNumber != null}
+          <Badge
+            data-testid="step-attempt-badge"
+            variant={BADGE_VARIANT.NEUTRAL}
+            size={BADGE_SIZE.XS}
+            class="border border-border-default bg-surface-canvas font-ui-mono text-text-secondary"
+          >
+            Attempt {data.iterationNumber}
+          </Badge>
+        {/if}
       </div>
 
       <div class="flex items-center gap-ui-2-5">
@@ -237,7 +274,7 @@
                 ? "Retry"
                 : "Re-run"}
           </Button>
-        {:else if step.step_key?.startsWith("workflow_step_") && isRetryableFailureStatus(step.status) && ctx.onRetryWorkflow}
+        {:else if canRetryStep}
           <Button
             variant={BUTTON_VARIANT.DANGER}
             size={BUTTON_SIZE.SM}
@@ -250,6 +287,23 @@
             class="px-ui-2-5 py-ui-1 text-caption"
           >
             Retry from here
+          </Button>
+        {/if}
+
+        {#if prEventStep}
+          <Button
+            variant={BUTTON_VARIANT.SUBTLE}
+            size={BUTTON_SIZE.SM}
+            data-testid="step-pr-event-button"
+            onclick={(e: MouseEvent) => {
+              e.stopPropagation();
+              ctx.onSelectStep?.(prEventStep);
+            }}
+            class="px-ui-2-5 py-ui-1 text-caption"
+          >
+            {prEventStep.step_type === STEP_TYPE_PR_REVIEW
+              ? "Review details"
+              : "Event details"}
           </Button>
         {/if}
 

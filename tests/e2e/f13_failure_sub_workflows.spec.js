@@ -230,24 +230,26 @@ test.describe("F13 — Script Failure Branches & Retry Limit", () => {
 
     await app.boot(seed);
 
-    await expect(app.timeline.failureBranches).toHaveCount(1);
-    await expect(app.timeline.failureBranchTryCount(0)).toHaveText(
-      "Tries: 2 / 3",
-    );
-    await expect(app.timeline.failureSubSteps).toHaveCount(1);
+    const entryStep = app.timeline.stepByKey("failure_workflow_step_1_step_0");
+    const subStep = app.timeline.stepByKey("failure_workflow_step_1_step_1");
+    await expect(entryStep).toBeVisible();
+    await expect(subStep).toBeVisible();
+    await expect(
+      app.timeline.edgeLabels.filter({ hasText: "Failed" }),
+    ).toHaveCount(1);
 
     const parentBox = await app.timeline
       .stepByKey("workflow_step_1")
       .boundingBox();
-    const entryBox = await app.timeline.failureBranchStep(0).boundingBox();
-    const subBox = await app.timeline.failureSubSteps.first().boundingBox();
+    const entryBox = await entryStep.boundingBox();
+    const subBox = await subStep.boundingBox();
     expect(parentBox).toBeTruthy();
     expect(entryBox).toBeTruthy();
     expect(subBox).toBeTruthy();
     expect(parentBox.x).toBeLessThan(entryBox.x);
     expect(entryBox.x).toBeLessThan(subBox.x);
 
-    await app.timeline.failureBranchStep(0).click();
+    await entryStep.click();
     const meta = app.timeline.sideDrawer.getByTestId(
       "failure-sub-workflow-drawer-meta",
     );
