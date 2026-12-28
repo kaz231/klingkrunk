@@ -83,19 +83,11 @@ test.describe("F12 — PR Manual Sub-Workflows", () => {
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const prStep = createCalls[0].args.steps[0];
-    expect(prStep.create_pr_config.manual_sub_workflows).toHaveLength(2);
-    expect(prStep.create_pr_config.manual_sub_workflows[0].name).toBe(
-      "Fix Lint",
+    const prStep = createCalls[0].args.nodes.find(
+      (n) => n.node_key === "step_1",
     );
-    expect(
-      prStep.create_pr_config.manual_sub_workflows[0].steps.map(
-        (s) => s.step_type,
-      ),
-    ).toEqual(["ai_agent", "commit_push", "update_pr_description"]);
-    expect(prStep.create_pr_config.manual_sub_workflows[1].name).toBe(
-      "Add Tests",
-    );
+    expect(prStep?.node_type).toBe("create_pull_request");
+    expect(prStep?.create_pr_config).not.toHaveProperty("manual_sub_workflows");
   });
 
   test("does not render manual sub-workflow trigger UI on the task timeline", async ({

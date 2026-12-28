@@ -444,9 +444,116 @@ export function createCodingAgents(
   return agents.map((agent) => ({ ...agent }));
 }
 
+function convertLegacyStepsToGraph(workflowId, rawSteps = []) {
+  let nextId = workflowId * 1000 + 1;
+  const makeNode = (nodeKey, nodeType, step = {}) => ({
+    id: step.id ?? nextId++,
+    workflow_id: workflowId,
+    node_key: nodeKey,
+    node_type: nodeType,
+    label: step.label ?? null,
+    command: step.command ?? "",
+    loop_group_key: step.loop_group_key ?? null,
+    start_config: nodeType === "start" ? {} : null,
+    end_config: nodeType === "end" ? {} : null,
+    config: step.config ?? null,
+    github_config: step.github_config ?? null,
+    commit_push_config: step.commit_push_config ?? null,
+    create_pr_config: step.create_pr_config ?? null,
+    update_pr_description_config: step.update_pr_description_config ?? null,
+    js_script_config: step.js_script_config ?? null,
+    js_install_config: step.js_install_config ?? null,
+    makefile_config: step.makefile_config ?? null,
+    slack_notification: step.slack_notification ?? null,
+    issue_update: step.issue_update ?? null,
+    retry_limit: step.retry_limit ?? null,
+  });
+
+  const nodes = [makeNode("start", "start")];
+  const edges = [];
+  const loopGroups = [];
+  let edgeOrder = 0;
+  let prevKey = "start";
+
+  rawSteps.forEach((step, idx) => {
+    const nodeKey = `step_${idx + 1}`;
+    const failureSteps = Array.isArray(step.failure_sub_workflow)
+      ? step.failure_sub_workflow
+      : [];
+    const loopGroupKey = failureSteps.length > 0 ? `loop_${nodeKey}` : null;
+    nodes.push(
+      makeNode(nodeKey, step.step_type, {
+        ...step,
+        loop_group_key: loopGroupKey,
+      }),
+    );
+    edges.push({
+      id: nextId++,
+      workflow_id: workflowId,
+      source_node_key: prevKey,
+      event: "completed",
+      target_node_key: nodeKey,
+      edge_order: edgeOrder++,
+    });
+    if (loopGroupKey) {
+      loopGroups.push({
+        id: nextId++,
+        workflow_id: workflowId,
+        group_key: loopGroupKey,
+        label: step.label ?? null,
+        iteration_limit: step.retry_limit ?? 3,
+        entry_node_key: nodeKey,
+      });
+      let failPrev = nodeKey;
+      let failEvent = "failed";
+      failureSteps.forEach((sub, subIdx) => {
+        const subKey = `${nodeKey}_failure_${subIdx + 1}`;
+        nodes.push(
+          makeNode(subKey, sub.step_type, {
+            ...sub,
+            loop_group_key: loopGroupKey,
+          }),
+        );
+        edges.push({
+          id: nextId++,
+          workflow_id: workflowId,
+          source_node_key: failPrev,
+          event: failEvent,
+          target_node_key: subKey,
+          edge_order: edgeOrder++,
+        });
+        failPrev = subKey;
+        failEvent = "completed";
+      });
+      edges.push({
+        id: nextId++,
+        workflow_id: workflowId,
+        source_node_key: failPrev,
+        event: "completed",
+        target_node_key: nodeKey,
+        edge_order: edgeOrder++,
+      });
+    }
+    prevKey = nodeKey;
+  });
+
+  nodes.push(makeNode("end", "end"));
+  edges.push({
+    id: nextId++,
+    workflow_id: workflowId,
+    source_node_key: prevKey,
+    event: "completed",
+    target_node_key: "end",
+    edge_order: edgeOrder++,
+  });
+
+  return { nodes, edges, loop_groups: loopGroups };
+}
+
 export function createWorkflow(overrides = {}) {
   const workflowId = overrides.id ?? 1;
   const projectId = overrides.project_id ?? 1;
+  const { steps: overrideSteps, ...restOverrides } = overrides;
   const defaultSteps = [
     {
       id: 101,
@@ -610,6 +717,15 @@ export function createWorkflow(overrides = {}) {
     },
   ];
 
+  const graph =
+    restOverrides.nodes !== undefined
+      ? {
+          nodes: restOverrides.nodes,
+          edges: restOverrides.edges ?? [],
+          loop_groups: restOverrides.loop_groups ?? [],
+        }
+      : convertLegacyStepsToGraph(workflowId, overrideSteps ?? defaultSteps);
+
   return {
     id: workflowId,
     project_id: projectId,
@@ -617,10 +733,10 @@ export function createWorkflow(overrides = {}) {
     is_default: true,
     branch_template: "feat/{key}-{title}",
     base_branch: "main",
-    steps: defaultSteps,
+    ...graph,
     updated_at: DEFAULT_TIMESTAMP,
     created_at: DEFAULT_TIMESTAMP,
-    ...overrides,
+    ...restOverrides,
   };
 }
 

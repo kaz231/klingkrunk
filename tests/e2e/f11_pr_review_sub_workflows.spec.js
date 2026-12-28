@@ -38,13 +38,22 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const savedSteps = createCalls[0].args.steps;
-    expect(savedSteps[0].step_type).toBe("github_mcp");
-    expect(savedSteps[1].step_type).toBe("create_pull_request");
-    expect(savedSteps[1].create_pr_config.review_sub_workflow).toHaveLength(1);
-    expect(savedSteps[1].create_pr_config.review_sub_workflow[0].command).toBe(
-      "pnpm test",
+    const { nodes, edges } = createCalls[0].args;
+    expect(nodes.find((n) => n.node_key === "step_1")?.node_type).toBe(
+      "github_mcp",
     );
+    expect(nodes.find((n) => n.node_key === "step_2")?.node_type).toBe(
+      "create_pull_request",
+    );
+    const reviewEdge = edges.find(
+      (e) =>
+        e.source_node_key === "step_2" && e.event === "code_review_assigned",
+    );
+    expect(reviewEdge).toBeDefined();
+    const reviewNode = nodes.find(
+      (n) => n.node_key === reviewEdge.target_node_key,
+    );
+    expect(reviewNode?.command).toBe("pnpm test");
   });
 
   test("adds Update PR Description after Commit & Push in a PR review sub-workflow and excludes it from main workflow", async ({
@@ -97,14 +106,24 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const revSteps =
-      createCalls[0].args.steps[0].create_pr_config.review_sub_workflow;
-    expect(revSteps.map((s) => s.step_type)).toEqual([
+    const { nodes, edges } = createCalls[0].args;
+    const rev1Edge = edges.find(
+      (e) =>
+        e.source_node_key === "step_1" && e.event === "code_review_assigned",
+    );
+    const rev2Edge = edges.find(
+      (e) =>
+        e.source_node_key === rev1Edge?.target_node_key &&
+        e.event === "completed",
+    );
+    const rev1 = nodes.find((n) => n.node_key === rev1Edge?.target_node_key);
+    const rev2 = nodes.find((n) => n.node_key === rev2Edge?.target_node_key);
+    expect([rev1?.node_type, rev2?.node_type]).toEqual([
       "commit_push",
       "update_pr_description",
     ]);
-    expect(revSteps[1]).toMatchObject({
-      step_type: "update_pr_description",
+    expect(rev2).toMatchObject({
+      node_type: "update_pr_description",
       label: "Sync PR Description",
       update_pr_description_config: {
         prompt: "Summarize review changes: {steps.code_review_event.output}",

@@ -20,6 +20,11 @@ async function openProjectWorkflows(app, projectIndex = 0) {
   await expect(app.workflows.heading()).toBeVisible();
 }
 
+const mainNodes = (graph) =>
+  (graph?.nodes ?? []).filter(
+    (n) => n.node_type !== "start" && n.node_type !== "end",
+  );
+
 test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
   test("T1.1 Auto-draft empty state, branch placeholder chips, base branch, and workflow creation", async ({
     app,
@@ -84,7 +89,7 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
       branchTemplate: "feat/{task.key}",
       baseBranch: "develop",
     });
-    expect(createCalls[0].args.steps).toHaveLength(1);
+    expect(mainNodes(createCalls[0].args)).toHaveLength(1);
   });
 
   test("T1.2 Select existing workflow, update fields, and toggle Default exclusivity", async ({
@@ -312,8 +317,8 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const savedSteps = createCalls[0].args.steps;
-    expect(savedSteps.map((s) => s.step_type)).toEqual([
+    const savedSteps = mainNodes(createCalls[0].args);
+    expect(savedSteps.map((s) => s.node_type)).toEqual([
       "script",
       "ai_agent",
       "github_mcp",
@@ -405,7 +410,7 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
 
     const updateCalls = await app.getCalls("update_project_workflow");
     expect(updateCalls).toHaveLength(1);
-    expect(updateCalls[0].args.steps.map((s) => s.label)).toEqual([
+    expect(mainNodes(updateCalls[0].args).map((s) => s.label)).toEqual([
       "Step B",
       "Step C",
     ]);
@@ -466,7 +471,7 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
     let updateCalls = await app.getCalls("update_project_workflow");
-    expect(updateCalls[0].args.steps[0].slack_notification).toEqual({
+    expect(mainNodes(updateCalls[0].args)[0].slack_notification).toEqual({
       channel_id: "C0123456789",
       message_template: "{workflow.pr_url} {task.key}",
     });
@@ -481,7 +486,7 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
     updateCalls = await app.getCalls("update_project_workflow");
-    expect(updateCalls[0].args.steps[0].slack_notification).toBeNull();
+    expect(mainNodes(updateCalls[0].args)[0].slack_notification).toBeNull();
   });
 
   test("T1.7 Duplicate workflow from sidebar three-dots menu preserves steps and sets is_default to false", async ({
@@ -578,9 +583,10 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
       branchTemplate: "release/{key}-{title}",
       baseBranch: "develop",
     });
-    expect(createCalls[0].args.steps).toHaveLength(2);
-    expect(createCalls[0].args.steps[0]).toMatchObject({
-      step_type: "script",
+    const duplicatedNodes = mainNodes(createCalls[0].args);
+    expect(duplicatedNodes).toHaveLength(2);
+    expect(duplicatedNodes[0]).toMatchObject({
+      node_type: "script",
       label: "Run tests",
       command: "pnpm test",
       slack_notification: {
@@ -588,8 +594,8 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
         message_template: "Tests passed for {issue_key}",
       },
     });
-    expect(createCalls[0].args.steps[1]).toMatchObject({
-      step_type: "ai_agent",
+    expect(duplicatedNodes[1]).toMatchObject({
+      node_type: "ai_agent",
       label: "Review diff",
       config: {
         agent: "claude",
@@ -610,7 +616,7 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     );
     expect(original.name).toBe("Release Pipeline");
     expect(original.is_default).toBe(true);
-    expect(original.steps).toHaveLength(2);
+    expect(mainNodes(original)).toHaveLength(2);
     expect(copy).toBeTruthy();
     expect(copy.is_default).toBe(false);
 
@@ -1130,7 +1136,7 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
     const createCall = (await app.getCalls("create_project_workflow")).at(-1);
-    expect(createCall.args.steps[0].config).toEqual({
+    expect(mainNodes(createCall.args)[0].config).toEqual({
       agent: "antigravity",
       model: "gemini-4-neon-high",
       effort: null,
@@ -1179,7 +1185,7 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
     const createCall = (await app.getCalls("create_project_workflow")).at(-1);
-    expect(createCall.args.steps[0].config).toEqual({
+    expect(mainNodes(createCall.args)[0].config).toEqual({
       agent: "codex",
       model: "gpt-6.2-sol",
       effort: "xhigh",
@@ -1299,7 +1305,7 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
     const jiraCall = (await app.getCalls("create_project_workflow")).at(-1);
-    expect(jiraCall.args.steps[0].issue_update).toEqual({
+    expect(mainNodes(jiraCall.args)[0].issue_update).toEqual({
       status: "In Progress",
       assign_to_me: true,
       skip_if_failed: true,
@@ -1328,7 +1334,7 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await app.workflows.createWorkflow();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
     const ghCall = (await app.getCalls("create_project_workflow")).at(-1);
-    expect(ghCall.args.steps[0].issue_update).toEqual({
+    expect(mainNodes(ghCall.args)[0].issue_update).toEqual({
       status: "In review",
       assign_to_me: false,
       skip_if_failed: false,
@@ -1439,9 +1445,10 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
 
     const createWfCalls = await app.getCalls("create_project_workflow");
     expect(createWfCalls).toHaveLength(1);
-    expect(createWfCalls[0].args.steps).toHaveLength(1);
-    expect(createWfCalls[0].args.steps[0]).toMatchObject({
-      step_type: "makefile",
+    const createdNodes = mainNodes(createWfCalls[0].args);
+    expect(createdNodes).toHaveLength(1);
+    expect(createdNodes[0]).toMatchObject({
+      node_type: "makefile",
       label: "Run API",
       makefile_config: {
         makefile_path: "services/api/makefile",
@@ -1557,9 +1564,10 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await expect(app.workflows.savedBanner).toBeVisible();
 
     const saveCall = (await app.getCalls("create_project_workflow")).at(-1);
-    expect(saveCall.args.steps).toHaveLength(2);
-    expect(saveCall.args.steps[1]).toMatchObject({
-      step_type: "issue_update",
+    const savedNodes = mainNodes(saveCall.args);
+    expect(savedNodes).toHaveLength(2);
+    expect(savedNodes[1]).toMatchObject({
+      node_type: "issue_update",
       label: "Move Jira to In Review",
       issue_update: {
         status: "In Review",

@@ -1304,11 +1304,10 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     );
 
     // 3. Sub-workflow event node -> Context tab shows event fields
-    await app.timeline.openReviewBranchDetails(0);
-    await expect(app.timeline.reviewBranchStep(0)).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    await app.timeline.openStepLogs("PR Review · @reviewer");
+    await expect(
+      app.timeline.stepCard("PR Review · @reviewer"),
+    ).toHaveAttribute("aria-pressed", "true");
     await expect(app.drawer.prReviewSegmentedControl).toBeVisible();
     await app.drawer.selectContextTab();
     await expect(app.drawer.contextBlackboardKey).toContainText(
@@ -1319,8 +1318,8 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     );
 
     // 4. Sub-workflow step node -> Context tab shows generated step context
-    await app.timeline.reviewBranchSubSteps(0).first().click();
-    await expect(app.timeline.reviewBranchSubSteps(0).first()).toHaveAttribute(
+    await app.timeline.openStepLogs("Address Review");
+    await expect(app.timeline.stepCard("Address Review")).toHaveAttribute(
       "aria-pressed",
       "true",
     );

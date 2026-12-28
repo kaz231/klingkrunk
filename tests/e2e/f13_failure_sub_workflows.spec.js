@@ -136,19 +136,32 @@ test.describe("F13 — Script Failure Sub-Workflows & Retry Loop", () => {
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const savedSteps = createCalls[0].args.steps;
-    expect(savedSteps[1].step_type).toBe("script");
-    expect(savedSteps[1].retry_limit).toBe(4);
-    expect(savedSteps[1].failure_sub_workflow).toHaveLength(1);
-    expect(savedSteps[1].failure_sub_workflow[0].config.prompt).toBe(
-      "Fix the failure:\n{script_output}",
+    const { nodes, edges, loopGroups } = createCalls[0].args;
+    const step2 = nodes.find((n) => n.node_key === "step_2");
+    const step3 = nodes.find((n) => n.node_key === "step_3");
+    const step4 = nodes.find((n) => n.node_key === "step_4");
+    expect(step2?.node_type).toBe("script");
+    expect(step2?.retry_limit).toBe(4);
+    expect(
+      loopGroups.find((g) => g.entry_node_key === "step_2")?.iteration_limit,
+    ).toBe(4);
+    const step2FailEdge = edges.find(
+      (e) => e.source_node_key === "step_2" && e.event === "failed",
     );
-    expect(savedSteps[2].step_type).toBe("js_script");
-    expect(savedSteps[2].retry_limit).toBe(3);
-    expect(savedSteps[2].failure_sub_workflow).toHaveLength(1);
-    expect(savedSteps[3].step_type).toBe("makefile");
-    expect(savedSteps[3].retry_limit).toBe(3);
-    expect(savedSteps[3].failure_sub_workflow).toHaveLength(1);
+    expect(
+      nodes.find((n) => n.node_key === step2FailEdge?.target_node_key)?.config
+        ?.prompt,
+    ).toBe("Fix the failure:\n{script_output}");
+    expect(step3?.node_type).toBe("js_script");
+    expect(step3?.retry_limit).toBe(3);
+    expect(
+      edges.some((e) => e.source_node_key === "step_3" && e.event === "failed"),
+    ).toBe(true);
+    expect(step4?.node_type).toBe("makefile");
+    expect(step4?.retry_limit).toBe(3);
+    expect(
+      edges.some((e) => e.source_node_key === "step_4" && e.event === "failed"),
+    ).toBe(true);
   });
 
   test("displays failure sub-workflow branch, try count, and script failure output on the task timeline", async ({
