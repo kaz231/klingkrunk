@@ -4,7 +4,10 @@ use klingkrunk_core::domains::git;
 use klingkrunk_core::domains::issues::{IssueProvider, native_github_statuses};
 use klingkrunk_core::domains::projects::{self, Project, ProjectNote};
 use klingkrunk_core::domains::tasks;
-use klingkrunk_core::domains::workflows::{self, Workflow, WorkflowStepInput};
+use klingkrunk_core::domains::workflows::{
+    self, Workflow, WorkflowEdgeInput, WorkflowGraphInput, WorkflowLoopGroupInput,
+    WorkflowNodeInput,
+};
 use klingkrunk_core::http::HttpClientState;
 use tauri::State;
 
@@ -228,6 +231,7 @@ pub async fn pull_project_branch(
 }
 
 /// Creates a workflow definition under `project_id`.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn create_project_workflow(
     project_id: i64,
@@ -235,11 +239,18 @@ pub fn create_project_workflow(
     is_default: bool,
     branch_template: String,
     base_branch: Option<String>,
-    steps: Vec<WorkflowStepInput>,
+    nodes: Vec<WorkflowNodeInput>,
+    edges: Vec<WorkflowEdgeInput>,
+    loop_groups: Vec<WorkflowLoopGroupInput>,
     state: State<'_, DbState>,
 ) -> Result<Workflow, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("create_project_workflow");
     let conn = state.lock("create_project_workflow")?;
+    let graph = WorkflowGraphInput {
+        nodes,
+        edges,
+        loop_groups,
+    };
     workflows::create_workflow(
         &conn,
         project_id,
@@ -247,11 +258,12 @@ pub fn create_project_workflow(
         is_default,
         &branch_template,
         base_branch.as_deref(),
-        &steps,
+        &graph,
     )
 }
 
 /// Updates an existing workflow definition by `workflow_id`.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn update_project_workflow(
     workflow_id: i64,
@@ -259,11 +271,18 @@ pub fn update_project_workflow(
     is_default: bool,
     branch_template: String,
     base_branch: Option<String>,
-    steps: Vec<WorkflowStepInput>,
+    nodes: Vec<WorkflowNodeInput>,
+    edges: Vec<WorkflowEdgeInput>,
+    loop_groups: Vec<WorkflowLoopGroupInput>,
     state: State<'_, DbState>,
 ) -> Result<Workflow, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("update_project_workflow");
     let conn = state.lock("update_project_workflow")?;
+    let graph = WorkflowGraphInput {
+        nodes,
+        edges,
+        loop_groups,
+    };
     workflows::update_workflow(
         &conn,
         workflow_id,
@@ -271,7 +290,7 @@ pub fn update_project_workflow(
         is_default,
         &branch_template,
         base_branch.as_deref(),
-        &steps,
+        &graph,
     )
 }
 

@@ -4,7 +4,7 @@ use klingkrunk_core::db::{DbState, configure_connection, init_schema};
 use klingkrunk_core::domains::agents::PERMISSION_MODE_PLAN;
 use klingkrunk_core::domains::projects::add_project;
 use klingkrunk_core::domains::workflows::{
-    AiAgentConfig, STEP_TYPE_AI_AGENT, STEP_TYPE_SCRIPT, WorkflowStepInput,
+    AiAgentConfig, STEP_TYPE_AI_AGENT, WorkflowGraphInput, WorkflowNodeInput,
 };
 use klingkrunk_core::local_ipc::{
     ActionRiskClass, AuthenticateRequest, CreateWorkflowRequest, DECISION_DENY,
@@ -67,11 +67,11 @@ fn send_ipc(stream: &mut UnixStream, req: &IpcRequest) -> IpcResponse {
     serde_json::from_str(line.trim()).unwrap()
 }
 
-fn plan_step() -> WorkflowStepInput {
-    WorkflowStepInput {
-        step_type: STEP_TYPE_AI_AGENT.to_string(),
+fn plan_graph() -> WorkflowGraphInput {
+    WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput {
+        node_key: "plan".to_string(),
+        node_type: STEP_TYPE_AI_AGENT.to_string(),
         label: Some("Plan".to_string()),
-        command: String::new(),
         config: Some(AiAgentConfig {
             agent: "claude".to_string(),
             model: Some("sonnet".to_string()),
@@ -81,38 +81,16 @@ fn plan_step() -> WorkflowStepInput {
             interactive: false,
             prompt: "Inspect repo".to_string(),
         }),
-        github_config: None,
-        commit_push_config: None,
-        create_pr_config: None,
-        update_pr_description_config: None,
-        js_script_config: None,
-        js_install_config: None,
-        makefile_config: None,
-        slack_notification: None,
-        issue_update: None,
-        retry_limit: None,
-        failure_sub_workflow: Vec::new(),
-    }
+        ..WorkflowNodeInput::default()
+    }])
 }
 
-fn script_step(command: &str) -> WorkflowStepInput {
-    WorkflowStepInput {
-        step_type: STEP_TYPE_SCRIPT.to_string(),
-        label: Some("Build".to_string()),
-        command: command.to_string(),
-        config: None,
-        github_config: None,
-        commit_push_config: None,
-        create_pr_config: None,
-        update_pr_description_config: None,
-        js_script_config: None,
-        js_install_config: None,
-        makefile_config: None,
-        slack_notification: None,
-        issue_update: None,
-        retry_limit: None,
-        failure_sub_workflow: Vec::new(),
-    }
+fn script_graph(command: &str) -> WorkflowGraphInput {
+    WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput::script(
+        "build",
+        Some("Build"),
+        command,
+    )])
 }
 
 #[test]
@@ -191,13 +169,18 @@ fn local_ipc_server_end_to_end_with_disk_sqlite_and_secondary_approval_gate() {
         &mut stream,
         &IpcRequest::new(
             Some("c1".to_string()),
-            IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
-                project_id: project.id,
-                name: "CI Pipeline".to_string(),
-                is_default: false,
-                branch_template: "feat/{key}".to_string(),
-                base_branch: Some("main".to_string()),
-                steps: vec![script_step("cargo test")],
+            IpcRequestPayload::CreateWorkflow({
+                let g = script_graph("cargo test");
+                CreateWorkflowRequest {
+                    project_id: project.id,
+                    name: "CI Pipeline".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: Some("main".to_string()),
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         ),
     );
@@ -215,13 +198,18 @@ fn local_ipc_server_end_to_end_with_disk_sqlite_and_secondary_approval_gate() {
         &mut stream,
         &IpcRequest::new(
             Some("u1".to_string()),
-            IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
-                workflow_id,
-                name: "Plan Pipeline".to_string(),
-                is_default: true,
-                branch_template: "feat/{key}".to_string(),
-                base_branch: Some("main".to_string()),
-                steps: vec![plan_step()],
+            IpcRequestPayload::UpdateWorkflow({
+                let g = plan_graph();
+                UpdateWorkflowRequest {
+                    workflow_id,
+                    name: "Plan Pipeline".to_string(),
+                    is_default: true,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: Some("main".to_string()),
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         ),
     );
@@ -321,13 +309,18 @@ fn tauri_default_fail_closed_gate_blocks_privileged_actions_over_uds() {
         &mut stream,
         &IpcRequest::new(
             Some("c1".to_string()),
-            IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
-                project_id: project.id,
-                name: "Shell CI".to_string(),
-                is_default: false,
-                branch_template: "feat/{key}".to_string(),
-                base_branch: None,
-                steps: vec![script_step("rm -rf /tmp/nope")],
+            IpcRequestPayload::CreateWorkflow({
+                let g = script_graph("rm -rf /tmp/nope");
+                CreateWorkflowRequest {
+                    project_id: project.id,
+                    name: "Shell CI".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: None,
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         ),
     );
@@ -451,13 +444,18 @@ fn setup_interactive_ipc_env(
         &mut stream,
         &IpcRequest::new(
             Some("create-1".to_string()),
-            IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
-                project_id: project.id,
-                name: "Initial Workflow".to_string(),
-                is_default: false,
-                branch_template: "feat/{key}".to_string(),
-                base_branch: Some("main".to_string()),
-                steps: vec![plan_step()],
+            IpcRequestPayload::CreateWorkflow({
+                let g = plan_graph();
+                CreateWorkflowRequest {
+                    project_id: project.id,
+                    name: "Initial Workflow".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: Some("main".to_string()),
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         ),
     );
@@ -533,13 +531,18 @@ fn interactive_gate_allows_and_denies_update_workflow_over_uds() {
         &mut stream,
         &IpcRequest::new(
             Some("upd-deny".to_string()),
-            IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
-                workflow_id,
-                name: "Denied Update".to_string(),
-                is_default: true,
-                branch_template: "fix/{key}".to_string(),
-                base_branch: None,
-                steps: vec![script_step("echo denied")],
+            IpcRequestPayload::UpdateWorkflow({
+                let g = script_graph("echo denied");
+                UpdateWorkflowRequest {
+                    workflow_id,
+                    name: "Denied Update".to_string(),
+                    is_default: true,
+                    branch_template: "fix/{key}".to_string(),
+                    base_branch: None,
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         ),
     );
@@ -570,13 +573,18 @@ fn interactive_gate_allows_and_denies_update_workflow_over_uds() {
         &mut stream,
         &IpcRequest::new(
             Some("upd-allow".to_string()),
-            IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
-                workflow_id,
-                name: "Approved Workflow".to_string(),
-                is_default: true,
-                branch_template: "fix/{key}".to_string(),
-                base_branch: Some("main".to_string()),
-                steps: vec![script_step("cargo test")],
+            IpcRequestPayload::UpdateWorkflow({
+                let g = script_graph("cargo test");
+                UpdateWorkflowRequest {
+                    workflow_id,
+                    name: "Approved Workflow".to_string(),
+                    is_default: true,
+                    branch_template: "fix/{key}".to_string(),
+                    base_branch: Some("main".to_string()),
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         ),
     );
@@ -610,13 +618,18 @@ fn interactive_gate_fails_closed_on_timeout_missing_window_and_emit_error() {
         &mut stream1,
         &IpcRequest::new(
             Some("upd-timeout".to_string()),
-            IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
-                workflow_id: wf_id1,
-                name: "Timed Out".to_string(),
-                is_default: false,
-                branch_template: "feat/{key}".to_string(),
-                base_branch: None,
-                steps: vec![script_step("echo timeout")],
+            IpcRequestPayload::UpdateWorkflow({
+                let g = script_graph("echo timeout");
+                UpdateWorkflowRequest {
+                    workflow_id: wf_id1,
+                    name: "Timed Out".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: None,
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         ),
     );
@@ -647,13 +660,18 @@ fn interactive_gate_fails_closed_on_timeout_missing_window_and_emit_error() {
         &mut stream2,
         &IpcRequest::new(
             Some("upd-missing-win".to_string()),
-            IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
-                workflow_id: wf_id2,
-                name: "No Window".to_string(),
-                is_default: false,
-                branch_template: "feat/{key}".to_string(),
-                base_branch: None,
-                steps: vec![script_step("echo missing")],
+            IpcRequestPayload::UpdateWorkflow({
+                let g = script_graph("echo missing");
+                UpdateWorkflowRequest {
+                    workflow_id: wf_id2,
+                    name: "No Window".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: None,
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         ),
     );
@@ -681,13 +699,18 @@ fn interactive_gate_fails_closed_on_timeout_missing_window_and_emit_error() {
         &mut stream3,
         &IpcRequest::new(
             Some("upd-emit-err".to_string()),
-            IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
-                workflow_id: wf_id3,
-                name: "Emit Failed".to_string(),
-                is_default: false,
-                branch_template: "feat/{key}".to_string(),
-                base_branch: None,
-                steps: vec![script_step("echo emit-err")],
+            IpcRequestPayload::UpdateWorkflow({
+                let g = script_graph("echo emit-err");
+                UpdateWorkflowRequest {
+                    workflow_id: wf_id3,
+                    name: "Emit Failed".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: None,
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         ),
     );

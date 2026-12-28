@@ -668,7 +668,7 @@ fn sub_workflow_event_prefix_for_step_type(step_type: &str) -> Option<&'static s
         workflow_spec::STEP_TYPE_PR_REVIEW => Some(CODE_REVIEW_EVENT_KEY_PREFIX),
         workflow_spec::STEP_TYPE_PR_CONFLICT => Some(PR_CONFLICT_EVENT_KEY_PREFIX),
         workflow_spec::STEP_TYPE_PR_MERGED => Some(PR_MERGED_EVENT_KEY_PREFIX),
-        workflow_spec::STEP_TYPE_PR_MANUAL => Some(MANUAL_EVENT_KEY_PREFIX),
+        "pr_manual" => Some(MANUAL_EVENT_KEY_PREFIX),
         workflow_spec::STEP_TYPE_PR_ACTION_FAILURE => Some(PR_ACTION_FAILURE_EVENT_KEY_PREFIX),
         _ => None,
     }
@@ -1672,50 +1672,6 @@ mod tests {
         assert_eq!(contexts["workflow_step_1"].fields["output"], "run1-first");
         assert_eq!(contexts["workflow_step_2"].blackboard_key, "run_3");
         assert_eq!(contexts["workflow_step_2"].fields["output"], "run2-retried");
-    }
-
-    #[test]
-    fn map_task_steps_to_blackboard_does_not_let_event_steps_collide_with_regular_step_titles() {
-        let mut bb = Blackboard::default();
-        bb.record_manual_event("Address review nits").unwrap();
-        bb.record_step_output("Manual Sub-Workflow", "script output")
-            .unwrap();
-
-        let steps = vec![
-            make_step(
-                1,
-                "manual_1_step_0",
-                workflow_spec::STEP_TYPE_PR_MANUAL,
-                "Manual Sub-Workflow",
-                "completed",
-                "Address review nits",
-                Some("2026-12-20T10:01:00Z"),
-            ),
-            make_step(
-                2,
-                "manual_1_step_1",
-                "script",
-                "Manual Sub-Workflow",
-                "completed",
-                "script output",
-                Some("2026-12-20T10:02:00Z"),
-            ),
-        ];
-
-        let contexts = map_task_steps_to_blackboard(&bb, &steps);
-        assert_eq!(contexts["manual_1_step_0"].blackboard_key, "manual_event_1");
-        assert_eq!(
-            contexts["manual_1_step_0"].fields["prompt"],
-            "Address review nits"
-        );
-        assert_eq!(
-            contexts["manual_1_step_1"].blackboard_key,
-            "manual_sub_workflow_1"
-        );
-        assert_eq!(
-            contexts["manual_1_step_1"].fields["output"],
-            "script output"
-        );
     }
 
     #[test]

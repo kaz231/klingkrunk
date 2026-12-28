@@ -104,6 +104,54 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             command TEXT NOT NULL,
             config_json TEXT,
             FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS workflow_loop_groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workflow_id INTEGER NOT NULL,
+            group_key TEXT NOT NULL,
+            label TEXT,
+            iteration_limit INTEGER NOT NULL CHECK(iteration_limit >= 0),
+            entry_node_key TEXT NOT NULL,
+            UNIQUE(workflow_id, group_key),
+            FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS workflow_nodes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workflow_id INTEGER NOT NULL,
+            node_key TEXT NOT NULL,
+            node_type TEXT NOT NULL,
+            label TEXT,
+            command TEXT NOT NULL DEFAULT '',
+            config_json TEXT,
+            slack_notification_json TEXT,
+            issue_update_json TEXT,
+            loop_group_key TEXT,
+            UNIQUE(workflow_id, node_key),
+            FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE,
+            FOREIGN KEY (workflow_id, loop_group_key) REFERENCES workflow_loop_groups(workflow_id, group_key) ON DELETE SET NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS workflow_edges (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workflow_id INTEGER NOT NULL,
+            source_node_key TEXT NOT NULL,
+            event TEXT NOT NULL CHECK(event IN (
+                'completed',
+                'failed',
+                'code_modified',
+                'not_modified',
+                'code_review_assigned',
+                'merged',
+                'pr_conflict',
+                'pr_action_failed'
+            )),
+            target_node_key TEXT NOT NULL,
+            edge_order INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE,
+            FOREIGN KEY (workflow_id, source_node_key) REFERENCES workflow_nodes(workflow_id, node_key) ON DELETE CASCADE,
+            FOREIGN KEY (workflow_id, target_node_key) REFERENCES workflow_nodes(workflow_id, node_key) ON DELETE CASCADE
         );",
     )?;
 
@@ -337,6 +385,10 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
          CREATE INDEX IF NOT EXISTS idx_workflows_project_id ON workflows(project_id);
          CREATE INDEX IF NOT EXISTS idx_workflow_steps_workflow_id_order ON workflow_steps(workflow_id, step_order);
          CREATE INDEX IF NOT EXISTS idx_workflow_steps_parent_step_id ON workflow_steps(parent_step_id, step_order);
+         CREATE INDEX IF NOT EXISTS idx_workflow_loop_groups_workflow_id ON workflow_loop_groups(workflow_id);
+         CREATE INDEX IF NOT EXISTS idx_workflow_nodes_workflow_id ON workflow_nodes(workflow_id, id);
+         CREATE INDEX IF NOT EXISTS idx_workflow_edges_workflow_id_order ON workflow_edges(workflow_id, edge_order, id);
+         CREATE INDEX IF NOT EXISTS idx_workflow_edges_source_event ON workflow_edges(workflow_id, source_node_key, event);
          CREATE INDEX IF NOT EXISTS idx_connectors_provider ON connectors(provider);
          CREATE INDEX IF NOT EXISTS idx_issue_specs_project_id ON issue_specs(project_id);
          CREATE INDEX IF NOT EXISTS idx_orchestrators_project_id ON orchestrators(project_id);
@@ -597,7 +649,7 @@ mod tests {
         upsert_task_blackboard, upsert_task_step,
     };
     use crate::domains::telemetry::{list_task_telemetry, upsert_step_session};
-    use crate::domains::workflows::create_workflow;
+    use crate::domains::workflows::{WorkflowGraphInput, create_workflow};
     use rusqlite::params;
     use std::fs;
 
@@ -712,7 +764,18 @@ mod tests {
             )
             .is_err()
         );
-        assert!(create_workflow(&mem, 9999, "Orphan WF", false, "{key}", None, &[]).is_err());
+        assert!(
+            create_workflow(
+                &mem,
+                9999,
+                "Orphan WF",
+                false,
+                "{key}",
+                None,
+                &WorkflowGraphInput::minimal()
+            )
+            .is_err()
+        );
 
         // ON DELETE CASCADE: deleting a task directly removes task_steps, step_telemetry, pr_status_cache.
         let proj_dir = dir.path().join("proj");

@@ -929,23 +929,9 @@ mod tests {
             true,
             "{key}",
             Some("local-only-other-branch"),
-            &[workflows::WorkflowStepInput {
-                step_type: "script".to_string(),
-                label: Some("Run".to_string()),
-                command: "echo ok".to_string(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
-            }],
+            &workflows::WorkflowGraphInput::from_linear_nodes(vec![
+                workflows::WorkflowNodeInput::script("run", Some("Run"), "echo ok"),
+            ]),
         )
         .unwrap()
         .id
@@ -2132,23 +2118,9 @@ mod tests {
             true,
             "gh-{key}",
             None,
-            &[workflows::WorkflowStepInput {
-                step_type: "script".to_string(),
-                label: Some("Run".to_string()),
-                command: "echo ok".to_string(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
-            }],
+            &workflows::WorkflowGraphInput::from_linear_nodes(vec![
+                workflows::WorkflowNodeInput::script("run", Some("Run"), "echo ok"),
+            ]),
         )
         .unwrap()
         .id;

@@ -231,11 +231,14 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
                     "is_default": false,
                     "branch_template": "feat/{key}",
                     "base_branch": "main",
-                    "steps": [
-                        {
-                            "step_type": STEP_TYPE_SCRIPT,
-                            "command": "cargo test"
-                        }
+                    "nodes": [
+                        { "node_key": "start", "node_type": "start" },
+                        { "node_key": "test", "node_type": STEP_TYPE_SCRIPT, "command": "cargo test" },
+                        { "node_key": "end", "node_type": "end" }
+                    ],
+                    "edges": [
+                        { "source_node_key": "start", "event": "completed", "target_node_key": "test" },
+                        { "source_node_key": "test", "event": "completed", "target_node_key": "end" }
                     ]
                 }
             }
@@ -266,12 +269,19 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
                     "name": "MCP CI v2",
                     "is_default": true,
                     "branch_template": "feat/{key}",
-                    "steps": [
+                    "nodes": [
+                        { "node_key": "start", "node_type": "start" },
                         {
-                            "step_type": STEP_TYPE_SCRIPT,
+                            "node_key": "test",
+                            "node_type": STEP_TYPE_SCRIPT,
                             "label": "Test suite",
                             "command": "cargo test --workspace"
-                        }
+                        },
+                        { "node_key": "end", "node_type": "end" }
+                    ],
+                    "edges": [
+                        { "source_node_key": "start", "event": "completed", "target_node_key": "test" },
+                        { "source_node_key": "test", "event": "completed", "target_node_key": "end" }
                     ]
                 }
             }
@@ -365,7 +375,7 @@ fn mcp_server_propagates_fail_closed_denial_and_recovers_after_host_restart() {
         client_write
             .write_all(
                 format!(
-                    "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"create_workflow\",\"arguments\":{{\"project_id\":{project_id},\"name\":\"Blocked\",\"branch_template\":\"feat/{{key}}\",\"steps\":[{{\"step_type\":\"script\",\"command\":\"echo hi\"}}]}}}}}}\n"
+                    "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"create_workflow\",\"arguments\":{{\"project_id\":{project_id},\"name\":\"Blocked\",\"branch_template\":\"feat/{{key}}\",\"nodes\":[{{\"node_key\":\"start\",\"node_type\":\"start\"}},{{\"node_key\":\"s1\",\"node_type\":\"script\",\"command\":\"echo hi\"}},{{\"node_key\":\"end\",\"node_type\":\"end\"}}],\"edges\":[{{\"source_node_key\":\"start\",\"event\":\"completed\",\"target_node_key\":\"s1\"}},{{\"source_node_key\":\"s1\",\"event\":\"completed\",\"target_node_key\":\"end\"}}]}}}}}}\n"
                 )
                 .as_bytes(),
             )

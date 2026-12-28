@@ -742,21 +742,6 @@ pub fn retry_workflow_steps(
     build_tauri_workflow_runner(app).retry_workflow_steps(task_id, worktree_path, from_step_key)
 }
 
-pub fn trigger_manual_sub_workflow(
-    app: AppHandle,
-    task_id: i64,
-    step_key: String,
-    sub_workflow_id: String,
-    prompt: String,
-) -> Result<Vec<tasks::TaskStep>, String> {
-    build_tauri_workflow_runner(app).start_manual_sub_workflow(
-        task_id,
-        step_key,
-        sub_workflow_id,
-        prompt,
-    )
-}
-
 #[tauri::command]
 pub fn retry_slack_notification_step(
     app: AppHandle,

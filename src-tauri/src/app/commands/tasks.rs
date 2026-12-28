@@ -119,40 +119,84 @@ where
 pub(crate) fn build_workflow_execution_steps(
     wf: Workflow,
 ) -> Vec<workflow_runner::WorkflowExecutionStep> {
-    wf.steps
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let mut node_map: HashMap<String, workflows::WorkflowNode> = wf
+        .nodes
+        .into_iter()
+        .map(|n| (n.node_key.clone(), n))
+        .collect();
+    let mut completed_targets: HashMap<String, Vec<String>> = HashMap::new();
+    for edge in wf.edges {
+        if edge.event == workflows::WorkflowNodeEvent::Completed {
+            completed_targets
+                .entry(edge.source_node_key)
+                .or_default()
+                .push(edge.target_node_key);
+        }
+    }
+    let Some(start_key) = node_map
+        .values()
+        .find(|n| n.node_type == workflows::WorkflowNodeType::Start)
+        .map(|n| n.node_key.clone())
+    else {
+        return Vec::new();
+    };
+
+    let mut ordered_nodes = Vec::new();
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::new();
+    visited.insert(start_key.clone());
+    queue.push_back(start_key);
+    while let Some(curr) = queue.pop_front() {
+        if let Some(targets) = completed_targets.get(&curr) {
+            for tgt in targets {
+                if visited.insert(tgt.clone()) {
+                    queue.push_back(tgt.clone());
+                }
+            }
+        }
+        if let Some(node) = node_map.remove(&curr)
+            && !node.node_type.is_start()
+            && !node.node_type.is_end()
+        {
+            ordered_nodes.push(node);
+        }
+    }
+
+    ordered_nodes
         .into_iter()
         .enumerate()
-        .map(|(idx, step)| {
-            let title = step
+        .map(|(idx, node)| {
+            let title = node
                 .label
                 .clone()
                 .filter(|l| !l.trim().is_empty())
-                .unwrap_or_else(|| step.command.clone());
-            let agent_config = if step.step_type == "ai_agent" {
-                step.config
+                .unwrap_or_else(|| node.command.clone());
+            let agent_config = if node.node_type == workflows::WorkflowNodeType::AiAgent {
+                node.config
             } else {
                 None
             };
             workflow_runner::WorkflowExecutionStep {
                 step_key: format!("{}{}", workflow_runner::STEP_WORKFLOW_PREFIX, idx + 1),
-                step_type: step.step_type,
+                step_type: node.node_type.as_str().to_string(),
                 title,
-                command: step.command,
+                command: node.command,
                 agent_config,
-                github_config: step.github_config,
-                commit_push_config: step.commit_push_config,
-                create_pr_config: step.create_pr_config,
-                update_pr_description_config: step.update_pr_description_config,
-                js_script_config: step.js_script_config,
-                js_install_config: step.js_install_config,
-                makefile_config: step.makefile_config,
+                github_config: node.github_config,
+                commit_push_config: node.commit_push_config,
+                create_pr_config: node.create_pr_config,
+                update_pr_description_config: node.update_pr_description_config,
+                js_script_config: node.js_script_config,
+                js_install_config: node.js_install_config,
+                makefile_config: node.makefile_config,
                 mergeability_check_config: None,
-                slack_notification: step.slack_notification,
-                issue_update: step.issue_update,
-                retry_limit: step
+                slack_notification: node.slack_notification,
+                issue_update: node.issue_update,
+                retry_limit: node
                     .retry_limit
                     .unwrap_or(workflows::DEFAULT_SCRIPT_RETRY_LIMIT),
-                failure_sub_workflow: step.failure_sub_workflow,
+                failure_sub_workflow: Vec::new(),
             }
         })
         .collect()
@@ -565,31 +609,20 @@ pub fn retry_task_workflow(
     Ok(steps)
 }
 
-/// Triggers a manual sub-workflow configured on a workflow step.
+/// Legacy manual sub-workflow trigger removed in the unified workflow graph model.
 #[tauri::command]
 pub fn trigger_manual_sub_workflow(
-    task_id: i64,
-    step_key: String,
-    sub_workflow_id: String,
-    prompt: String,
-    app: tauri::AppHandle,
+    _task_id: i64,
+    _step_key: String,
+    _sub_workflow_id: String,
+    _prompt: String,
+    _app: tauri::AppHandle,
 ) -> Result<Vec<TaskStep>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("trigger_manual_sub_workflow");
-    let steps = app::adapters::trigger_manual_sub_workflow(
-        app.clone(),
-        task_id,
-        step_key,
-        sub_workflow_id,
-        prompt,
-    )?;
-    if !steps.is_empty() {
-        sync_and_emit_orchestrator_for_task(
-            &app,
-            task_id,
-            orchestrators::TaskExecutionState::Running,
-        );
-    }
-    Ok(steps)
+    Err(
+        "Manual sub-workflows are no longer supported in the unified workflow graph model"
+            .to_string(),
+    )
 }
 
 /// Lists recorded agent telemetry entries for `task_id`.
