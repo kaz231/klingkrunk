@@ -99,6 +99,15 @@ export const ADD_BRANCH_MODE = Object.freeze({
 export type AddBranchMode =
   (typeof ADD_BRANCH_MODE)[keyof typeof ADD_BRANCH_MODE];
 
+export const ADD_OPTION_KIND = Object.freeze({
+  STEP: "step",
+  END: "end",
+  EXISTING: "existing",
+} as const);
+
+export type AddOptionKind =
+  (typeof ADD_OPTION_KIND)[keyof typeof ADD_OPTION_KIND];
+
 export interface WorkflowGraphLayout {
   readonly mainX: number;
   readonly startY: number;
@@ -845,15 +854,15 @@ export interface AddDialogEventOption {
 }
 
 export interface AddDialogEndOption {
-  id: "end";
-  kind: "end";
+  id: typeof ADD_OPTION_KIND.END;
+  kind: typeof ADD_OPTION_KIND.END;
   label: string;
   description: string;
 }
 
 export interface AddDialogExistingNodeOption {
   id: string;
-  kind: "existing";
+  kind: typeof ADD_OPTION_KIND.EXISTING;
   nodeKey: string;
   nodeType: WorkflowGraphNodeType;
   label: string;
@@ -931,8 +940,8 @@ export function getAddableOptionsForTarget({
       defaultEvent: WORKFLOW_NODE_EVENT.COMPLETED,
       stepOptions: [],
       endOption: {
-        id: "end",
-        kind: "end",
+        id: ADD_OPTION_KIND.END,
+        kind: ADD_OPTION_KIND.END,
         label: "End Node",
         description: "Terminate this workflow branch.",
       },
@@ -982,7 +991,7 @@ export function getAddableOptionsForTarget({
       }
       return {
         id: `existing:${n.nodeKey}`,
-        kind: "existing",
+        kind: ADD_OPTION_KIND.EXISTING,
         nodeKey: n.nodeKey,
         nodeType: n.nodeType,
         label: getGraphNodeDisplayTitle(n, { project, context }),
@@ -1003,8 +1012,8 @@ export function getAddableOptionsForTarget({
     defaultEvent,
     stepOptions: buildStepAddOptions({ project, context, kind: "step" }),
     endOption: {
-      id: "end",
-      kind: "end",
+      id: ADD_OPTION_KIND.END,
+      kind: ADD_OPTION_KIND.END,
       label: "End Node",
       description: "Add a new terminal end node for this branch.",
     },
@@ -1038,13 +1047,13 @@ function allocUniqueGroupKey(
 
 export type AddOptionInput =
   | {
-      kind: "step";
+      kind: typeof ADD_OPTION_KIND.STEP;
       stepType: string;
       label?: string;
       loopGroupKey?: string | null;
     }
-  | { kind: "end"; label?: string }
-  | { kind: "existing"; targetNodeKey: string };
+  | { kind: typeof ADD_OPTION_KIND.END; label?: string }
+  | { kind: typeof ADD_OPTION_KIND.EXISTING; targetNodeKey: string };
 
 export interface ApplyAddOptionParams {
   form: WorkflowFormLike;
@@ -1090,7 +1099,7 @@ export function applyAddOption({
     return { nodes, edges, loopGroups, selectedNodeId: null };
   }
 
-  if (option.kind === "existing") {
+  if (option.kind === ADD_OPTION_KIND.EXISTING) {
     const targetExists = nodes.some(
       (n) =>
         n.nodeKey === option.targetNodeKey &&
@@ -1119,7 +1128,7 @@ export function applyAddOption({
     };
   }
 
-  if (option.kind === "end") {
+  if (option.kind === ADD_OPTION_KIND.END) {
     const endKey = allocUniqueNodeKey(nodes, "end");
     const newEnd: WorkflowGraphNodeDraft = {
       localKey: allocLocalKey(),

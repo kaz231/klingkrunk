@@ -17,6 +17,7 @@
   } from "../types.js";
   import {
     ADD_BRANCH_MODE,
+    ADD_OPTION_KIND,
     type AddBranchMode,
     type AddOptionInput,
     type AddableOptionsResult,
@@ -38,7 +39,7 @@
 
   let { open = false, optionsData, onClose, onConfirm }: Props = $props();
 
-  const END_OPTION_ID = "end";
+  const END_OPTION_ID = ADD_OPTION_KIND.END;
 
   let selectedEvent = $state<WorkflowNodeEvent>(WORKFLOW_NODE_EVENT.COMPLETED);
   let selectedId = $state<string | null>(null);
@@ -109,14 +110,17 @@
 
   function buildAddOption(): AddOptionInput | null {
     if (isEndSelected) {
-      return { kind: "end", label: endLabel.trim() };
+      return { kind: ADD_OPTION_KIND.END, label: endLabel.trim() };
     }
     if (selectedStepOption) {
-      return { kind: "step", stepType: selectedStepOption.stepType };
+      return {
+        kind: ADD_OPTION_KIND.STEP,
+        stepType: selectedStepOption.stepType,
+      };
     }
     if (selectedExistingOption) {
       return {
-        kind: "existing",
+        kind: ADD_OPTION_KIND.EXISTING,
         targetNodeKey: selectedExistingOption.nodeKey,
       };
     }
