@@ -1,4 +1,9 @@
-import { createEmptySeed, expect, test } from "./helpers/fixtures.js";
+import {
+  createEmptySeed,
+  createWorkflow,
+  expect,
+  test,
+} from "./helpers/fixtures.js";
 
 test.describe("Project Orchestrator", () => {
   test("configures orchestrator settings with defaults, blocks invalid config, launches from issue with subtasks, and syncs sidebar", async ({
@@ -36,7 +41,7 @@ test.describe("Project Orchestrator", () => {
       },
     ];
     seed.workflows = [
-      {
+      createWorkflow({
         id: 10,
         project_id: 1,
         name: "Implement",
@@ -53,10 +58,8 @@ test.describe("Project Orchestrator", () => {
             command: "pnpm test",
           },
         ],
-        created_at: "2026-12-17T10:00:00Z",
-        updated_at: "2026-12-17T10:00:00Z",
-      },
-      {
+      }),
+      createWorkflow({
         id: 11,
         project_id: 1,
         name: "Quick Fix",
@@ -73,9 +76,7 @@ test.describe("Project Orchestrator", () => {
             command: "pnpm lint",
           },
         ],
-        created_at: "2026-12-17T10:00:00Z",
-        updated_at: "2026-12-17T10:00:00Z",
-      },
+      }),
     ];
     seed.jiraIssues = [
       {

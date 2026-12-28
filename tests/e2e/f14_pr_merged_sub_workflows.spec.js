@@ -106,14 +106,25 @@ test.describe("F14 — PR Merged Sub-Workflows", () => {
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const prStep = createCalls[0].args.steps[1];
-    expect(prStep.create_pr_config.merged_sub_workflow).toHaveLength(2);
-    expect(prStep.create_pr_config.merged_sub_workflow[0]).toMatchObject({
-      step_type: "script",
+    const { nodes, edges } = createCalls[0].args;
+    const mergedEdge1 = edges.find(
+      (e) => e.source_node_key === "step_2" && e.event === "merged",
+    );
+    const mergedEdge2 = edges.find(
+      (e) =>
+        e.source_node_key === mergedEdge1?.target_node_key &&
+        e.event === "completed",
+    );
+    expect(
+      nodes.find((n) => n.node_key === mergedEdge1?.target_node_key),
+    ).toMatchObject({
+      node_type: "script",
       command: "echo merged {pr_title}",
     });
-    expect(prStep.create_pr_config.merged_sub_workflow[1]).toMatchObject({
-      step_type: "slack_notification",
+    expect(
+      nodes.find((n) => n.node_key === mergedEdge2?.target_node_key),
+    ).toMatchObject({
+      node_type: "slack_notification",
       slack_notification: {
         channel_id: "C-RELEASES",
         message_template:
@@ -142,7 +153,7 @@ test.describe("F14 — PR Merged Sub-Workflows", () => {
     const updateCalls = await app.getCalls("update_project_workflow");
     expect(updateCalls).toHaveLength(1);
     expect(
-      updateCalls[0].args.steps[1].create_pr_config.merged_sub_workflow,
+      updateCalls[0].args.edges.filter((e) => e.event === "merged"),
     ).toEqual([]);
   });
 

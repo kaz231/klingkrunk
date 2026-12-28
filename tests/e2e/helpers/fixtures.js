@@ -444,9 +444,111 @@ export function createCodingAgents(
   return agents.map((agent) => ({ ...agent }));
 }
 
+function stepsToWorkflowGraph(workflowId, rawSteps) {
+  const steps = Array.isArray(rawSteps) ? rawSteps : [];
+  let nextNodeId = 100;
+  let nextEdgeId = 1;
+  const nodes = [
+    {
+      id: nextNodeId++,
+      workflow_id: workflowId,
+      node_key: "start",
+      node_type: "start",
+      label: null,
+      command: "",
+      loop_group_key: null,
+      start_config: {},
+      end_config: null,
+      config: null,
+      github_config: null,
+      commit_push_config: null,
+      create_pr_config: null,
+      update_pr_description_config: null,
+      js_script_config: null,
+      js_install_config: null,
+      makefile_config: null,
+      slack_notification: null,
+      issue_update: null,
+      retry_limit: null,
+    },
+  ];
+  const edges = [];
+  let prevKey = "start";
+
+  steps.forEach((step, idx) => {
+    const nodeKey = `step_${idx + 1}`;
+    nodes.push({
+      id: step.id ?? nextNodeId++,
+      workflow_id: workflowId,
+      node_key: nodeKey,
+      node_type: step.step_type,
+      label: step.label ?? null,
+      command: step.command ?? "",
+      loop_group_key: null,
+      start_config: null,
+      end_config: null,
+      config: step.config ?? null,
+      github_config: step.github_config ?? null,
+      commit_push_config: step.commit_push_config ?? null,
+      create_pr_config: step.create_pr_config ?? null,
+      update_pr_description_config: step.update_pr_description_config ?? null,
+      js_script_config: step.js_script_config ?? null,
+      js_install_config: step.js_install_config ?? null,
+      makefile_config: step.makefile_config ?? null,
+      slack_notification: step.slack_notification ?? null,
+      issue_update: step.issue_update ?? null,
+      retry_limit: step.retry_limit ?? null,
+    });
+    edges.push({
+      id: nextEdgeId++,
+      workflow_id: workflowId,
+      source_node_key: prevKey,
+      event: "completed",
+      target_node_key: nodeKey,
+      edge_order: nextEdgeId - 1,
+    });
+    prevKey = nodeKey;
+  });
+
+  edges.push({
+    id: nextEdgeId++,
+    workflow_id: workflowId,
+    source_node_key: prevKey,
+    event: "completed",
+    target_node_key: "end",
+    edge_order: nextEdgeId - 1,
+  });
+
+  nodes.push({
+    id: nextNodeId++,
+    workflow_id: workflowId,
+    node_key: "end",
+    node_type: "end",
+    label: null,
+    command: "",
+    loop_group_key: null,
+    start_config: null,
+    end_config: {},
+    config: null,
+    github_config: null,
+    commit_push_config: null,
+    create_pr_config: null,
+    update_pr_description_config: null,
+    js_script_config: null,
+    js_install_config: null,
+    makefile_config: null,
+    slack_notification: null,
+    issue_update: null,
+    retry_limit: null,
+  });
+
+  return { nodes, edges, loop_groups: [] };
+}
+
 export function createWorkflow(overrides = {}) {
   const workflowId = overrides.id ?? 1;
   const projectId = overrides.project_id ?? 1;
+  const { steps: overrideSteps, ...restOverrides } = overrides;
   const defaultSteps = [
     {
       id: 101,
@@ -610,6 +712,15 @@ export function createWorkflow(overrides = {}) {
     },
   ];
 
+  const graph =
+    restOverrides.nodes !== undefined
+      ? {
+          nodes: restOverrides.nodes,
+          edges: restOverrides.edges ?? [],
+          loop_groups: restOverrides.loop_groups ?? [],
+        }
+      : stepsToWorkflowGraph(workflowId, overrideSteps ?? defaultSteps);
+
   return {
     id: workflowId,
     project_id: projectId,
@@ -617,10 +728,10 @@ export function createWorkflow(overrides = {}) {
     is_default: true,
     branch_template: "feat/{key}-{title}",
     base_branch: "main",
-    steps: defaultSteps,
+    ...graph,
     updated_at: DEFAULT_TIMESTAMP,
     created_at: DEFAULT_TIMESTAMP,
-    ...overrides,
+    ...restOverrides,
   };
 }
 

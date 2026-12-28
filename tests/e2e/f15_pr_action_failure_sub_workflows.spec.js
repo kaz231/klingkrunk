@@ -115,22 +115,30 @@ test.describe("F15 — PR GitHub Action Failure Sub-Workflows", () => {
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const prStep = createCalls[0].args.steps[1];
-    expect(prStep.create_pr_config.action_failure_sub_workflow).toEqual({
-      watched_workflows: [".github/workflows/ci.yml"],
-      auto_retry: true,
-      steps: [
-        expect.objectContaining({
-          step_type: "ai_agent",
-          config: expect.objectContaining({
-            prompt:
-              "Fix {steps.pr_action_failure_event.workflow} ({steps.pr_action_failure_event.status}) at {steps.pr_action_failure_event.step}:\n{steps.pr_action_failure_event.logs}",
-          }),
-        }),
-        expect.objectContaining({
-          step_type: "commit_push",
-        }),
-      ],
+    const { nodes, edges } = createCalls[0].args;
+    const prStep = nodes.find((n) => n.node_key === "step_2");
+    expect(prStep?.node_type).toBe("create_pull_request");
+    const afEdge1 = edges.find(
+      (e) => e.source_node_key === "step_2" && e.event === "pr_action_failed",
+    );
+    const afEdge2 = edges.find(
+      (e) =>
+        e.source_node_key === afEdge1?.target_node_key &&
+        e.event === "completed",
+    );
+    expect(
+      nodes.find((n) => n.node_key === afEdge1?.target_node_key),
+    ).toMatchObject({
+      node_type: "ai_agent",
+      config: expect.objectContaining({
+        prompt:
+          "Fix {steps.pr_action_failure_event.workflow} ({steps.pr_action_failure_event.status}) at {steps.pr_action_failure_event.step}:\n{steps.pr_action_failure_event.logs}",
+      }),
+    });
+    expect(
+      nodes.find((n) => n.node_key === afEdge2?.target_node_key),
+    ).toMatchObject({
+      node_type: "commit_push",
     });
 
     // Remove the sub-workflow via the trigger config drawer and verify save clears it
@@ -147,8 +155,8 @@ test.describe("F15 — PR GitHub Action Failure Sub-Workflows", () => {
     const updateCalls = await app.getCalls("update_project_workflow");
     expect(updateCalls).toHaveLength(1);
     expect(
-      updateCalls[0].args.steps[1].create_pr_config.action_failure_sub_workflow,
-    ).toBeNull();
+      updateCalls[0].args.edges.filter((e) => e.event === "pr_action_failed"),
+    ).toEqual([]);
   });
 
   test("displays action failure sub-workflow runs and step logs under the PR step", async ({
