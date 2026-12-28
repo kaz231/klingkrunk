@@ -36,7 +36,6 @@ export {
   getTaskBlackboard,
   rerunTaskSetup,
   retryTaskWorkflow,
-  triggerManualSubWorkflow,
   retrySlackNotificationStep,
   retryIssueUpdateStep,
   getTaskPrDetails,
@@ -64,7 +63,6 @@ export type {
   TasksSidebarTarget,
   TasksStore,
   TasksStoreDeps,
-  TriggerManualSubWorkflowParams,
 } from "./state/tasksStore.svelte.js";
 export {
   MY_OPEN_JQL,

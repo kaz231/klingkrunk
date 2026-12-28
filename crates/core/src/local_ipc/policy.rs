@@ -6,7 +6,7 @@ use crate::domains::workflows::{
     STEP_TYPE_AI_AGENT, STEP_TYPE_COMMIT_PUSH, STEP_TYPE_CREATE_PULL_REQUEST, STEP_TYPE_GITHUB_MCP,
     STEP_TYPE_ISSUE_UPDATE, STEP_TYPE_JS_INSTALL, STEP_TYPE_JS_SCRIPT, STEP_TYPE_MAKEFILE,
     STEP_TYPE_SCRIPT, STEP_TYPE_SLACK_NOTIFICATION, STEP_TYPE_UPDATE_PR_DESCRIPTION,
-    WorkflowGraphInput, WorkflowNodeInput, validate_workflow_inputs,
+    WorkflowGraphInput, WorkflowNodeInput, validate_workflow_inputs_structured,
 };
 use crate::paths::relative_path_segments;
 use serde::{Deserialize, Serialize};
@@ -565,8 +565,10 @@ fn validate_workflow_payload_on_host(
         ));
     }
 
-    validate_workflow_inputs(name, branch_template, graph)
-        .map_err(|err| IpcError::new(IpcErrorCode::InvalidInput, err))?;
+    validate_workflow_inputs_structured(name, branch_template, graph).map_err(|err| {
+        let details = err.to_details_value();
+        IpcError::with_details(IpcErrorCode::InvalidInput, err.message, details)
+    })?;
 
     validate_node_paths(&graph.nodes)
 }

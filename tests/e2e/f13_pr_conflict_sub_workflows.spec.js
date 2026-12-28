@@ -78,10 +78,15 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const prStep = createCalls[0].args.steps[1];
-    expect(prStep.create_pr_config.conflict_sub_workflow).toHaveLength(1);
-    expect(prStep.create_pr_config.conflict_sub_workflow[0]).toMatchObject({
-      step_type: "ai_agent",
+    const { nodes, edges } = createCalls[0].args;
+    const conflictEdge = edges.find(
+      (e) => e.source_node_key === "step_2" && e.event === "pr_conflict",
+    );
+    expect(conflictEdge).toBeDefined();
+    expect(
+      nodes.find((n) => n.node_key === conflictEdge.target_node_key),
+    ).toMatchObject({
+      node_type: "ai_agent",
       config: expect.objectContaining({
         prompt:
           "Resolve conflicts with {steps.pr_conflict_event.target_branch}.\n{steps.pr_conflict_event.status}",
@@ -102,7 +107,7 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
     const updateCalls = await app.getCalls("update_project_workflow");
     expect(updateCalls).toHaveLength(1);
     expect(
-      updateCalls[0].args.steps[1].create_pr_config.conflict_sub_workflow,
+      updateCalls[0].args.edges.filter((e) => e.event === "pr_conflict"),
     ).toEqual([]);
   });
 

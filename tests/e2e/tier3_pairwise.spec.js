@@ -227,14 +227,15 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
       branchTemplate: "feat/{key}/{ai-title}",
       baseBranch: "develop",
     });
-    expect(saveCalls[0].args.steps).toHaveLength(3);
-    expect(saveCalls[0].args.steps[0].step_type).toBe("js_install");
-    expect(saveCalls[0].args.steps[1].step_type).toBe("js_script");
-    expect(saveCalls[0].args.steps[2].step_type).toBe("create_pull_request");
-    expect(saveCalls[0].args.steps[2].create_pr_config.base_branch).toBe(
-      "develop",
+    const mainNodes = saveCalls[0].args.nodes.filter(
+      (n) => n.node_type !== "start" && n.node_type !== "end",
     );
-    expect(saveCalls[0].args.steps[2].slack_notification).toMatchObject({
+    expect(mainNodes).toHaveLength(3);
+    expect(mainNodes[0].node_type).toBe("js_install");
+    expect(mainNodes[1].node_type).toBe("js_script");
+    expect(mainNodes[2].node_type).toBe("create_pull_request");
+    expect(mainNodes[2].create_pr_config.base_branch).toBe("develop");
+    expect(mainNodes[2].slack_notification).toMatchObject({
       channel_id: "C0123456789",
     });
 

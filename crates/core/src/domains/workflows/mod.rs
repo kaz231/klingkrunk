@@ -13,8 +13,8 @@ pub use formatting::{
     split_makefile_path,
 };
 pub use repository::{
-    Workflow, create_workflow, delete_workflow, get_workflow, list_workflows_for_project,
-    update_workflow,
+    Workflow, WorkflowMutationError, create_workflow, create_workflow_structured, delete_workflow,
+    get_workflow, list_workflows_for_project, update_workflow, update_workflow_structured,
 };
 pub use types::{
     ACTION_FAILURE_STATUS_CANCELLED, ACTION_FAILURE_STATUS_FAILED, AiAgentConfig,
@@ -35,7 +35,8 @@ pub use types::{
     format_review_type_label, infer_step_type_from_config, is_script_step_type,
 };
 pub use validation::{
-    LoopIterationLimit, ScriptRetryLimit, normalize_relative_cwd, normalize_relative_makefile_path,
-    parse_script_retry_limit, validate_issue_update_config, validate_workflow_graph,
-    validate_workflow_inputs,
+    LoopIterationLimit, ScriptRetryLimit, WorkflowValidationError, WorkflowValidationErrorKind,
+    normalize_relative_cwd, normalize_relative_makefile_path, parse_script_retry_limit,
+    validate_issue_update_config, validate_workflow_graph, validate_workflow_graph_structured,
+    validate_workflow_inputs, validate_workflow_inputs_structured,
 };

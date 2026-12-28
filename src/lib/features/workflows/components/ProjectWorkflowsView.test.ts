@@ -67,7 +67,13 @@ import type {
   CreateProjectWorkflowParams,
   UpdateProjectWorkflowParams,
 } from "../api.js";
-import type { Workflow, WorkflowStepInput } from "../types.js";
+import type {
+  Workflow,
+  WorkflowEdgeInput,
+  WorkflowLoopGroupInput,
+  WorkflowNode,
+  WorkflowNodeInput,
+} from "../types.js";
 import ProjectWorkflowsView from "./ProjectWorkflowsView.svelte";
 import WorkflowListSidebar from "./WorkflowListSidebar.svelte";
 
@@ -154,14 +160,55 @@ const sampleWorkflow: Workflow = {
   base_branch: "main",
   created_at: "",
   updated_at: "",
-  steps: [
+  nodes: [
+    {
+      id: 100,
+      workflow_id: 10,
+      node_key: "start",
+      node_type: "start",
+      label: null,
+      command: "",
+      loop_group_key: null,
+      start_config: {},
+      end_config: null,
+      config: null,
+      github_config: null,
+      commit_push_config: null,
+      create_pr_config: null,
+      js_script_config: null,
+      js_install_config: null,
+      makefile_config: null,
+      slack_notification: null,
+    },
     {
       id: 101,
       workflow_id: 10,
-      step_order: 1,
-      step_type: "script",
+      node_key: "step_1",
+      node_type: "script",
       label: "Run tests",
       command: "pnpm test",
+      loop_group_key: null,
+      start_config: null,
+      end_config: null,
+      config: null,
+      github_config: null,
+      commit_push_config: null,
+      create_pr_config: null,
+      js_script_config: null,
+      js_install_config: null,
+      makefile_config: null,
+      slack_notification: null,
+    },
+    {
+      id: 102,
+      workflow_id: 10,
+      node_key: "end",
+      node_type: "end",
+      label: null,
+      command: "",
+      loop_group_key: null,
+      start_config: null,
+      end_config: {},
       config: null,
       github_config: null,
       commit_push_config: null,
@@ -172,7 +219,89 @@ const sampleWorkflow: Workflow = {
       slack_notification: null,
     },
   ],
+  edges: [
+    {
+      id: 1,
+      workflow_id: 10,
+      source_node_key: "start",
+      event: "completed",
+      target_node_key: "step_1",
+      edge_order: 1,
+    },
+    {
+      id: 2,
+      workflow_id: 10,
+      source_node_key: "step_1",
+      event: "completed",
+      target_node_key: "end",
+      edge_order: 2,
+    },
+  ],
+  loop_groups: [],
 };
+
+function toSavedWorkflow(
+  id: number,
+  projectId: number,
+  input: {
+    name: string;
+    isDefault: boolean;
+    branchTemplate: string;
+    baseBranch?: string | null;
+    nodes: WorkflowNodeInput[];
+    edges: WorkflowEdgeInput[];
+    loopGroups: WorkflowLoopGroupInput[];
+  },
+): Workflow {
+  return {
+    id,
+    project_id: projectId,
+    name: input.name,
+    is_default: input.isDefault,
+    branch_template: input.branchTemplate,
+    base_branch: input.baseBranch ?? null,
+    updated_at: "",
+    created_at: "",
+    nodes: input.nodes.map((n, idx) => ({
+      id: 200 + idx,
+      workflow_id: id,
+      node_key: n.node_key,
+      node_type: n.node_type as WorkflowNode["node_type"],
+      label: n.label ?? null,
+      command: n.command ?? "",
+      loop_group_key: n.loop_group_key ?? null,
+      start_config: n.start_config ?? null,
+      end_config: n.end_config ?? null,
+      config: n.config ?? null,
+      github_config: n.github_config ?? null,
+      commit_push_config: n.commit_push_config ?? null,
+      create_pr_config: n.create_pr_config ?? null,
+      update_pr_description_config: n.update_pr_description_config ?? null,
+      js_script_config: n.js_script_config ?? null,
+      js_install_config: n.js_install_config ?? null,
+      makefile_config: n.makefile_config ?? null,
+      slack_notification: n.slack_notification ?? null,
+      issue_update: n.issue_update ?? null,
+      retry_limit: n.retry_limit ?? null,
+    })),
+    edges: input.edges.map((e, idx) => ({
+      id: 300 + idx,
+      workflow_id: id,
+      source_node_key: e.source_node_key,
+      event: e.event,
+      target_node_key: e.target_node_key,
+      edge_order: idx + 1,
+    })),
+    loop_groups: input.loopGroups.map((g, idx) => ({
+      id: 400 + idx,
+      workflow_id: id,
+      group_key: g.group_key,
+      label: g.label ?? null,
+      iteration_limit: g.iteration_limit,
+      entry_node_key: g.entry_node_key,
+    })),
+  };
+}
 
 beforeAll(() => {
   Element.prototype.getAnimations ??= () => [];
@@ -190,26 +319,12 @@ beforeAll(() => {
 beforeEach(() => {
   apiMocks.listProjectWorkflows.mockResolvedValue([sampleWorkflow]);
   apiMocks.createProjectWorkflow.mockImplementation(
-    async (args: CreateProjectWorkflowParams) => ({
-      id: 99,
-      project_id: args.projectId,
-      name: args.name,
-      is_default: args.isDefault,
-      branch_template: args.branchTemplate,
-      base_branch: args.baseBranch,
-      steps: [],
-    }),
+    async (args: CreateProjectWorkflowParams) =>
+      toSavedWorkflow(99, args.projectId, args),
   );
   apiMocks.updateProjectWorkflow.mockImplementation(
-    async (args: UpdateProjectWorkflowParams) => ({
-      id: args.workflowId,
-      project_id: 1,
-      name: args.name,
-      is_default: args.isDefault,
-      branch_template: args.branchTemplate,
-      base_branch: args.baseBranch,
-      steps: [],
-    }),
+    async (args: UpdateProjectWorkflowParams) =>
+      toSavedWorkflow(args.workflowId, 1, args),
   );
   apiMocks.deleteProjectWorkflow.mockResolvedValue(undefined);
   apiMocks.listProjectBlackboardExamples.mockResolvedValue({});
@@ -376,14 +491,18 @@ describe("ProjectWorkflowsView", () => {
   });
 
   it("supports workflow selection, SideDrawer worktree config, unsaved edit persistence on drawer close, and CRUD", async () => {
-    const secondWf = {
+    const secondWf: Workflow = {
       id: 11,
       project_id: 1,
       name: "Release",
       is_default: false,
       branch_template: "release/{key}",
       base_branch: "legacy-base",
-      steps: [],
+      nodes: [],
+      edges: [],
+      loop_groups: [],
+      updated_at: "",
+      created_at: "",
     };
     apiMocks.listProjectWorkflows.mockResolvedValue([sampleWorkflow, secondWf]);
 
@@ -471,12 +590,12 @@ describe("ProjectWorkflowsView", () => {
       expect.objectContaining({
         projectId: 1,
         name: "Hotfix",
-        steps: [
+        nodes: expect.arrayContaining([
           expect.objectContaining({
-            step_type: "script",
+            node_type: "script",
             command: "echo hotfix",
           }),
-        ],
+        ]),
       }),
     );
 
@@ -630,12 +749,12 @@ describe("ProjectWorkflowsView", () => {
     await fireEvent.click(saveBtn);
     await flushUi();
     expect(apiMocks.createProjectWorkflow).toHaveBeenCalledTimes(1);
-    const savedSteps = apiMocks.createProjectWorkflow.mock.calls[0][0]
-      .steps as WorkflowStepInput[];
-    expect(savedSteps.some((s) => s.step_type === "create_pull_request")).toBe(
+    const savedNodes = apiMocks.createProjectWorkflow.mock.calls[0][0]
+      .nodes as WorkflowNodeInput[];
+    expect(savedNodes.some((s) => s.node_type === "create_pull_request")).toBe(
       true,
     );
-    expect(savedSteps.some((s) => s.step_type === "js_script")).toBe(true);
+    expect(savedNodes.some((s) => s.node_type === "js_script")).toBe(true);
   });
 
   it("displays error banner and resets saving/deleting flags when mutations fail", async () => {
@@ -677,14 +796,37 @@ describe("ProjectWorkflowsView", () => {
         is_default: false,
         branch_template: "{key}",
         base_branch: null,
-        steps: [
+        updated_at: "",
+        created_at: "",
+        nodes: [
+          {
+            id: 200,
+            workflow_id: 20,
+            node_key: "start",
+            node_type: "start",
+            label: null,
+            command: "",
+            loop_group_key: null,
+            start_config: {},
+            end_config: null,
+            config: null,
+            github_config: null,
+            commit_push_config: null,
+            create_pr_config: null,
+            js_script_config: null,
+            js_install_config: null,
+            slack_notification: null,
+          },
           {
             id: 201,
             workflow_id: 20,
-            step_order: 1,
-            step_type: "ai_agent",
+            node_key: "step_1",
+            node_type: "ai_agent",
             label: "Agent",
             command: "",
+            loop_group_key: null,
+            start_config: null,
+            end_config: null,
             config: {
               agent: "codex",
               model: null,
@@ -693,6 +835,11 @@ describe("ProjectWorkflowsView", () => {
               interactive: false,
               prompt: "Run {key}",
             },
+            github_config: null,
+            commit_push_config: null,
+            create_pr_config: null,
+            js_script_config: null,
+            js_install_config: null,
             slack_notification: {
               channel_id: "C1",
               message_template: "Hi",
@@ -701,10 +848,15 @@ describe("ProjectWorkflowsView", () => {
           {
             id: 202,
             workflow_id: 20,
-            step_order: 2,
-            step_type: "commit_push",
+            node_key: "step_2",
+            node_type: "commit_push",
             label: "Commit",
             command: "",
+            loop_group_key: null,
+            start_config: null,
+            end_config: null,
+            config: null,
+            github_config: null,
             commit_push_config: {
               message_template: "{issue_key}: {ai_summary}",
               summary_prompt: "Custom prompt",
@@ -712,14 +864,24 @@ describe("ProjectWorkflowsView", () => {
               model: "sonnet",
               effort: "high",
             },
+            create_pr_config: null,
+            js_script_config: null,
+            js_install_config: null,
+            slack_notification: null,
           },
           {
             id: 203,
             workflow_id: 20,
-            step_order: 3,
-            step_type: "create_pull_request",
+            node_key: "step_3",
+            node_type: "create_pull_request",
             label: "PR",
             command: "",
+            loop_group_key: null,
+            start_config: null,
+            end_config: null,
+            config: null,
+            github_config: null,
+            commit_push_config: null,
             create_pr_config: {
               template_path: null,
               custom_template: "Custom body",
@@ -730,8 +892,64 @@ describe("ProjectWorkflowsView", () => {
               base_branch: "main",
               draft: true,
             },
+            js_script_config: null,
+            js_install_config: null,
+            slack_notification: null,
+          },
+          {
+            id: 204,
+            workflow_id: 20,
+            node_key: "end",
+            node_type: "end",
+            label: null,
+            command: "",
+            loop_group_key: null,
+            start_config: null,
+            end_config: {},
+            config: null,
+            github_config: null,
+            commit_push_config: null,
+            create_pr_config: null,
+            js_script_config: null,
+            js_install_config: null,
+            slack_notification: null,
           },
         ],
+        edges: [
+          {
+            id: 1,
+            workflow_id: 20,
+            source_node_key: "start",
+            event: "completed",
+            target_node_key: "step_1",
+            edge_order: 1,
+          },
+          {
+            id: 2,
+            workflow_id: 20,
+            source_node_key: "step_1",
+            event: "completed",
+            target_node_key: "step_2",
+            edge_order: 2,
+          },
+          {
+            id: 3,
+            workflow_id: 20,
+            source_node_key: "step_2",
+            event: "completed",
+            target_node_key: "step_3",
+            edge_order: 3,
+          },
+          {
+            id: 4,
+            workflow_id: 20,
+            source_node_key: "step_3",
+            event: "completed",
+            target_node_key: "end",
+            edge_order: 4,
+          },
+        ],
+        loop_groups: [],
       },
     ]);
 
@@ -1116,7 +1334,9 @@ describe("ProjectWorkflowsView", () => {
       ...sampleWorkflow,
       id: 99,
       name: "Antigravity Flow",
-      steps: [],
+      nodes: [],
+      edges: [],
+      loop_groups: [],
     });
 
     render(ProjectWorkflowsView, {
@@ -1160,9 +1380,9 @@ describe("ProjectWorkflowsView", () => {
     expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "Antigravity Flow",
-        steps: [
+        nodes: expect.arrayContaining([
           expect.objectContaining({
-            step_type: "ai_agent",
+            node_type: "ai_agent",
             config: {
               agent: "antigravity",
               model: "gemini-4-neon-high",
@@ -1173,7 +1393,7 @@ describe("ProjectWorkflowsView", () => {
               prompt: "Implement {key}",
             },
           }),
-        ],
+        ]),
       }),
     );
   });
@@ -1188,7 +1408,9 @@ describe("ProjectWorkflowsView", () => {
       ...sampleWorkflow,
       id: 100,
       name: "Codex Flow",
-      steps: [],
+      nodes: [],
+      edges: [],
+      loop_groups: [],
     });
 
     render(ProjectWorkflowsView, {
@@ -1256,9 +1478,9 @@ describe("ProjectWorkflowsView", () => {
     expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "Codex Flow",
-        steps: [
+        nodes: expect.arrayContaining([
           expect.objectContaining({
-            step_type: "ai_agent",
+            node_type: "ai_agent",
             config: {
               agent: "codex",
               model: "gpt-6.2-sol",
@@ -1269,7 +1491,7 @@ describe("ProjectWorkflowsView", () => {
               prompt: "Implement {key}",
             },
           }),
-        ],
+        ]),
       }),
     );
   });
@@ -1280,7 +1502,9 @@ describe("ProjectWorkflowsView", () => {
       ...sampleWorkflow,
       id: 101,
       name: "PR Review Flow",
-      steps: [],
+      nodes: [],
+      edges: [],
+      loop_groups: [],
     });
 
     render(ProjectWorkflowsView, {
@@ -1331,20 +1555,28 @@ describe("ProjectWorkflowsView", () => {
     expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "PR Review Flow",
-        steps: [
-          expect.objectContaining({ step_type: "github_mcp" }),
+        nodes: expect.arrayContaining([
           expect.objectContaining({
-            step_type: "create_pull_request",
-            create_pr_config: expect.objectContaining({
-              review_sub_workflow: [
-                expect.objectContaining({
-                  step_type: "script",
-                  command: "pnpm test",
-                }),
-              ],
-            }),
+            node_key: "step_1",
+            node_type: "github_mcp",
           }),
-        ],
+          expect.objectContaining({
+            node_key: "step_2",
+            node_type: "create_pull_request",
+          }),
+          expect.objectContaining({
+            node_key: "step_2_review_1",
+            node_type: "script",
+            command: "pnpm test",
+          }),
+        ]),
+        edges: expect.arrayContaining([
+          {
+            source_node_key: "step_2",
+            event: "code_review_assigned",
+            target_node_key: "step_2_review_1",
+          },
+        ]),
       }),
     );
   });
@@ -1357,7 +1589,11 @@ describe("ProjectWorkflowsView", () => {
       is_default: true,
       branch_template: "{key}-{title}",
       base_branch: null,
-      steps: [],
+      nodes: [],
+      edges: [],
+      loop_groups: [],
+      updated_at: "",
+      created_at: "",
     });
 
     render(ProjectWorkflowsView, {
@@ -1441,30 +1677,12 @@ describe("ProjectWorkflowsView", () => {
     expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "Manual PR Flow",
-        steps: [
+        nodes: expect.arrayContaining([
           expect.objectContaining({
-            step_type: "create_pull_request",
-            create_pr_config: expect.objectContaining({
-              manual_sub_workflows: [
-                expect.objectContaining({
-                  name: "Fix Lint",
-                  steps: [
-                    expect.objectContaining({
-                      step_type: "ai_agent",
-                      config: expect.objectContaining({
-                        prompt: "Handle user request: {prompt}",
-                      }),
-                    }),
-                  ],
-                }),
-                expect.objectContaining({
-                  name: "Add Tests",
-                  steps: [],
-                }),
-              ],
-            }),
+            node_key: "step_1",
+            node_type: "create_pull_request",
           }),
-        ],
+        ]),
       }),
     );
   });
@@ -1515,25 +1733,29 @@ describe("ProjectWorkflowsView", () => {
       isDefault: false,
       branchTemplate: "feat/{key}-{title}",
       baseBranch: "main",
-      steps: [
-        {
-          step_type: "script",
+      nodes: [
+        expect.objectContaining({ node_key: "start", node_type: "start" }),
+        expect.objectContaining({
+          node_key: "step_1",
+          node_type: "script",
           label: "Run tests",
           command: "pnpm test",
-          config: null,
-          github_config: null,
-          commit_push_config: null,
-          create_pr_config: null,
-          update_pr_description_config: null,
-          js_script_config: null,
-          js_install_config: null,
-          makefile_config: null,
-          slack_notification: null,
-          issue_update: null,
-          retry_limit: null,
-          failure_sub_workflow: [],
+        }),
+        expect.objectContaining({ node_key: "end", node_type: "end" }),
+      ],
+      edges: [
+        {
+          source_node_key: "start",
+          event: "completed",
+          target_node_key: "step_1",
+        },
+        {
+          source_node_key: "step_1",
+          event: "completed",
+          target_node_key: "end",
         },
       ],
+      loopGroups: [],
     });
     expect(screen.getByText("Saved Workflows (2)")).toBeTruthy();
     expect(
@@ -1727,16 +1949,16 @@ describe("ProjectWorkflowsView", () => {
     expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "Go CI",
-        steps: [
+        nodes: expect.arrayContaining([
           expect.objectContaining({
-            step_type: "makefile",
+            node_type: "makefile",
             makefile_config: {
               makefile_path: "services/api/makefile",
               target: "run",
               args: "PORT=8080",
             },
           }),
-        ],
+        ]),
       }),
     );
   });
@@ -1748,43 +1970,13 @@ describe("ProjectWorkflowsView", () => {
     );
     apiMocks.createProjectWorkflow.mockImplementationOnce(
       async (input: CreateProjectWorkflowParams) => {
-        savedWorkflow = {
-          id: 95,
-          project_id: input.projectId,
-          name: input.name,
-          is_default: input.isDefault,
-          branch_template: input.branchTemplate,
-          base_branch: input.baseBranch ?? null,
-          updated_at: "",
-          created_at: "",
-          steps: input.steps.map((s, idx) => ({
-            ...s,
-            id: 200 + idx,
-            workflow_id: 95,
-            step_order: idx,
-          })) as Workflow["steps"],
-        };
+        savedWorkflow = toSavedWorkflow(95, input.projectId, input);
         return savedWorkflow;
       },
     );
     apiMocks.updateProjectWorkflow.mockImplementationOnce(
       async (input: UpdateProjectWorkflowParams) => {
-        savedWorkflow = {
-          id: input.workflowId,
-          project_id: 1,
-          name: input.name,
-          is_default: input.isDefault,
-          branch_template: input.branchTemplate,
-          base_branch: input.baseBranch ?? null,
-          updated_at: "",
-          created_at: "",
-          steps: input.steps.map((s, idx) => ({
-            ...s,
-            id: 300 + idx,
-            workflow_id: input.workflowId,
-            step_order: idx,
-          })) as Workflow["steps"],
-        };
+        savedWorkflow = toSavedWorkflow(input.workflowId, 1, input);
         return savedWorkflow;
       },
     );
@@ -1839,23 +2031,30 @@ describe("ProjectWorkflowsView", () => {
     expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "PR Conflict Flow",
-        steps: [
-          expect.objectContaining({ step_type: "github_mcp" }),
+        nodes: expect.arrayContaining([
           expect.objectContaining({
-            step_type: "create_pull_request",
-            create_pr_config: expect.objectContaining({
-              conflict_sub_workflow: [
-                expect.objectContaining({
-                  step_type: "ai_agent",
-                  config: expect.objectContaining({
-                    prompt:
-                      "Resolve conflicts against base.\n{conflict_context}",
-                  }),
-                }),
-              ],
+            node_key: "step_1",
+            node_type: "github_mcp",
+          }),
+          expect.objectContaining({
+            node_key: "step_2",
+            node_type: "create_pull_request",
+          }),
+          expect.objectContaining({
+            node_key: "step_2_conflict_1",
+            node_type: "ai_agent",
+            config: expect.objectContaining({
+              prompt: "Resolve conflicts against base.\n{conflict_context}",
             }),
           }),
-        ],
+        ]),
+        edges: expect.arrayContaining([
+          {
+            source_node_key: "step_2",
+            event: "pr_conflict",
+            target_node_key: "step_2_conflict_1",
+          },
+        ]),
       }),
     );
 
@@ -1873,15 +2072,9 @@ describe("ProjectWorkflowsView", () => {
     expect(apiMocks.updateProjectWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
         workflowId: 95,
-        steps: [
-          expect.objectContaining({ step_type: "github_mcp" }),
-          expect.objectContaining({
-            step_type: "create_pull_request",
-            create_pr_config: expect.objectContaining({
-              conflict_sub_workflow: [],
-            }),
-          }),
-        ],
+        edges: expect.not.arrayContaining([
+          expect.objectContaining({ event: "pr_conflict" }),
+        ]),
       }),
     );
   });
@@ -1893,43 +2086,13 @@ describe("ProjectWorkflowsView", () => {
     );
     apiMocks.createProjectWorkflow.mockImplementationOnce(
       async (args: CreateProjectWorkflowParams) => {
-        savedWorkflow = {
-          id: 96,
-          project_id: args.projectId,
-          name: args.name,
-          is_default: args.isDefault,
-          branch_template: args.branchTemplate,
-          base_branch: args.baseBranch ?? null,
-          updated_at: "",
-          created_at: "",
-          steps: args.steps.map((s, idx) => ({
-            ...s,
-            id: 200 + idx,
-            workflow_id: 96,
-            step_order: idx,
-          })) as Workflow["steps"],
-        };
+        savedWorkflow = toSavedWorkflow(96, args.projectId, args);
         return savedWorkflow;
       },
     );
     apiMocks.updateProjectWorkflow.mockImplementationOnce(
       async (args: UpdateProjectWorkflowParams) => {
-        savedWorkflow = {
-          id: args.workflowId,
-          project_id: 1,
-          name: args.name,
-          is_default: args.isDefault,
-          branch_template: args.branchTemplate,
-          base_branch: args.baseBranch ?? null,
-          updated_at: "",
-          created_at: "",
-          steps: args.steps.map((s, idx) => ({
-            ...s,
-            id: 300 + idx,
-            workflow_id: args.workflowId,
-            step_order: idx,
-          })) as Workflow["steps"],
-        };
+        savedWorkflow = toSavedWorkflow(args.workflowId, 1, args);
         return savedWorkflow;
       },
     );
@@ -1984,26 +2147,27 @@ describe("ProjectWorkflowsView", () => {
     expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "PR Action Failure Flow",
-        steps: [
+        nodes: expect.arrayContaining([
           expect.objectContaining({
-            step_type: "create_pull_request",
-            create_pr_config: expect.objectContaining({
-              action_failure_sub_workflow: {
-                watched_workflows: [".github/workflows/ci.yml"],
-                auto_retry: true,
-                steps: [
-                  expect.objectContaining({
-                    step_type: "ai_agent",
-                    config: expect.objectContaining({
-                      prompt:
-                        "Fix {steps.pr_action_failure_event.workflow} ({steps.pr_action_failure_event.status}): {steps.pr_action_failure_event.logs}",
-                    }),
-                  }),
-                ],
-              },
+            node_key: "step_1",
+            node_type: "create_pull_request",
+          }),
+          expect.objectContaining({
+            node_key: "step_1_action_failure_1",
+            node_type: "ai_agent",
+            config: expect.objectContaining({
+              prompt:
+                "Fix {steps.pr_action_failure_event.workflow} ({steps.pr_action_failure_event.status}): {steps.pr_action_failure_event.logs}",
             }),
           }),
-        ],
+        ]),
+        edges: expect.arrayContaining([
+          {
+            source_node_key: "step_1",
+            event: "pr_action_failed",
+            target_node_key: "step_1_action_failure_1",
+          },
+        ]),
       }),
     );
 
@@ -2021,14 +2185,9 @@ describe("ProjectWorkflowsView", () => {
     expect(apiMocks.updateProjectWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
         workflowId: 96,
-        steps: [
-          expect.objectContaining({
-            step_type: "create_pull_request",
-            create_pr_config: expect.objectContaining({
-              action_failure_sub_workflow: null,
-            }),
-          }),
-        ],
+        edges: expect.not.arrayContaining([
+          expect.objectContaining({ event: "pr_action_failed" }),
+        ]),
       }),
     );
   });

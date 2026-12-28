@@ -191,7 +191,6 @@ pub fn run() {
             commands::tasks::get_task_blackboard,
             commands::tasks::rerun_task_setup,
             commands::tasks::retry_task_workflow,
-            commands::tasks::trigger_manual_sub_workflow,
             commands::projects::list_project_workflows,
             commands::projects::list_project_blackboard_examples,
             commands::projects::list_project_pr_templates,

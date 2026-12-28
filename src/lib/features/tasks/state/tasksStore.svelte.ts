@@ -16,7 +16,6 @@ import {
   retryIssueUpdateStep,
   retrySlackNotificationStep,
   retryTaskWorkflow,
-  triggerManualSubWorkflow,
 } from "../api.js";
 import { PR_STATE } from "../prCodeReview.js";
 import {
@@ -55,12 +54,6 @@ export interface ArchiveForcePrompt {
 export interface TasksSidebarTarget {
   type: string;
   stepKey?: string;
-}
-
-export interface TriggerManualSubWorkflowParams {
-  stepKey: string;
-  subWorkflowId: string;
-  prompt: string;
 }
 
 export interface OrchestratorArchivedLike {
@@ -133,10 +126,6 @@ export interface TasksStore {
   handleRetryIssueUpdate: (
     task: Task | null | undefined,
     stepKey: string,
-  ) => Promise<void>;
-  handleTriggerManualSubWorkflow: (
-    task: Task | null | undefined,
-    params: TriggerManualSubWorkflowParams,
   ) => Promise<void>;
   handleRefreshTaskIssue: (task: Task | null | undefined) => Promise<void>;
   handleTaskCreated: (
@@ -707,45 +696,6 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
       if (!disposed && reqEpoch === epoch) {
         rerunningSetup = false;
       }
-    }
-  }
-
-  async function handleTriggerManualSubWorkflow(
-    task: Task | null | undefined = selectedTask,
-    { stepKey, subWorkflowId, prompt }: TriggerManualSubWorkflowParams = {
-      stepKey: "",
-      subWorkflowId: "",
-      prompt: "",
-    },
-  ): Promise<void> {
-    if (disposed || !task) return;
-    const reqEpoch = epoch;
-    const reqActionSeq = taskActionSeqById[task.id] ?? 0;
-    errorMsg = "";
-    const createdSteps = await triggerManualSubWorkflow(
-      task.id,
-      stepKey,
-      subWorkflowId,
-      prompt,
-    );
-    if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
-    if (Array.isArray(createdSteps) && createdSteps.length > 0) {
-      const byKey = new SvelteMap(
-        (stepsByTask[task.id] ?? []).map((s) => [s.step_key, s]),
-      );
-      for (const s of createdSteps) {
-        clearPendingStepLogs(task.id, s.step_key);
-        byKey.set(s.step_key, s);
-      }
-      stepsByTask = {
-        ...stepsByTask,
-        [task.id]: Array.from(byKey.values()),
-      };
-      const firstRunnable = createdSteps[1] ?? createdSteps[0];
-      deps.onOpenSidebar?.({
-        type: "logs",
-        stepKey: firstRunnable.step_key,
-      });
     }
   }
 
@@ -1320,7 +1270,6 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
     handleRetryWorkflow,
     handleRetrySlackNotification,
     handleRetryIssueUpdate,
-    handleTriggerManualSubWorkflow,
     handleRefreshTaskIssue,
     handleTaskCreated,
     handleTaskDeleted,

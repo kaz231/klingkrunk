@@ -178,12 +178,14 @@ impl IpcResponse {
     }
 
     pub fn err(request_id: Option<String>, code: IpcErrorCode, message: impl Into<String>) -> Self {
+        Self::error(request_id, IpcError::new(code, message))
+    }
+
+    pub fn error(request_id: Option<String>, error: IpcError) -> Self {
         Self {
             version: IPC_PROTOCOL_VERSION,
             request_id,
-            result: IpcResult::Error {
-                error: IpcError::new(code, message),
-            },
+            result: IpcResult::Error { error },
         }
     }
 
@@ -271,6 +273,8 @@ pub enum IpcErrorCode {
 pub struct IpcError {
     pub code: IpcErrorCode,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
 }
 
 impl IpcError {
@@ -278,6 +282,19 @@ impl IpcError {
         Self {
             code,
             message: message.into(),
+            details: None,
+        }
+    }
+
+    pub fn with_details(
+        code: IpcErrorCode,
+        message: impl Into<String>,
+        details: serde_json::Value,
+    ) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            details: Some(details),
         }
     }
 }
@@ -540,5 +557,85 @@ mod tests {
         let with_unknown =
             r#"{"version":1,"extra":true,"payload":{"method":"list_projects","params":{}}}"#;
         assert!(serde_json::from_str::<IpcRequest>(with_unknown).is_err());
+
+        // Legacy CreateWorkflow payload containing `steps` is rejected cleanly.
+        let legacy_create = r#"{"version":1,"payload":{"method":"create_workflow","params":{"project_id":1,"name":"Legacy","branch_template":"feat/{key}","steps":[]}}}"#;
+        assert!(serde_json::from_str::<IpcRequest>(legacy_create).is_err());
+    }
+
+    #[test]
+    fn graph_with_event_edges_and_loop_groups_round_trips_over_ipc_protocol() {
+        let mut test_node = WorkflowNodeInput::script("test", Some("Run tests"), "cargo test");
+        test_node.loop_group_key = Some("retry_loop".to_string());
+        let mut fix_node = WorkflowNodeInput {
+            node_key: "fix".to_string(),
+            node_type: "ai_agent".to_string(),
+            label: Some("Fix tests".to_string()),
+            loop_group_key: Some("retry_loop".to_string()),
+            config: Some(crate::domains::workflows::AiAgentConfig {
+                agent: "claude".to_string(),
+                model: Some("sonnet".to_string()),
+                effort: None,
+                permission_mode: "default".to_string(),
+                sandbox: true,
+                interactive: false,
+                prompt: "Fix failing tests".to_string(),
+            }),
+            ..WorkflowNodeInput::default()
+        };
+        fix_node.slack_notification = None;
+
+        let req = IpcRequest::new(
+            Some("req-loop".to_string()),
+            IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
+                project_id: 1,
+                name: "Loop Flow".to_string(),
+                is_default: false,
+                branch_template: "feat/{key}".to_string(),
+                base_branch: Some("main".to_string()),
+                nodes: vec![
+                    WorkflowNodeInput::start("start"),
+                    test_node,
+                    fix_node,
+                    WorkflowNodeInput::end("end_ok", Some("Done")),
+                    WorkflowNodeInput::end("end_fail", Some("Failed")),
+                ],
+                edges: vec![
+                    WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "test"),
+                    WorkflowEdgeInput::new("test", WorkflowNodeEvent::Completed, "end_ok"),
+                    WorkflowEdgeInput::new("test", WorkflowNodeEvent::Failed, "fix"),
+                    WorkflowEdgeInput::new("fix", WorkflowNodeEvent::Completed, "test"),
+                    WorkflowEdgeInput::new("fix", WorkflowNodeEvent::Failed, "end_fail"),
+                ],
+                loop_groups: vec![WorkflowLoopGroupInput {
+                    group_key: "retry_loop".to_string(),
+                    label: Some("Retry Loop".to_string()),
+                    iteration_limit: 2,
+                    entry_node_key: "test".to_string(),
+                }],
+            }),
+        );
+
+        let json = serde_json::to_string(&req).unwrap();
+        let decoded: IpcRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, req);
+
+        let err_resp = IpcResponse {
+            version: IPC_PROTOCOL_VERSION,
+            request_id: Some("req-err".to_string()),
+            result: IpcResult::Error {
+                error: IpcError::with_details(
+                    IpcErrorCode::InvalidInput,
+                    "Loop group 'retry_loop' iteration limit cannot be negative (got -1)",
+                    serde_json::json!({
+                        "kind": "loop_group",
+                        "group_key": "retry_loop"
+                    }),
+                ),
+            },
+        };
+        let err_json = serde_json::to_string(&err_resp).unwrap();
+        let decoded_err: IpcResponse = serde_json::from_str(&err_json).unwrap();
+        assert_eq!(decoded_err, err_resp);
     }
 }

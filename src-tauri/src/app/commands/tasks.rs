@@ -524,22 +524,6 @@ pub fn retry_task_workflow(
     Ok(steps)
 }
 
-/// Legacy manual sub-workflow trigger removed in the unified workflow graph model.
-#[tauri::command]
-pub fn trigger_manual_sub_workflow(
-    _task_id: i64,
-    _step_key: String,
-    _sub_workflow_id: String,
-    _prompt: String,
-    _app: tauri::AppHandle,
-) -> Result<Vec<TaskStep>, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("trigger_manual_sub_workflow");
-    Err(
-        "Manual sub-workflows are no longer supported in the unified workflow graph model"
-            .to_string(),
-    )
-}
-
 /// Lists recorded agent telemetry entries for `task_id`.
 #[tauri::command]
 pub fn list_task_telemetry(
