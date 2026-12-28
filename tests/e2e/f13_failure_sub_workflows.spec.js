@@ -8,8 +8,8 @@ import {
   test,
 } from "./helpers/fixtures.js";
 
-test.describe("F13 — Script Failure Sub-Workflows & Retry Loop", () => {
-  test("attaches failure sub-workflows to script, js_script, and makefile steps, validates retry limits, and saves", async ({
+test.describe("F13 — Script Failure Branches & Retry Limit", () => {
+  test("wires failed event branches on script, js_script, and makefile nodes, validates retry limits, and saves", async ({
     app,
   }) => {
     const project = createProject({
@@ -43,22 +43,14 @@ test.describe("F13 — Script Failure Sub-Workflows & Retry Loop", () => {
     await app.workflows.newWorkflowButton.click();
 
     // Wait for project tech context (js_script + makefile) to hydrate
-    await app.workflows.openAddMainDialog();
+    await app.workflows.openAddStartDialog();
     await expect(app.workflows.addDialogOption("step:js_script")).toBeVisible();
     await expect(app.workflows.addDialogOption("step:makefile")).toBeVisible();
     await app.workflows.cancelAddButton.click();
 
     await app.workflows.nameInput.fill("Self-Healing CI");
 
-    // Non-script step must NOT offer Failure Sub-Workflow
-    await app.workflows.addStep("github_mcp");
-    await app.workflows.openAddStepDialog(0);
-    await expect(
-      app.workflows.addDialogOption("attach:failure_sub_workflow"),
-    ).toHaveCount(0);
-    await app.workflows.cancelAddButton.click();
-
-    // 1) Add script, js_script, and makefile steps and validate retry limit
+    // 1) Add script, js_script, and makefile nodes and validate retry limit
     await app.workflows.addStep("script");
     await app.workflows.drawer.getByLabel("Command").fill("cargo test");
     const retryInput = app.workflows.drawer.getByTestId(
@@ -89,19 +81,13 @@ test.describe("F13 — Script Failure Sub-Workflows & Retry Loop", () => {
     await app.workflows.addStep("js_script");
     await app.workflows.addStep("makefile");
 
-    // Attach Failure Sub-Workflow to script step & verify Create PR / Update PR Description excluded
-    await app.workflows.attachToStep(1, "attach:failure_sub_workflow");
-    await expect(app.workflows.failureTriggerNodes).toHaveCount(1);
-    await app.workflows.openAddFailureDialog(0);
-    await expect(
-      app.workflows.addDialogOption("step:create_pull_request"),
-    ).toHaveCount(0);
-    await expect(
-      app.workflows.addDialogOption("step:update_pr_description"),
-    ).toHaveCount(0);
-    await app.workflows.confirmAddOption("step:ai_agent");
+    // Attach failed event branch to script node & verify failure_event blackboard fields
+    await app.workflows.addBranchFromStep(0, {
+      event: "failed",
+      stepType: "ai_agent",
+      mode: "parallel",
+    });
 
-    await expect(app.workflows.failureStepNodes).toHaveCount(1);
     await expect(
       app.workflows.drawer.getByTestId("add-context-button"),
     ).toBeVisible();
@@ -117,18 +103,22 @@ test.describe("F13 — Script Failure Sub-Workflows & Retry Loop", () => {
     ).toHaveCount(0);
     await app.workflows.drawer
       .getByLabel("Prompt")
-      .fill("Fix the failure:\n{script_output}");
+      .fill("Fix the failure:\n{steps.failure_event.output}");
 
-    // Attach Failure Sub-Workflow to js_script step (default retry limit = 3)
-    await app.workflows.attachToStep(2, "attach:failure_sub_workflow");
-    await expect(app.workflows.failureTriggerNodes).toHaveCount(2);
-    await app.workflows.addFailureSubWorkflowStep("script", 1);
+    // Attach failed branch to js_script node (default retry limit = 3)
+    await app.workflows.addBranchFromStep(1, {
+      event: "failed",
+      stepType: "script",
+      mode: "parallel",
+    });
     await app.workflows.drawer.getByLabel("Command").fill("pnpm lint --fix");
 
-    // Attach Failure Sub-Workflow to makefile step
-    await app.workflows.attachToStep(3, "attach:failure_sub_workflow");
-    await expect(app.workflows.failureTriggerNodes).toHaveCount(3);
-    await app.workflows.addFailureSubWorkflowStep("script", 2);
+    // Attach failed branch to makefile node
+    await app.workflows.addBranchFromStep(2, {
+      event: "failed",
+      stepType: "script",
+      mode: "parallel",
+    });
     await app.workflows.drawer.getByLabel("Command").fill("make clean");
 
     await app.workflows.createWorkflow();
@@ -136,19 +126,23 @@ test.describe("F13 — Script Failure Sub-Workflows & Retry Loop", () => {
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const savedSteps = createCalls[0].args.steps;
-    expect(savedSteps[1].step_type).toBe("script");
-    expect(savedSteps[1].retry_limit).toBe(4);
-    expect(savedSteps[1].failure_sub_workflow).toHaveLength(1);
-    expect(savedSteps[1].failure_sub_workflow[0].config.prompt).toBe(
-      "Fix the failure:\n{script_output}",
+    const { nodes, edges } = createCalls[0].args;
+    const stepNodes = nodes.filter(
+      (n) => n.node_type !== "start" && n.node_type !== "end",
     );
-    expect(savedSteps[2].step_type).toBe("js_script");
-    expect(savedSteps[2].retry_limit).toBe(3);
-    expect(savedSteps[2].failure_sub_workflow).toHaveLength(1);
-    expect(savedSteps[3].step_type).toBe("makefile");
-    expect(savedSteps[3].retry_limit).toBe(3);
-    expect(savedSteps[3].failure_sub_workflow).toHaveLength(1);
+    expect(stepNodes[0]).toMatchObject({ node_type: "script", retry_limit: 4 });
+    expect(stepNodes[1]).toMatchObject({
+      node_type: "js_script",
+      retry_limit: 3,
+    });
+    expect(stepNodes[2]).toMatchObject({
+      node_type: "makefile",
+      retry_limit: 3,
+    });
+    expect(stepNodes[3].config.prompt).toBe(
+      "Fix the failure:\n{steps.failure_event.output}",
+    );
+    expect(edges.filter((e) => e.event === "failed")).toHaveLength(3);
   });
 
   test("displays failure sub-workflow branch, try count, and script failure output on the task timeline", async ({

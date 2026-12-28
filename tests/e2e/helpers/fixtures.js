@@ -610,6 +610,120 @@ export function createWorkflow(overrides = {}) {
     },
   ];
 
+  const { steps: overrideSteps, ...restOverrides } = overrides;
+
+  if (Array.isArray(restOverrides.nodes)) {
+    return {
+      id: workflowId,
+      project_id: projectId,
+      name: "Full Delivery Pipeline",
+      is_default: true,
+      branch_template: "feat/{key}-{title}",
+      base_branch: "main",
+      edges: [],
+      loop_groups: [],
+      updated_at: DEFAULT_TIMESTAMP,
+      created_at: DEFAULT_TIMESTAMP,
+      ...restOverrides,
+    };
+  }
+
+  const sourceSteps = Array.isArray(overrideSteps)
+    ? overrideSteps
+    : defaultSteps;
+
+  const nodes = [
+    {
+      id: workflowId * 1000 + 1,
+      workflow_id: workflowId,
+      node_key: "start",
+      node_type: "start",
+      label: null,
+      command: "",
+      loop_group_key: null,
+      start_config: {},
+      end_config: null,
+      config: null,
+      github_config: null,
+      commit_push_config: null,
+      create_pr_config: null,
+      update_pr_description_config: null,
+      js_script_config: null,
+      js_install_config: null,
+      makefile_config: null,
+      slack_notification: null,
+      issue_update: null,
+      retry_limit: null,
+    },
+    ...sourceSteps.map((s, idx) => ({
+      id: s.id ?? workflowId * 1000 + idx + 2,
+      workflow_id: workflowId,
+      node_key: s.node_key ?? `step_${idx + 1}`,
+      node_type: s.node_type ?? s.step_type ?? "script",
+      label: s.label ?? null,
+      command: s.command ?? "",
+      loop_group_key: s.loop_group_key ?? null,
+      start_config: null,
+      end_config: null,
+      config: s.config ?? null,
+      github_config: s.github_config ?? null,
+      commit_push_config: s.commit_push_config ?? null,
+      create_pr_config: s.create_pr_config ?? null,
+      update_pr_description_config: s.update_pr_description_config ?? null,
+      js_script_config: s.js_script_config ?? null,
+      js_install_config: s.js_install_config ?? null,
+      makefile_config: s.makefile_config ?? null,
+      slack_notification: s.slack_notification ?? null,
+      issue_update: s.issue_update ?? null,
+      retry_limit: s.retry_limit ?? null,
+    })),
+    {
+      id: workflowId * 1000 + sourceSteps.length + 2,
+      workflow_id: workflowId,
+      node_key: "end",
+      node_type: "end",
+      label: null,
+      command: "",
+      loop_group_key: null,
+      start_config: null,
+      end_config: {},
+      config: null,
+      github_config: null,
+      commit_push_config: null,
+      create_pr_config: null,
+      update_pr_description_config: null,
+      js_script_config: null,
+      js_install_config: null,
+      makefile_config: null,
+      slack_notification: null,
+      issue_update: null,
+      retry_limit: null,
+    },
+  ];
+
+  const edges = [];
+  let prevKey = "start";
+  for (let idx = 0; idx < sourceSteps.length; idx += 1) {
+    const targetKey = sourceSteps[idx].node_key ?? `step_${idx + 1}`;
+    edges.push({
+      id: workflowId * 1000 + idx + 1,
+      workflow_id: workflowId,
+      source_node_key: prevKey,
+      event: "completed",
+      target_node_key: targetKey,
+      edge_order: idx + 1,
+    });
+    prevKey = targetKey;
+  }
+  edges.push({
+    id: workflowId * 1000 + sourceSteps.length + 1,
+    workflow_id: workflowId,
+    source_node_key: prevKey,
+    event: "completed",
+    target_node_key: "end",
+    edge_order: sourceSteps.length + 1,
+  });
+
   return {
     id: workflowId,
     project_id: projectId,
@@ -617,10 +731,12 @@ export function createWorkflow(overrides = {}) {
     is_default: true,
     branch_template: "feat/{key}-{title}",
     base_branch: "main",
-    steps: defaultSteps,
+    nodes,
+    edges,
+    loop_groups: [],
     updated_at: DEFAULT_TIMESTAMP,
     created_at: DEFAULT_TIMESTAMP,
-    ...overrides,
+    ...restOverrides,
   };
 }
 

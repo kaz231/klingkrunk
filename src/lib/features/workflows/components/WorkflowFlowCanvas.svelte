@@ -3,7 +3,6 @@
     Background,
     BackgroundVariant,
     Controls,
-    SmoothStepEdge,
     SvelteFlow,
     type Edge,
     type EdgeTypes,
@@ -17,49 +16,21 @@
     WORKFLOW_NODE_TYPE,
     type WorkflowGraph,
   } from "../workflowGraph.js";
-  import WorkflowActionFailureTriggerNode from "./WorkflowActionFailureTriggerNode.svelte";
-  import WorkflowAddNode from "./WorkflowAddNode.svelte";
-  import WorkflowConflictTriggerNode from "./WorkflowConflictTriggerNode.svelte";
-  import WorkflowFailureTriggerNode from "./WorkflowFailureTriggerNode.svelte";
-  import WorkflowIssueUpdateNode from "./WorkflowIssueUpdateNode.svelte";
-  import WorkflowManualTriggerNode from "./WorkflowManualTriggerNode.svelte";
-  import WorkflowMergedTriggerNode from "./WorkflowMergedTriggerNode.svelte";
-  import WorkflowReviewTriggerNode from "./WorkflowReviewTriggerNode.svelte";
-  import WorkflowSlackNode from "./WorkflowSlackNode.svelte";
+  import WorkflowEndNode from "./WorkflowEndNode.svelte";
+  import WorkflowEventEdge from "./WorkflowEventEdge.svelte";
+  import WorkflowLoopGroupNode from "./WorkflowLoopGroupNode.svelte";
+  import WorkflowStartNode from "./WorkflowStartNode.svelte";
   import WorkflowStepNode from "./WorkflowStepNode.svelte";
-  import WorkflowWorktreeNode from "./WorkflowWorktreeNode.svelte";
 
   const NODE_TYPES: NodeTypes = {
-    [WORKFLOW_NODE_TYPE.WORKTREE]: WorkflowWorktreeNode,
+    [WORKFLOW_NODE_TYPE.START]: WorkflowStartNode,
     [WORKFLOW_NODE_TYPE.STEP]: WorkflowStepNode,
-    [WORKFLOW_NODE_TYPE.SLACK_NOTIFICATION]: WorkflowSlackNode,
-    [WORKFLOW_NODE_TYPE.ISSUE_UPDATE]: WorkflowIssueUpdateNode,
-    [WORKFLOW_NODE_TYPE.REVIEW_TRIGGER]: WorkflowReviewTriggerNode,
-    [WORKFLOW_NODE_TYPE.CONFLICT_TRIGGER]: WorkflowConflictTriggerNode,
-    [WORKFLOW_NODE_TYPE.MERGED_TRIGGER]: WorkflowMergedTriggerNode,
-    [WORKFLOW_NODE_TYPE.ACTION_FAILURE_TRIGGER]:
-      WorkflowActionFailureTriggerNode,
-    [WORKFLOW_NODE_TYPE.MANUAL_TRIGGER]: WorkflowManualTriggerNode,
-    [WORKFLOW_NODE_TYPE.FAILURE_TRIGGER]: WorkflowFailureTriggerNode,
-    [WORKFLOW_NODE_TYPE.ADD_NODE]: WorkflowAddNode,
+    [WORKFLOW_NODE_TYPE.END]: WorkflowEndNode,
+    [WORKFLOW_NODE_TYPE.LOOP_GROUP]: WorkflowLoopGroupNode,
   } as unknown as NodeTypes;
 
   const EDGE_TYPES: EdgeTypes = {
-    [WORKFLOW_EDGE_TYPE.SEQUENCE]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.ATTACHMENT]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.REVIEW_BRANCH]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.REVIEW_SEQUENCE]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.CONFLICT_BRANCH]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.CONFLICT_SEQUENCE]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.MERGED_BRANCH]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.MERGED_SEQUENCE]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.ACTION_FAILURE_BRANCH]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.ACTION_FAILURE_SEQUENCE]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.MANUAL_BRANCH]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.MANUAL_SEQUENCE]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.FAILURE_BRANCH]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.FAILURE_SEQUENCE]: SmoothStepEdge,
-    [WORKFLOW_EDGE_TYPE.ADD]: SmoothStepEdge,
+    [WORKFLOW_EDGE_TYPE.EVENT]: WorkflowEventEdge,
   } as unknown as EdgeTypes;
 
   const FIT_VIEW_OPTIONS = {
@@ -72,7 +43,9 @@
     flowKey?: string;
     loading?: boolean;
     hasLoadError?: boolean;
+    canCreateLoopGroup?: boolean;
     onRetry?: () => void;
+    onCreateLoopGroup?: () => void;
   }
 
   let {
@@ -80,7 +53,9 @@
     flowKey = "none:none",
     loading = false,
     hasLoadError = false,
+    canCreateLoopGroup = false,
     onRetry,
+    onCreateLoopGroup,
   }: Props = $props();
 
   let canvasEl = $state<HTMLElement | null>(null);
@@ -89,10 +64,11 @@
   let nodeIdsKey = $derived(flowNodes.map((node) => node.id).join("|"));
 
   $effect.pre(() => {
-    flowNodes = graph.nodes.map(({ height, ...node }) => ({
-      ...node,
-      initialHeight: height,
-    }));
+    flowNodes = graph.nodes.map(({ height, ...node }) =>
+      node.type === WORKFLOW_NODE_TYPE.LOOP_GROUP
+        ? { ...node, height, initialHeight: height }
+        : { ...node, initialHeight: height },
+    );
     flowEdges = graph.edges;
   });
 </script>
@@ -126,6 +102,19 @@
       </Button>
     </div>
   {:else}
+    {#if canCreateLoopGroup}
+      <div class="pointer-events-none absolute top-ui-3 right-ui-3 z-10">
+        <Button
+          variant={BUTTON_VARIANT.HIGHLIGHT_SUBTLE}
+          size={BUTTON_SIZE.SM}
+          class="pointer-events-auto shadow-sm"
+          data-testid="canvas-new-loop-group-button"
+          onclick={() => onCreateLoopGroup?.()}
+        >
+          + New Loop Group
+        </Button>
+      </div>
+    {/if}
     {#key flowKey}
       <SvelteFlow
         bind:nodes={flowNodes}
@@ -186,46 +175,33 @@
     overflow: hidden;
   }
 
-  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--attachment) {
-    --xy-edge-stroke: var(--ui-accent-notify-border);
-  }
-
-  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--review_branch),
+  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--failed),
   [data-testid="workflow-flow-canvas"]
-    :global(.workflow-edge--review_sequence) {
-    --xy-edge-stroke: var(--ui-accent-info-border);
-  }
-
-  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--conflict_branch),
-  [data-testid="workflow-flow-canvas"]
-    :global(.workflow-edge--conflict_sequence) {
-    --xy-edge-stroke: var(--ui-status-warning-border);
-  }
-
-  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--merged_branch),
-  [data-testid="workflow-flow-canvas"]
-    :global(.workflow-edge--merged_sequence) {
-    --xy-edge-stroke: var(--ui-status-success-border);
-  }
-
-  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--manual_branch),
-  [data-testid="workflow-flow-canvas"]
-    :global(.workflow-edge--manual_sequence) {
-    --xy-edge-stroke: var(--ui-accent-border);
-  }
-
-  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--failure_branch),
-  [data-testid="workflow-flow-canvas"]
-    :global(.workflow-edge--failure_sequence),
-  [data-testid="workflow-flow-canvas"]
-    :global(.workflow-edge--action_failure_branch),
-  [data-testid="workflow-flow-canvas"]
-    :global(.workflow-edge--action_failure_sequence) {
+    :global(.workflow-edge--pr_action_failed),
+  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--invalid) {
     --xy-edge-stroke: var(--ui-status-danger-border);
   }
 
-  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--add path) {
-    stroke-dasharray: 4 4;
-    --xy-edge-stroke: var(--ui-border-default);
+  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--code_modified),
+  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--merged) {
+    --xy-edge-stroke: var(--ui-status-success-border);
+  }
+
+  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--not_modified),
+  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--pr_conflict) {
+    --xy-edge-stroke: var(--ui-status-warning-border);
+  }
+
+  [data-testid="workflow-flow-canvas"]
+    :global(.workflow-edge--code_review_assigned) {
+    --xy-edge-stroke: var(--ui-accent-info-border);
+  }
+
+  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--loop-back) {
+    --xy-edge-stroke: var(--ui-accent-secondary-border);
+  }
+
+  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--loop-back path) {
+    stroke-dasharray: 5 4;
   }
 </style>

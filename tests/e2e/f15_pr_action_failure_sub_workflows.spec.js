@@ -6,7 +6,7 @@ import {
 } from "./helpers/fixtures.js";
 
 test.describe("F15 — PR GitHub Action Failure Sub-Workflows", () => {
-  test("configures watched workflows, auto-retry, blackboard context, saves, and removes an action failure sub-workflow on a PR step", async ({
+  test("configures pr_action_failed event branch, blackboard context, saves, and removes it on a PR node", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
@@ -18,57 +18,22 @@ test.describe("F15 — PR GitHub Action Failure Sub-Workflows", () => {
 
     await app.workflows.nameInput.fill("PR Action Failure Flow");
 
-    // github_mcp must NOT expose attach:action_failure_sub_workflow
+    // github_mcp must NOT expose pr_action_failed event
     await app.workflows.addStep("github_mcp");
     await app.workflows.openAddStepDialog(0);
-    await expect(
-      app.workflows.addDialogOption("attach:action_failure_sub_workflow"),
-    ).toHaveCount(0);
+    await expect(app.workflows.addDialogEvent("pr_action_failed")).toHaveCount(
+      0,
+    );
     await app.page.getByRole("button", { name: "Cancel" }).click();
 
-    // create_pull_request MUST expose attach:action_failure_sub_workflow
+    // create_pull_request MUST expose pr_action_failed event
     await app.workflows.addStep("create_pull_request");
-    await app.workflows.attachToStep(1, "attach:action_failure_sub_workflow");
-    await expect(app.workflows.actionFailureTriggerNodes).toHaveCount(1);
-
-    // Watched GitHub workflows from .github/workflows show as checkboxes and auto-retry defaults to false
-    const ciCheckbox = app.workflows.drawer.getByRole("checkbox", {
-      name: /CI/i,
+    await app.workflows.addBranchFromStep(1, {
+      event: "pr_action_failed",
+      stepType: "ai_agent",
+      mode: "parallel",
     });
-    const lintCheckbox = app.workflows.drawer.getByRole("checkbox", {
-      name: /Lint & Typecheck/i,
-    });
-    await expect(ciCheckbox).not.toBeChecked();
-    await expect(lintCheckbox).not.toBeChecked();
-
-    const autoRetryToggle = app.workflows.drawer.getByTestId(
-      "action-failure-auto-retry-toggle",
-    );
-    await expect(autoRetryToggle).toHaveAttribute("aria-checked", "false");
-
-    // Select CI workflow and enable auto-retry
-    await ciCheckbox.check();
-    await expect(ciCheckbox).toBeChecked();
-    await autoRetryToggle.click();
-    await expect(autoRetryToggle).toHaveAttribute("aria-checked", "true");
-
-    // Nested create_pull_request and issue_update are disallowed in action failure sub-workflow dialog
-    await app.workflows.openAddActionFailureDialog();
-    await expect(app.workflows.addDialogOption("step:ai_agent")).toHaveCount(1);
-    await expect(app.workflows.addDialogOption("step:commit_push")).toHaveCount(
-      1,
-    );
-    await expect(
-      app.workflows.addDialogOption("step:create_pull_request"),
-    ).toHaveCount(0);
-    await expect(
-      app.workflows.addDialogOption("step:issue_update"),
-    ).toHaveCount(0);
-    await app.page.getByRole("button", { name: "Cancel" }).click();
-
-    // Add AI Agent step and verify pr_action_failure_event blackboard fields
-    await app.workflows.addActionFailureStep("ai_agent");
-    await expect(app.workflows.actionFailureStepNodes).toHaveCount(1);
+    await expect(app.workflows.stepNodes).toHaveCount(3);
 
     await app.workflows.openAddContext();
     await expect(
@@ -107,39 +72,48 @@ test.describe("F15 — PR GitHub Action Failure Sub-Workflows", () => {
     ).toHaveCount(0);
 
     // Add a Commit & Push step after the AI step
-    await app.workflows.addActionFailureStep("commit_push");
-    await expect(app.workflows.actionFailureStepNodes).toHaveCount(2);
+    await app.workflows.addBranchFromStep(2, {
+      event: "completed",
+      stepType: "commit_push",
+      mode: "insert",
+    });
+    await expect(app.workflows.stepNodes).toHaveCount(4);
 
     await app.workflows.createWorkflow();
     await expect(app.workflows.savedBanner).toBeVisible();
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const prStep = createCalls[0].args.steps[1];
-    expect(prStep.create_pr_config.action_failure_sub_workflow).toEqual({
-      watched_workflows: [".github/workflows/ci.yml"],
-      auto_retry: true,
-      steps: [
-        expect.objectContaining({
-          step_type: "ai_agent",
-          config: expect.objectContaining({
-            prompt:
-              "Fix {steps.pr_action_failure_event.workflow} ({steps.pr_action_failure_event.status}) at {steps.pr_action_failure_event.step}:\n{steps.pr_action_failure_event.logs}",
-          }),
-        }),
-        expect.objectContaining({
-          step_type: "commit_push",
-        }),
-      ],
+    const { nodes, edges } = createCalls[0].args;
+    const stepNodes = nodes.filter(
+      (n) => n.node_type !== "start" && n.node_type !== "end",
+    );
+    expect(stepNodes[2]).toMatchObject({
+      node_type: "ai_agent",
+      config: expect.objectContaining({
+        prompt:
+          "Fix {steps.pr_action_failure_event.workflow} ({steps.pr_action_failure_event.status}) at {steps.pr_action_failure_event.step}:\n{steps.pr_action_failure_event.logs}",
+      }),
+    });
+    expect(stepNodes[3]).toMatchObject({
+      node_type: "commit_push",
+    });
+    expect(edges).toContainEqual({
+      source_node_key: stepNodes[1].node_key,
+      event: "pr_action_failed",
+      target_node_key: stepNodes[2].node_key,
     });
 
-    // Remove the sub-workflow via the trigger config drawer and verify save clears it
-    await app.workflows.openActionFailureTriggerConfig(0);
+    // Remove the recovery branch nodes and verify update clears pr_action_failed edges
+    await app.workflows.openStepConfig(3);
     await app.workflows.drawer
-      .getByRole("button", { name: "Remove Sub-Workflow" })
+      .getByRole("button", { name: "Remove step" })
       .click();
-    await expect(app.workflows.actionFailureTriggerNodes).toHaveCount(0);
-    await expect(app.workflows.actionFailureStepNodes).toHaveCount(0);
+    await app.workflows.openStepConfig(2);
+    await app.workflows.drawer
+      .getByRole("button", { name: "Remove step" })
+      .click();
+    await expect(app.workflows.stepNodes).toHaveCount(2);
 
     await app.workflows.saveChanges();
     await expect(app.workflows.savedBanner).toBeVisible();
@@ -147,8 +121,8 @@ test.describe("F15 — PR GitHub Action Failure Sub-Workflows", () => {
     const updateCalls = await app.getCalls("update_project_workflow");
     expect(updateCalls).toHaveLength(1);
     expect(
-      updateCalls[0].args.steps[1].create_pr_config.action_failure_sub_workflow,
-    ).toBeNull();
+      updateCalls[0].args.edges.filter((e) => e.event === "pr_action_failed"),
+    ).toEqual([]);
   });
 
   test("displays action failure sub-workflow runs and step logs under the PR step", async ({

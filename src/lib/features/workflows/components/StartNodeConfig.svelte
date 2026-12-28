@@ -1,45 +1,71 @@
 <script lang="ts">
-  import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
+  import {
+    BADGE_SIZE,
+    BADGE_VARIANT,
+    Badge,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    Button,
+  } from "$lib/ui";
   import type { BlackboardTreeNode } from "../blackboardContext.js";
   import * as schema from "../stepSchema.js";
+  import type {
+    WorkflowGraphEdgeDraft,
+    WorkflowGraphNodeDraft,
+  } from "../types.js";
+  import { getGraphNodeDisplayTitle } from "../workflowGraph.js";
   import AddContextButton from "./AddContextButton.svelte";
   import PlaceholderWarning from "./PlaceholderWarning.svelte";
 
-  interface WorktreePatch {
+  interface StartPatch {
     branchTemplate?: string;
     baseBranch?: string;
   }
 
   interface Props {
+    node: WorkflowGraphNodeDraft;
+    nodes?: readonly WorkflowGraphNodeDraft[];
+    edges?: readonly WorkflowGraphEdgeDraft[];
     branchTemplate?: string;
     baseBranch?: string;
     remoteBranches?: string[];
     blackboardTree?: BlackboardTreeNode[];
     projectId?: number | null;
-    onUpdate?: (patch: WorktreePatch) => void;
+    onUpdate?: (patch: StartPatch) => void;
+    onOpenAddBranch?: () => void;
+    onRemoveEdge?: (edgeLocalKey: number) => void;
   }
 
   let {
+    node,
+    nodes = [],
+    edges = [],
     branchTemplate = "",
     baseBranch = "",
     remoteBranches = [],
     blackboardTree = [],
     projectId = null,
     onUpdate,
+    onOpenAddBranch,
+    onRemoveEdge,
   }: Props = $props();
 
   let previewBranch = $derived(
     schema.formatSampleBranchPreview(branchTemplate),
   );
+  let outgoingEdges = $derived(
+    edges.filter((e) => e.sourceNodeKey === node.nodeKey),
+  );
+  let nodeByKey = $derived(new Map(nodes.map((n) => [n.nodeKey, n])));
 </script>
 
 <div class="space-y-ui-4">
   <div class="flex items-center gap-ui-2">
     <Badge variant={BADGE_VARIANT.ACCENT} size={BADGE_SIZE.SM}>
-      Fixed First Step
+      Input Task Start
     </Badge>
     <span class="text-ui-xs text-text-muted">
-      Always runs first to create the task git worktree.
+      Creates the task worktree and starts graph execution.
     </span>
   </div>
 
@@ -109,5 +135,55 @@
         <option value={branch}>{branch}</option>
       {/each}
     </select>
+  </div>
+
+  <div
+    class="space-y-ui-2 border-t border-border-subtle pt-ui-3"
+    data-testid="start-outgoing-edges-section"
+  >
+    <div class="flex items-center justify-between gap-ui-2">
+      <p class="text-ui-xs font-medium text-text-secondary">
+        Outgoing Branches ({outgoingEdges.length})
+      </p>
+      <Button
+        variant={BUTTON_VARIANT.SUBTLE}
+        size={BUTTON_SIZE.SM}
+        onclick={() => onOpenAddBranch?.()}
+      >
+        + Add Branch
+      </Button>
+    </div>
+    {#if outgoingEdges.length === 0}
+      <p class="text-caption text-status-warning-text">
+        No outgoing edges yet. Add a branch to connect the start node.
+      </p>
+    {:else}
+      <div class="space-y-ui-1-5">
+        {#each outgoingEdges as edge (edge.localKey)}
+          {@const targetNode = nodeByKey.get(edge.targetNodeKey)}
+          <div
+            class="flex items-center justify-between gap-ui-2 rounded-ui-lg border border-border-subtle bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs"
+          >
+            <span class="min-w-0 truncate">
+              <span class="font-ui-mono text-accent-hover">{edge.event}</span>
+              <span class="mx-ui-1 text-text-subtle">→</span>
+              <span class="text-text-primary">
+                {targetNode
+                  ? getGraphNodeDisplayTitle(targetNode)
+                  : edge.targetNodeKey}
+              </span>
+            </span>
+            <Button
+              variant={BUTTON_VARIANT.GHOST}
+              size={BUTTON_SIZE.SM}
+              aria-label="Remove outgoing branch"
+              onclick={() => onRemoveEdge?.(edge.localKey)}
+            >
+              Remove
+            </Button>
+          </div>
+        {/each}
+      </div>
+    {/if}
   </div>
 </div>

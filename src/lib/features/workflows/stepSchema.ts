@@ -27,12 +27,16 @@ import type {
 } from "./api.js";
 import { formatBranchFromTemplate } from "./branchTemplate.js";
 import {
-  deserializeWorkflowToDraftSteps,
-  serializeDraftStepsToGraph,
+  createMinimalGraphDraft,
+  DEFAULT_LOOP_ITERATION_LIMIT,
+  deserializeWorkflowToFormGraph,
+  serializeFormGraphToInput,
 } from "./graphCodec.js";
 import { isScriptStepType, WORKFLOW_STEP_TYPE } from "./steps/shared.js";
 import {
   WORKFLOW_GRAPH_NODE_TYPE,
+  WORKFLOW_NODE_EVENT,
+  WORKFLOW_VALIDATION_ERROR_KIND,
   type AiAgentConfig,
   type AiAgentStepDraft,
   type CommitPushStepConfig,
@@ -51,8 +55,6 @@ import {
   type JsScriptStepDraft,
   type MakefileStepConfig,
   type MakefileStepDraft,
-  type ManualSubWorkflowAny,
-  type ManualSubWorkflowDraft,
   type ScriptStepDraft,
   type SlackNotificationConfig,
   type SlackNotificationDraft,
@@ -63,15 +65,20 @@ import {
   type WorkflowEdgeInput,
   type WorkflowFormLike,
   type WorkflowFormState,
+  type WorkflowGraphEdgeDraft,
+  type WorkflowGraphNodeDraft,
+  type WorkflowGraphNodeType,
+  type WorkflowLoopGroupDraft,
   type WorkflowLoopGroupInput,
   type WorkflowNode,
+  type WorkflowNodeEvent,
   type WorkflowNodeInput,
   type WorkflowProjectContext,
   type WorkflowStepAny,
   type WorkflowStepContext,
   type WorkflowStepDraft,
+  type WorkflowValidationIssue,
 } from "./types.js";
-import type { ActionFailureSubWorkflowDraft } from "./types.js";
 
 export {
   CLAUDE_EFFORTS,
@@ -92,19 +99,91 @@ export const DEFAULT_BRANCH_TEMPLATE = "{key}-{title}";
 export const DEFAULT_LOCAL_MODEL_ID = "qwen3-4b-instruct-2507";
 
 export const DEFAULT_SCRIPT_RETRY_LIMIT = 3;
+export { DEFAULT_LOOP_ITERATION_LIMIT };
 
-export const MERGED_SUB_WORKFLOW_ALLOWED_STEP_TYPES: ReadonlySet<string> =
-  new Set([
-    WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
-    WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION,
-    WORKFLOW_STEP_TYPE.SCRIPT,
-    WORKFLOW_STEP_TYPE.AI_AGENT,
-  ]);
 const MAX_U32 = 0xffffffff;
 
 export interface ScriptRetryLimitParseResult {
   value: number;
   error: string | null;
+}
+
+function parseNonNegativeU32(
+  raw: unknown,
+  defaultValue: number,
+  fieldLabel: string,
+  allowEmptyDefault: boolean,
+): ScriptRetryLimitParseResult {
+  if (raw === undefined || raw === null) {
+    return allowEmptyDefault
+      ? { value: defaultValue, error: null }
+      : {
+          value: defaultValue,
+          error: `${fieldLabel} must be a non-negative whole number.`,
+        };
+  }
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || !Number.isInteger(raw)) {
+      return {
+        value: defaultValue,
+        error: `${fieldLabel} must be a non-negative whole number.`,
+      };
+    }
+    if (raw < 0) {
+      return {
+        value: defaultValue,
+        error: `${fieldLabel} cannot be negative.`,
+      };
+    }
+    if (raw > MAX_U32) {
+      return {
+        value: defaultValue,
+        error: `${fieldLabel} must fit within a 32-bit unsigned integer.`,
+      };
+    }
+    return { value: raw, error: null };
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return allowEmptyDefault
+        ? { value: defaultValue, error: null }
+        : {
+            value: defaultValue,
+            error: `${fieldLabel} must be a non-negative whole number.`,
+          };
+    }
+    if (!/^-?\d+$/.test(trimmed)) {
+      return {
+        value: defaultValue,
+        error: `${fieldLabel} must be a non-negative whole number.`,
+      };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed)) {
+      return {
+        value: defaultValue,
+        error: `${fieldLabel} must fit within a 32-bit unsigned integer.`,
+      };
+    }
+    if (parsed < 0) {
+      return {
+        value: defaultValue,
+        error: `${fieldLabel} cannot be negative.`,
+      };
+    }
+    if (parsed > MAX_U32) {
+      return {
+        value: defaultValue,
+        error: `${fieldLabel} must fit within a 32-bit unsigned integer.`,
+      };
+    }
+    return { value: parsed === 0 ? 0 : parsed, error: null };
+  }
+  return {
+    value: defaultValue,
+    error: `${fieldLabel} must be a non-negative whole number.`,
+  };
 }
 
 /**
@@ -115,64 +194,25 @@ export function parseScriptRetryLimit(
   raw: unknown,
   defaultValue: number = DEFAULT_SCRIPT_RETRY_LIMIT,
 ): ScriptRetryLimitParseResult {
-  if (raw === undefined || raw === null) {
-    return { value: defaultValue, error: null };
-  }
-  if (typeof raw === "number") {
-    if (!Number.isFinite(raw) || !Number.isInteger(raw)) {
-      return {
-        value: defaultValue,
-        error: "Retry limit must be a non-negative whole number.",
-      };
-    }
-    if (raw < 0) {
-      return { value: defaultValue, error: "Retry limit cannot be negative." };
-    }
-    if (raw > MAX_U32) {
-      return {
-        value: defaultValue,
-        error: "Retry limit must fit within a 32-bit unsigned integer.",
-      };
-    }
-    return { value: raw, error: null };
-  }
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      return { value: defaultValue, error: null };
-    }
-    if (!/^-?\d+$/.test(trimmed)) {
-      return {
-        value: defaultValue,
-        error: "Retry limit must be a non-negative whole number.",
-      };
-    }
-    const parsed = Number(trimmed);
-    if (!Number.isSafeInteger(parsed)) {
-      return {
-        value: defaultValue,
-        error: "Retry limit must fit within a 32-bit unsigned integer.",
-      };
-    }
-    if (parsed < 0) {
-      return { value: defaultValue, error: "Retry limit cannot be negative." };
-    }
-    if (parsed > MAX_U32) {
-      return {
-        value: defaultValue,
-        error: "Retry limit must fit within a 32-bit unsigned integer.",
-      };
-    }
-    return { value: parsed === 0 ? 0 : parsed, error: null };
-  }
-  return {
-    value: defaultValue,
-    error: "Retry limit must be a non-negative whole number.",
-  };
+  return parseNonNegativeU32(raw, defaultValue, "Retry limit", true);
 }
 
 export function validateScriptRetryLimit(raw: unknown): string | null {
   return parseScriptRetryLimit(raw).error;
+}
+
+/**
+ * Parse and validate a loop group iteration limit.
+ */
+export function parseLoopIterationLimit(
+  raw: unknown,
+  defaultValue: number = DEFAULT_LOOP_ITERATION_LIMIT,
+): ScriptRetryLimitParseResult {
+  return parseNonNegativeU32(raw, defaultValue, "Iteration limit", false);
+}
+
+export function validateLoopIterationLimit(raw: unknown): string | null {
+  return parseLoopIterationLimit(raw).error;
 }
 
 function normalizeLoadedRetryLimit(raw: unknown): number | string | null {
@@ -183,42 +223,133 @@ function normalizeLoadedRetryLimit(raw: unknown): number | string | null {
   return error === null ? value : (raw as string | number);
 }
 
-export const ADD_STEP_BUTTONS = [
-  {
-    type: "script",
-    label: "Add Script Step",
-    buttonClass:
-      "border-slate-700 bg-slate-900/40 text-sky-400 hover:border-sky-500/50 hover:bg-slate-900",
-  },
-  {
-    type: "ai_agent",
-    label: "Add AI Agent Step",
-    buttonClass:
-      "border-violet-500/40 bg-violet-500/5 text-violet-300 hover:border-violet-400/70 hover:bg-violet-500/10",
-  },
-  {
-    type: "github_mcp",
-    label: "Add GitHub MCP Step",
-    buttonClass:
-      "border-emerald-500/40 bg-emerald-500/5 text-emerald-300 hover:border-emerald-400/70 hover:bg-emerald-500/10",
-  },
-  {
-    type: "commit_push",
-    label: "Add Commit & Push Step",
-    buttonClass:
-      "border-amber-500/40 bg-amber-500/5 text-amber-300 hover:border-amber-400/70 hover:bg-amber-500/10",
-  },
-  {
-    type: "create_pull_request",
-    label: "Add Create Pull Request Step",
-    buttonClass:
-      "border-teal-500/40 bg-teal-500/5 text-teal-300 hover:border-teal-400/70 hover:bg-teal-500/10",
-  },
-];
+export interface WorkflowEventDescriptor {
+  readonly event: WorkflowNodeEvent;
+  readonly label: string;
+  readonly description: string;
+}
 
-export const SUB_WORKFLOW_ADD_STEP_BUTTONS = ADD_STEP_BUTTONS.filter(
-  (btn) => btn.type !== "create_pull_request",
-);
+export const WORKFLOW_EVENT_DESCRIPTORS: Readonly<
+  Record<WorkflowNodeEvent, WorkflowEventDescriptor>
+> = Object.freeze({
+  [WORKFLOW_NODE_EVENT.COMPLETED]: Object.freeze({
+    event: WORKFLOW_NODE_EVENT.COMPLETED,
+    label: "Completed",
+    description: "Runs when the node finishes successfully.",
+  }),
+  [WORKFLOW_NODE_EVENT.FAILED]: Object.freeze({
+    event: WORKFLOW_NODE_EVENT.FAILED,
+    label: "Failed",
+    description: "Runs when the node fails.",
+  }),
+  [WORKFLOW_NODE_EVENT.CODE_MODIFIED]: Object.freeze({
+    event: WORKFLOW_NODE_EVENT.CODE_MODIFIED,
+    label: "Code Modified",
+    description:
+      "Runs when the AI agent changes files or commits in the worktree.",
+  }),
+  [WORKFLOW_NODE_EVENT.NOT_MODIFIED]: Object.freeze({
+    event: WORKFLOW_NODE_EVENT.NOT_MODIFIED,
+    label: "Not Modified",
+    description: "Runs when the AI agent completes without worktree changes.",
+  }),
+  [WORKFLOW_NODE_EVENT.CODE_REVIEW_ASSIGNED]: Object.freeze({
+    event: WORKFLOW_NODE_EVENT.CODE_REVIEW_ASSIGNED,
+    label: "PR Review Assigned",
+    description:
+      "Runs when reviewers submit comments or change requests on the PR.",
+  }),
+  [WORKFLOW_NODE_EVENT.MERGED]: Object.freeze({
+    event: WORKFLOW_NODE_EVENT.MERGED,
+    label: "PR Merged",
+    description: "Runs once when the pull request is merged.",
+  }),
+  [WORKFLOW_NODE_EVENT.PR_CONFLICT]: Object.freeze({
+    event: WORKFLOW_NODE_EVENT.PR_CONFLICT,
+    label: "PR Conflict",
+    description: "Runs when merge conflicts are detected on the pull request.",
+  }),
+  [WORKFLOW_NODE_EVENT.PR_ACTION_FAILED]: Object.freeze({
+    event: WORKFLOW_NODE_EVENT.PR_ACTION_FAILED,
+    label: "PR Action Failed",
+    description:
+      "Runs when a GitHub Action on the pull request fails or is cancelled.",
+  }),
+});
+
+const START_ALLOWED_EVENTS: readonly WorkflowNodeEvent[] = Object.freeze([
+  WORKFLOW_NODE_EVENT.COMPLETED,
+]);
+const END_ALLOWED_EVENTS: readonly WorkflowNodeEvent[] = Object.freeze([]);
+const STANDARD_ALLOWED_EVENTS: readonly WorkflowNodeEvent[] = Object.freeze([
+  WORKFLOW_NODE_EVENT.COMPLETED,
+  WORKFLOW_NODE_EVENT.FAILED,
+]);
+const AI_AGENT_ALLOWED_EVENTS: readonly WorkflowNodeEvent[] = Object.freeze([
+  WORKFLOW_NODE_EVENT.COMPLETED,
+  WORKFLOW_NODE_EVENT.FAILED,
+  WORKFLOW_NODE_EVENT.CODE_MODIFIED,
+  WORKFLOW_NODE_EVENT.NOT_MODIFIED,
+]);
+const CREATE_PR_ALLOWED_EVENTS: readonly WorkflowNodeEvent[] = Object.freeze([
+  WORKFLOW_NODE_EVENT.COMPLETED,
+  WORKFLOW_NODE_EVENT.FAILED,
+  WORKFLOW_NODE_EVENT.CODE_REVIEW_ASSIGNED,
+  WORKFLOW_NODE_EVENT.MERGED,
+  WORKFLOW_NODE_EVENT.PR_CONFLICT,
+  WORKFLOW_NODE_EVENT.PR_ACTION_FAILED,
+]);
+
+/**
+ * Returns the outgoing events allowed for a workflow graph node type,
+ * matching backend `WorkflowNodeType::allowed_outgoing_events`.
+ */
+export function getAllowedEventsForNodeType(
+  nodeType: WorkflowGraphNodeType | string | null | undefined,
+): readonly WorkflowNodeEvent[] {
+  switch (nodeType) {
+    case WORKFLOW_GRAPH_NODE_TYPE.START:
+      return START_ALLOWED_EVENTS;
+    case WORKFLOW_GRAPH_NODE_TYPE.END:
+      return END_ALLOWED_EVENTS;
+    case WORKFLOW_GRAPH_NODE_TYPE.AI_AGENT:
+      return AI_AGENT_ALLOWED_EVENTS;
+    case WORKFLOW_GRAPH_NODE_TYPE.CREATE_PULL_REQUEST:
+      return CREATE_PR_ALLOWED_EVENTS;
+    case WORKFLOW_GRAPH_NODE_TYPE.SCRIPT:
+    case WORKFLOW_GRAPH_NODE_TYPE.GITHUB_MCP:
+    case WORKFLOW_GRAPH_NODE_TYPE.COMMIT_PUSH:
+    case WORKFLOW_GRAPH_NODE_TYPE.UPDATE_PR_DESCRIPTION:
+    case WORKFLOW_GRAPH_NODE_TYPE.JS_SCRIPT:
+    case WORKFLOW_GRAPH_NODE_TYPE.JS_INSTALL:
+    case WORKFLOW_GRAPH_NODE_TYPE.MAKEFILE:
+    case WORKFLOW_GRAPH_NODE_TYPE.ISSUE_UPDATE:
+    case WORKFLOW_GRAPH_NODE_TYPE.SLACK_NOTIFICATION:
+      return STANDARD_ALLOWED_EVENTS;
+    default:
+      return [];
+  }
+}
+
+export function supportsNodeEvent(
+  nodeType: WorkflowGraphNodeType | string | null | undefined,
+  event: WorkflowNodeEvent | string | null | undefined,
+): boolean {
+  if (!event) return false;
+  return getAllowedEventsForNodeType(nodeType).includes(
+    event as WorkflowNodeEvent,
+  );
+}
+
+export function getWorkflowEventLabel(
+  event: WorkflowNodeEvent | string | null | undefined,
+): string {
+  if (!event) return "";
+  return (
+    WORKFLOW_EVENT_DESCRIPTORS[event as WorkflowNodeEvent]?.label ??
+    String(event)
+  );
+}
 
 export const DEFAULT_SLACK_TEMPLATE =
   "✅ Step completed for `{task.key}` ({task.title}) on `{workflow.branch}`";
@@ -404,7 +535,6 @@ export function makeScriptStep(
     label,
     command,
     retryLimit: options.retryLimit ?? DEFAULT_SCRIPT_RETRY_LIMIT,
-    failureSubWorkflow: options.failureSubWorkflow ?? [],
     slackNotification: null,
   };
 }
@@ -491,60 +621,6 @@ export function defaultPrBaseBranch(
   return remoteBranches[0] ?? "main";
 }
 
-export interface ManualSubWorkflowNodeInput {
-  id?: string;
-  name?: string;
-  steps?: readonly Partial<WorkflowNodeInput>[];
-}
-
-export interface ActionFailureSubWorkflowNodeInput {
-  watched_workflows?: string[];
-  auto_retry?: boolean;
-  steps?: readonly Partial<WorkflowNodeInput>[];
-}
-
-export function makeManualSubWorkflow(
-  cfg: ManualSubWorkflowNodeInput | null = null,
-  context: WorkflowStepContext = {},
-): ManualSubWorkflowDraft {
-  const localKey = context.localKey ?? allocLocalKey();
-  return {
-    localKey,
-    id: String(cfg?.id ?? "").trim() || `manual_${localKey}`,
-    name: cfg?.name ?? "",
-    steps: loadWorkflowNodes(cfg?.steps ?? [], context),
-  };
-}
-
-/**
- * Trims and case-insensitively deduplicates watched workflow identifiers.
- */
-function normalizeWatchedWorkflows(rawList: unknown): string[] {
-  if (!Array.isArray(rawList)) return [];
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const raw of rawList) {
-    const trimmed = String(raw ?? "").trim();
-    if (!trimmed) continue;
-    const key = trimmed.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(trimmed);
-  }
-  return result;
-}
-
-export function makeActionFailureSubWorkflow(
-  cfg: ActionFailureSubWorkflowNodeInput | null = null,
-  context: WorkflowStepContext = {},
-): ActionFailureSubWorkflowDraft {
-  return {
-    watchedWorkflows: normalizeWatchedWorkflows(cfg?.watched_workflows),
-    autoRetry: Boolean(cfg?.auto_retry),
-    steps: loadWorkflowNodes(cfg?.steps ?? [], context),
-  };
-}
-
 export function makeCreatePrStep(
   label: string = "",
   cfg: Partial<CreatePullRequestStepConfig> | null = null,
@@ -571,11 +647,6 @@ export function makeCreatePrStep(
     baseBranch:
       cfg?.base_branch ?? defaultPrBaseBranch(context.remoteBranches ?? []),
     draft: Boolean(cfg?.draft),
-    reviewSubWorkflow: [],
-    manualSubWorkflows: [],
-    conflictSubWorkflow: [],
-    mergedSubWorkflow: [],
-    actionFailureSubWorkflow: null,
     slackNotification: null,
   };
 }
@@ -625,7 +696,6 @@ export function makeJsScriptStep(
     script,
     args: cfg?.args ?? "",
     retryLimit: context.retryLimit ?? DEFAULT_SCRIPT_RETRY_LIMIT,
-    failureSubWorkflow: context.failureSubWorkflow ?? [],
     slackNotification: null,
   };
 }
@@ -689,7 +759,6 @@ export function makeMakefileStep(
     target,
     args: cfg?.args ?? "",
     retryLimit: context.retryLimit ?? DEFAULT_SCRIPT_RETRY_LIMIT,
-    failureSubWorkflow: context.failureSubWorkflow ?? [],
     slackNotification: null,
   };
 }
@@ -794,7 +863,6 @@ export function loadWorkflowNode(
     const scriptBase = base as
       ScriptStepDraft | JsScriptStepDraft | MakefileStepDraft;
     scriptBase.retryLimit = normalizeLoadedRetryLimit(s.retry_limit);
-    scriptBase.failureSubWorkflow = [];
   }
   if (
     s.slack_notification &&
@@ -815,96 +883,518 @@ export function loadWorkflowNodes(
   return (rawNodes ?? []).map((node) => loadWorkflowNode(node, context));
 }
 
-/**
- * Returns a validation error message if a pull request step's manual sub-workflows
- * violate the naming rule (non-empty name required when multiple manual sub-workflows exist).
- */
-export function validateManualSubWorkflows(
-  manualSubWorkflows: readonly ManualSubWorkflowAny[] | null | undefined,
-): string | null {
-  const list = Array.isArray(manualSubWorkflows) ? manualSubWorkflows : [];
-  if (list.length <= 1) return null;
-  for (let i = 0; i < list.length; i += 1) {
-    if (!String(list[i]?.name ?? "").trim()) {
-      return `Manual sub-workflow ${i + 1} requires a non-empty name when a pull request step has multiple manual sub-workflows.`;
+function bfsReachable(
+  seeds: readonly number[],
+  adjacency: readonly number[][],
+): boolean[] {
+  const visited = Array<boolean>(adjacency.length).fill(false);
+  const queue: number[] = [];
+  for (const seed of seeds) {
+    if (seed >= 0 && seed < adjacency.length && !visited[seed]) {
+      visited[seed] = true;
+      queue.push(seed);
     }
   }
-  return null;
+  for (let head = 0; head < queue.length; head += 1) {
+    const u = queue[head];
+    for (const v of adjacency[u]) {
+      if (!visited[v]) {
+        visited[v] = true;
+        queue.push(v);
+      }
+    }
+  }
+  return visited;
 }
 
-function validateFailureSubWorkflow(
-  steps: readonly WorkflowStepAny[] | undefined,
-): string | null {
-  if (!Array.isArray(steps) || steps.length === 0) return null;
-  for (const sub of steps) {
-    if (
-      sub?.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST ||
-      sub?.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION
-    ) {
-      return "Failure sub-workflows cannot include Create PR or Update PR Description steps.";
+function hasDirectedCycleInSubset(
+  subset: ReadonlySet<number>,
+  adjacency: readonly number[][],
+): boolean {
+  const state = new Map<number, number>();
+  function dfs(u: number): boolean {
+    state.set(u, 1);
+    for (const v of adjacency[u]) {
+      if (!subset.has(v)) continue;
+      const st = state.get(v) ?? 0;
+      if (st === 1) return true;
+      if (st === 0 && dfs(v)) return true;
     }
-    if (
-      Array.isArray(sub?.failureSubWorkflow) &&
-      sub.failureSubWorkflow.length > 0
-    ) {
-      return "Steps inside a failure sub-workflow cannot have their own failure sub-workflow.";
+    state.set(u, 2);
+    return false;
+  }
+  for (const nodeIdx of subset) {
+    if ((state.get(nodeIdx) ?? 0) === 0 && dfs(nodeIdx)) {
+      return true;
     }
   }
-  return null;
+  return false;
+}
+
+function tarjanSccs(adjacency: readonly number[][]): number[][] {
+  const n = adjacency.length;
+  let index = 0;
+  const indices: (number | undefined)[] = Array(n).fill(undefined);
+  const lowlink: number[] = Array(n).fill(0);
+  const stack: number[] = [];
+  const onStack: boolean[] = Array(n).fill(false);
+  const sccs: number[][] = [];
+
+  function strongConnect(v: number): void {
+    indices[v] = index;
+    lowlink[v] = index;
+    index += 1;
+    stack.push(v);
+    onStack[v] = true;
+
+    for (const w of adjacency[v]) {
+      if (indices[w] === undefined) {
+        strongConnect(w);
+        lowlink[v] = Math.min(lowlink[v], lowlink[w]);
+      } else if (onStack[w]) {
+        lowlink[v] = Math.min(lowlink[v], indices[w]!);
+      }
+    }
+
+    if (lowlink[v] === indices[v]) {
+      const comp: number[] = [];
+      while (stack.length > 0) {
+        const w = stack.pop()!;
+        onStack[w] = false;
+        comp.push(w);
+        if (w === v) break;
+      }
+      sccs.push(comp);
+    }
+  }
+
+  for (let v = 0; v < n; v += 1) {
+    if (indices[v] === undefined) {
+      strongConnect(v);
+    }
+  }
+  return sccs;
+}
+
+function describeNodeForError(node: WorkflowGraphNodeDraft): string {
+  const label = String(node.label ?? node.step?.label ?? "").trim();
+  return label || node.nodeKey;
+}
+
+/**
+ * Validates the unified workflow graph draft (`nodes`, `edges`, `loopGroups`)
+ * against the same invariants enforced by the Rust backend.
+ */
+export function validateWorkflowGraphDraft(
+  form: WorkflowFormLike | null | undefined,
+): WorkflowValidationIssue[] {
+  const issues: WorkflowValidationIssue[] = [];
+  const nodes: readonly WorkflowGraphNodeDraft[] = Array.isArray(form?.nodes)
+    ? form.nodes
+    : [];
+  const edges: readonly WorkflowGraphEdgeDraft[] = Array.isArray(form?.edges)
+    ? form.edges
+    : [];
+  const loopGroups: readonly WorkflowLoopGroupDraft[] = Array.isArray(
+    form?.loopGroups,
+  )
+    ? form.loopGroups
+    : [];
+
+  if (nodes.length === 0) {
+    issues.push({
+      kind: WORKFLOW_VALIDATION_ERROR_KIND.GRAPH,
+      message:
+        "Workflow graph must contain at least one start and one end node.",
+    });
+    return issues;
+  }
+
+  const keyToIdx = new Map<string, number>();
+  const startIndices: number[] = [];
+  const endIndices: number[] = [];
+
+  for (let idx = 0; idx < nodes.length; idx += 1) {
+    const node = nodes[idx];
+    const nodeKey = String(node.nodeKey ?? "").trim();
+    if (!nodeKey) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.NODE,
+        message: `Workflow node ${idx + 1} key cannot be empty.`,
+      });
+      continue;
+    }
+    if (keyToIdx.has(nodeKey)) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.NODE,
+        message: `Duplicate workflow node key '${nodeKey}'.`,
+        nodeKey,
+      });
+      continue;
+    }
+    keyToIdx.set(nodeKey, idx);
+
+    if (node.nodeType === WORKFLOW_GRAPH_NODE_TYPE.START) {
+      startIndices.push(idx);
+      if (node.loopGroupKey) {
+        issues.push({
+          kind: WORKFLOW_VALIDATION_ERROR_KIND.NODE,
+          message: `Start node '${nodeKey}' cannot belong to a loop group.`,
+          nodeKey,
+        });
+      }
+    } else if (node.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END) {
+      endIndices.push(idx);
+      if (node.loopGroupKey) {
+        issues.push({
+          kind: WORKFLOW_VALIDATION_ERROR_KIND.NODE,
+          message: `End node '${describeNodeForError(node)}' cannot belong to a loop group.`,
+          nodeKey,
+        });
+      }
+    } else if (node.step) {
+      if (isScriptStepType(node.step.stepType)) {
+        const retryErr = validateScriptRetryLimit(
+          (node.step as ScriptStepDraft | JsScriptStepDraft | MakefileStepDraft)
+            .retryLimit,
+        );
+        if (retryErr) {
+          issues.push({
+            kind: WORKFLOW_VALIDATION_ERROR_KIND.NODE,
+            message: `${describeNodeForError(node)}: ${retryErr}`,
+            nodeKey,
+          });
+        }
+      }
+      if (!isStepAndNotificationValid(node.step)) {
+        issues.push({
+          kind: WORKFLOW_VALIDATION_ERROR_KIND.NODE,
+          message: `Node '${describeNodeForError(node)}' has incomplete or invalid configuration.`,
+          nodeKey,
+        });
+      }
+    } else {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.NODE,
+        message: `Node '${describeNodeForError(node)}' configuration is missing.`,
+        nodeKey,
+      });
+    }
+  }
+
+  if (startIndices.length === 0) {
+    issues.push({
+      kind: WORKFLOW_VALIDATION_ERROR_KIND.GRAPH,
+      message: "Workflow graph must contain exactly one start node.",
+    });
+  } else if (startIndices.length > 1) {
+    issues.push({
+      kind: WORKFLOW_VALIDATION_ERROR_KIND.GRAPH,
+      message: "Workflow graph cannot contain more than one start node.",
+    });
+  }
+  if (endIndices.length === 0) {
+    issues.push({
+      kind: WORKFLOW_VALIDATION_ERROR_KIND.GRAPH,
+      message: "Workflow graph must contain at least one end node.",
+    });
+  }
+
+  const adj: number[][] = Array.from({ length: nodes.length }, () => []);
+  const revAdj: number[][] = Array.from({ length: nodes.length }, () => []);
+  const seenEdges = new Set<string>();
+
+  for (const edge of edges) {
+    const srcKey = String(edge.sourceNodeKey ?? "").trim();
+    const tgtKey = String(edge.targetNodeKey ?? "").trim();
+    const srcIdx = keyToIdx.get(srcKey);
+    const tgtIdx = keyToIdx.get(tgtKey);
+    if (srcIdx === undefined) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.EDGE,
+        message: `Edge references unknown source node '${srcKey}'.`,
+        nodeKey: srcKey,
+        edgeLocalKey: edge.localKey,
+      });
+      continue;
+    }
+    if (tgtIdx === undefined) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.EDGE,
+        message: `Edge references unknown target node '${tgtKey}'.`,
+        nodeKey: tgtKey,
+        edgeLocalKey: edge.localKey,
+      });
+      continue;
+    }
+    const srcNode = nodes[srcIdx];
+    if (srcNode.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.EDGE,
+        message: `End node '${describeNodeForError(srcNode)}' cannot have outgoing edges.`,
+        nodeKey: srcKey,
+        edgeLocalKey: edge.localKey,
+      });
+      continue;
+    }
+    if (!supportsNodeEvent(srcNode.nodeType, edge.event)) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.EDGE,
+        message: `Node '${describeNodeForError(srcNode)}' (type '${srcNode.nodeType}') does not support outgoing event '${edge.event}'.`,
+        nodeKey: srcKey,
+        edgeLocalKey: edge.localKey,
+      });
+      continue;
+    }
+    const triple = `${srcKey}::${edge.event}::${tgtKey}`;
+    if (seenEdges.has(triple)) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.EDGE,
+        message: `Duplicate edge from '${describeNodeForError(srcNode)}' on event '${edge.event}' to '${describeNodeForError(nodes[tgtIdx])}'.`,
+        nodeKey: srcKey,
+        edgeLocalKey: edge.localKey,
+      });
+      continue;
+    }
+    seenEdges.add(triple);
+    adj[srcIdx].push(tgtIdx);
+    revAdj[tgtIdx].push(srcIdx);
+  }
+
+  const groupKeys = new Set<string>();
+  for (const group of loopGroups) {
+    const groupKey = String(group.groupKey ?? "").trim();
+    const groupLabel =
+      String(group.label ?? "").trim() || groupKey || "Loop group";
+    if (!groupKey) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+        message: "Loop group key cannot be empty.",
+      });
+      continue;
+    }
+    if (groupKeys.has(groupKey)) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+        message: `Duplicate loop group key '${groupKey}'.`,
+        groupKey,
+      });
+      continue;
+    }
+    groupKeys.add(groupKey);
+
+    const limitErr = validateLoopIterationLimit(group.iterationLimit);
+    if (limitErr) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+        message: `Loop group '${groupLabel}': ${limitErr}`,
+        groupKey,
+      });
+    }
+
+    const entryKey = String(group.entryNodeKey ?? "").trim();
+    const entryIdx = keyToIdx.get(entryKey);
+    if (!entryKey || entryIdx === undefined) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+        message: `Loop group '${groupLabel}' must specify a valid entry node.`,
+        groupKey,
+      });
+      continue;
+    }
+    const entryNode = nodes[entryIdx];
+    if (
+      entryNode.nodeType === WORKFLOW_GRAPH_NODE_TYPE.START ||
+      entryNode.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END
+    ) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+        message: `Loop group '${groupLabel}' entry node cannot be a start or end node.`,
+        groupKey,
+        nodeKey: entryKey,
+      });
+      continue;
+    }
+    if (entryNode.loopGroupKey !== groupKey) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+        message: `Loop group '${groupLabel}' entry node '${describeNodeForError(entryNode)}' must belong to the loop group.`,
+        groupKey,
+        nodeKey: entryKey,
+      });
+      continue;
+    }
+
+    const memberSet = new Set<number>();
+    for (let idx = 0; idx < nodes.length; idx += 1) {
+      if (nodes[idx].loopGroupKey === groupKey) {
+        memberSet.add(idx);
+      }
+    }
+
+    for (let u = 0; u < adj.length; u += 1) {
+      if (memberSet.has(u)) continue;
+      for (const v of adj[u]) {
+        if (memberSet.has(v) && v !== entryIdx) {
+          issues.push({
+            kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+            message: `Edge from '${describeNodeForError(nodes[u])}' enters loop group '${groupLabel}' at non-entry node '${describeNodeForError(nodes[v])}'.`,
+            groupKey,
+            nodeKey: nodes[v].nodeKey,
+          });
+        }
+      }
+    }
+
+    let hasLoopBack = false;
+    let hasExit = false;
+    for (const u of memberSet) {
+      for (const v of adj[u]) {
+        if (v === entryIdx) hasLoopBack = true;
+        if (!memberSet.has(v)) hasExit = true;
+      }
+    }
+    if (!hasLoopBack) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+        message: `Loop group '${groupLabel}' must have at least one loop-back edge targeting '${describeNodeForError(entryNode)}'.`,
+        groupKey,
+        nodeKey: entryKey,
+      });
+    }
+    if (!hasExit) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+        message: `Loop group '${groupLabel}' must have at least one exit edge leaving the loop group.`,
+        groupKey,
+      });
+    }
+
+    const visitedInGroup = new Set<number>([entryIdx]);
+    const queue = [entryIdx];
+    for (let head = 0; head < queue.length; head += 1) {
+      const u = queue[head];
+      for (const v of adj[u]) {
+        if (memberSet.has(v) && !visitedInGroup.has(v)) {
+          visitedInGroup.add(v);
+          queue.push(v);
+        }
+      }
+    }
+    for (const memberIdx of memberSet) {
+      if (!visitedInGroup.has(memberIdx)) {
+        issues.push({
+          kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+          message: `Node '${describeNodeForError(nodes[memberIdx])}' inside loop group '${groupLabel}' is unreachable from entry node '${describeNodeForError(entryNode)}'.`,
+          groupKey,
+          nodeKey: nodes[memberIdx].nodeKey,
+        });
+      }
+    }
+
+    const bodyWithoutEntry = new Set(memberSet);
+    bodyWithoutEntry.delete(entryIdx);
+    if (hasDirectedCycleInSubset(bodyWithoutEntry, adj)) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+        message: `Loop group '${groupLabel}' contains a nested cycle that does not pass through entry node '${describeNodeForError(entryNode)}'.`,
+        groupKey,
+        nodeKey: entryKey,
+      });
+    }
+  }
+
+  for (const node of nodes) {
+    if (node.loopGroupKey && !groupKeys.has(node.loopGroupKey)) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+        message: `Node '${describeNodeForError(node)}' references unknown loop group '${node.loopGroupKey}'.`,
+        groupKey: node.loopGroupKey,
+        nodeKey: node.nodeKey,
+      });
+    }
+  }
+
+  if (startIndices.length === 1 && endIndices.length > 0) {
+    const fromStart = bfsReachable([startIndices[0]], adj);
+    for (let idx = 0; idx < nodes.length; idx += 1) {
+      if (!fromStart[idx]) {
+        issues.push({
+          kind: WORKFLOW_VALIDATION_ERROR_KIND.GRAPH,
+          message: `Node '${describeNodeForError(nodes[idx])}' is disconnected (unreachable from start node).`,
+          nodeKey: nodes[idx].nodeKey,
+        });
+      }
+    }
+    const toEnd = bfsReachable(endIndices, revAdj);
+    for (let idx = 0; idx < nodes.length; idx += 1) {
+      if (!toEnd[idx]) {
+        issues.push({
+          kind: WORKFLOW_VALIDATION_ERROR_KIND.GRAPH,
+          message: `Node '${describeNodeForError(nodes[idx])}' cannot reach any end node.`,
+          nodeKey: nodes[idx].nodeKey,
+        });
+      }
+    }
+  }
+
+  const sccs = tarjanSccs(adj);
+  for (const comp of sccs) {
+    const isCycle =
+      comp.length > 1 || (comp.length === 1 && adj[comp[0]].includes(comp[0]));
+    if (!isCycle) continue;
+
+    const distinctGroups = new Set<string>();
+    for (const idx of comp) {
+      const gk = nodes[idx].loopGroupKey;
+      if (!gk) {
+        issues.push({
+          kind: WORKFLOW_VALIDATION_ERROR_KIND.GRAPH,
+          message: `Arbitrary cycle detected outside loop groups involving node '${describeNodeForError(nodes[idx])}'.`,
+          nodeKey: nodes[idx].nodeKey,
+        });
+        break;
+      }
+      distinctGroups.add(gk);
+    }
+    if (distinctGroups.size > 1) {
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+        message: `Nested loop groups are not allowed (cycle spans multiple loop groups).`,
+      });
+    }
+  }
+
+  return issues;
 }
 
 /**
  * Returns the first form-level validation error message to display in the workflow editor,
- * or `null` when no explicit validation banner error is present.
+ * or `null` when the graph is structurally valid.
  */
 export function getWorkflowValidationError(
   form: WorkflowFormLike | null | undefined,
 ): string | null {
-  const steps: readonly WorkflowStepAny[] = Array.isArray(form?.steps)
-    ? form.steps
+  const issues = validateWorkflowGraphDraft(form);
+  const structuralOrGraphIssue = issues.find(
+    (issue) =>
+      issue.kind === WORKFLOW_VALIDATION_ERROR_KIND.GRAPH ||
+      issue.kind === WORKFLOW_VALIDATION_ERROR_KIND.EDGE ||
+      issue.kind === WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+  );
+  if (structuralOrGraphIssue) {
+    return structuralOrGraphIssue.message;
+  }
+  const nodes: readonly WorkflowGraphNodeDraft[] = Array.isArray(form?.nodes)
+    ? form.nodes
     : [];
-  for (const step of steps) {
-    if (step?.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION) {
-      return "Update PR Description steps can only be used inside PR sub-workflows.";
-    }
-    if (isScriptStepType(step?.stepType)) {
-      const retryErr = validateScriptRetryLimit(step.retryLimit);
-      if (retryErr) return retryErr;
-      const failureErr = validateFailureSubWorkflow(step.failureSubWorkflow);
-      if (failureErr) return failureErr;
-    } else if (
-      Array.isArray(step?.failureSubWorkflow) &&
-      step.failureSubWorkflow.length > 0
-    ) {
-      return "Only script, npm/pnpm script, and Makefile steps support failure sub-workflows.";
-    }
-    if (step?.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST) {
-      const hasDisallowedSubIssueUpdate =
-        (step.reviewSubWorkflow ?? []).some(
-          (sub) => sub?.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
-        ) ||
-        (step.conflictSubWorkflow ?? []).some(
-          (sub) => sub?.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
-        ) ||
-        (step.actionFailureSubWorkflow?.steps ?? []).some(
-          (sub) => sub?.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
-        ) ||
-        (step.manualSubWorkflows ?? []).some((mw) =>
-          (mw?.steps ?? []).some(
-            (sub) => sub?.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
-          ),
-        );
-      if (hasDisallowedSubIssueUpdate) {
-        return "Issue Update steps cannot be used inside PR sub-workflows.";
-      }
-      const manualErr = validateManualSubWorkflows(step.manualSubWorkflows);
-      if (manualErr) return manualErr;
-      const disallowedMerged = (step.mergedSubWorkflow ?? []).find(
-        (sub) => !MERGED_SUB_WORKFLOW_ALLOWED_STEP_TYPES.has(sub?.stepType),
+  for (const node of nodes) {
+    if (node.step && isScriptStepType(node.step.stepType)) {
+      const retryErr = validateScriptRetryLimit(
+        (node.step as ScriptStepDraft | JsScriptStepDraft | MakefileStepDraft)
+          .retryLimit,
       );
-      if (disallowedMerged) {
-        return `Merged sub-workflow does not support "${disallowedMerged.stepType}" steps.`;
-      }
+      if (retryErr) return retryErr;
     }
   }
   return null;
@@ -920,18 +1410,8 @@ function isStepAndNotificationValid(s: WorkflowStepAny): boolean {
   );
 }
 
-function isScriptRetryAndFailureValid(s: WorkflowStepAny): boolean {
-  if (validateScriptRetryLimit(s.retryLimit) !== null) return false;
-  return (s.failureSubWorkflow ?? []).every(
-    (sub) =>
-      sub.stepType !== WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST &&
-      sub.stepType !== WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION &&
-      !(
-        Array.isArray(sub.failureSubWorkflow) &&
-        sub.failureSubWorkflow.length > 0
-      ) &&
-      isStepAndNotificationValid(sub),
-  );
+function isScriptRetryValid(s: WorkflowStepAny): boolean {
+  return validateScriptRetryLimit(s.retryLimit) === null;
 }
 
 function isStepValid(s: WorkflowStepAny): boolean {
@@ -951,49 +1431,12 @@ function isStepValid(s: WorkflowStepAny): boolean {
           String(s.agent ?? "").trim().length > 0)
       );
     }
-    case "create_pull_request": {
-      const manualList = Array.isArray(s.manualSubWorkflows)
-        ? s.manualSubWorkflows
-        : [];
+    case "create_pull_request":
       return (
         String(s.agent ?? "").trim().length > 0 &&
         (String(s.templatePath ?? "").trim().length > 0 ||
-          String(s.customTemplate ?? "").trim().length > 0) &&
-        (s.reviewSubWorkflow ?? []).every(
-          (sub) =>
-            sub.stepType !== "create_pull_request" &&
-            sub.stepType !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE &&
-            isStepAndNotificationValid(sub),
-        ) &&
-        validateManualSubWorkflows(manualList) === null &&
-        manualList.every((mw) =>
-          (mw?.steps ?? []).every(
-            (sub) =>
-              sub.stepType !== "create_pull_request" &&
-              sub.stepType !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE &&
-              isStepAndNotificationValid(sub),
-          ),
-        ) &&
-        (s.conflictSubWorkflow ?? []).every(
-          (sub) =>
-            sub.stepType !== "create_pull_request" &&
-            sub.stepType !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE &&
-            isStepAndNotificationValid(sub),
-        ) &&
-        (s.mergedSubWorkflow ?? []).every(
-          (sub) =>
-            MERGED_SUB_WORKFLOW_ALLOWED_STEP_TYPES.has(sub.stepType) &&
-            isStepAndNotificationValid(sub),
-        ) &&
-        (!s.actionFailureSubWorkflow ||
-          (s.actionFailureSubWorkflow.steps ?? []).every(
-            (sub) =>
-              sub.stepType !== WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST &&
-              sub.stepType !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE &&
-              isStepAndNotificationValid(sub),
-          ))
+          String(s.customTemplate ?? "").trim().length > 0)
       );
-    }
     case WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION:
       return String(s.agent ?? "").trim().length > 0;
     case WORKFLOW_STEP_TYPE.ISSUE_UPDATE:
@@ -1007,7 +1450,7 @@ function isStepValid(s: WorkflowStepAny): boolean {
       return (
         String(s.packageManager ?? "").trim().length > 0 &&
         String(s.script ?? "").trim().length > 0 &&
-        isScriptRetryAndFailureValid(s)
+        isScriptRetryValid(s)
       );
     case "js_install":
       return String(s.packageManager ?? "").trim().length > 0;
@@ -1015,13 +1458,10 @@ function isStepValid(s: WorkflowStepAny): boolean {
       return (
         String(s.makefilePath ?? "").trim().length > 0 &&
         String(s.target ?? "").trim().length > 0 &&
-        isScriptRetryAndFailureValid(s)
+        isScriptRetryValid(s)
       );
     default:
-      return (
-        String(s.command ?? "").trim().length > 0 &&
-        isScriptRetryAndFailureValid(s)
-      );
+      return String(s.command ?? "").trim().length > 0 && isScriptRetryValid(s);
   }
 }
 
@@ -1035,14 +1475,13 @@ function isStepValid(s: WorkflowStepAny): boolean {
 export function canSaveWorkflow({
   name,
   branchTemplate,
-  steps = [],
+  nodes = [],
+  edges = [],
+  loopGroups = [],
   saving = false,
   deleting = false,
   duplicating = false,
-}: {
-  name?: string;
-  branchTemplate?: string;
-  steps?: readonly WorkflowStepAny[];
+}: WorkflowFormLike & {
   saving?: boolean;
   deleting?: boolean;
   duplicating?: boolean;
@@ -1050,10 +1489,7 @@ export function canSaveWorkflow({
   return (
     String(name ?? "").trim().length > 0 &&
     String(branchTemplate ?? "").trim().length > 0 &&
-    !steps.some(
-      (s) => s?.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
-    ) &&
-    steps.every(isStepAndNotificationValid) &&
+    validateWorkflowGraphDraft({ nodes, edges, loopGroups }).length === 0 &&
     !saving &&
     !deleting &&
     !duplicating
@@ -1286,14 +1722,6 @@ export function serializeStepDraftToNodeInput(
   };
 }
 
-export function serializeWorkflowNodes(
-  steps: readonly WorkflowStepAny[] = [],
-): WorkflowNodeInput[] {
-  return steps.map((s, idx) =>
-    serializeStepDraftToNodeInput(s, `step_${idx + 1}`, null),
-  );
-}
-
 export interface JsScriptCwdPatch {
   cwd: string;
   packageManager?: string;
@@ -1501,10 +1929,12 @@ export function buildWorkflowSavePayload({
   isDefault,
   branchTemplate,
   baseBranch,
-  steps,
+  nodes,
+  edges,
+  loopGroups,
 }: WorkflowFormLike): WorkflowSavePayload {
-  const graph = serializeDraftStepsToGraph(
-    steps ?? [],
+  const graph = serializeFormGraphToInput(
+    { nodes, edges, loopGroups },
     serializeStepDraftToNodeInput,
   );
   return {
@@ -1524,32 +1954,43 @@ export function createFormState(
   context: WorkflowStepContext = {},
 ): WorkflowFormState {
   if (!wf) {
+    const minimal = createMinimalGraphDraft(allocLocalKey);
     return {
       name: "",
       isDefault: existingCount === 0,
       branchTemplate: DEFAULT_BRANCH_TEMPLATE,
       baseBranch: "",
-      steps: [],
+      nodes: minimal.nodes,
+      edges: minimal.edges,
+      loopGroups: minimal.loopGroups,
     };
   }
+  const graph = deserializeWorkflowToFormGraph(
+    wf,
+    (node) => loadWorkflowNode(node, context),
+    allocLocalKey,
+  );
   return {
     name: wf.name,
     isDefault: wf.is_default,
     branchTemplate: wf.branch_template || DEFAULT_BRANCH_TEMPLATE,
     baseBranch: wf.base_branch ?? "",
-    steps: deserializeWorkflowToDraftSteps(wf, (node) =>
-      loadWorkflowNode(node, context),
-    ),
+    nodes: graph.nodes,
+    edges: graph.edges,
+    loopGroups: graph.loopGroups,
   };
 }
 
 export function createDefaultWorkflowForm(): WorkflowFormState {
+  const minimal = createMinimalGraphDraft(allocLocalKey);
   return {
     name: "Default Workflow",
     isDefault: true,
     branchTemplate: DEFAULT_BRANCH_TEMPLATE,
     baseBranch: "",
-    steps: [],
+    nodes: minimal.nodes,
+    edges: minimal.edges,
+    loopGroups: minimal.loopGroups,
   };
 }
 

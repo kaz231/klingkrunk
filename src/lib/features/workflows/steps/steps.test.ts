@@ -15,7 +15,6 @@ import type { WorkflowStepContext } from "../types.js";
 import {
   buildStepAddOptions,
   getStepDefinition,
-  hasVisibleReviewSubWorkflow,
   isStepConfigValid,
   summarizeWorkflowStep,
   WORKFLOW_STEP_TYPE,
@@ -173,67 +172,35 @@ describe("workflows/steps", () => {
     });
   });
 
-  it("excludes create_pull_request from review step options, restricts update_pr_description to sub-workflows, and scopes issue_update to supported main workflows", () => {
-    const mainOptions = buildStepAddOptions({
-      includeCreatePr: true,
+  it("lists all unified graph step options and filters issue_update by project support", () => {
+    const jiraOptions = buildStepAddOptions({
       project: { issue_source: "jira" },
       context,
       kind: "step",
     });
-    expect(mainOptions.map((o) => o.stepType)).toContain(
+    expect(jiraOptions.map((o) => o.stepType)).toContain(
       WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST,
     );
-    expect(mainOptions.map((o) => o.stepType)).toContain(
+    expect(jiraOptions.map((o) => o.stepType)).toContain(
       WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
     );
-    expect(mainOptions.map((o) => o.stepType)).not.toContain(
+    expect(jiraOptions.map((o) => o.stepType)).toContain(
       WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
     );
+    expect(jiraOptions.map((o) => o.stepType)).toContain(
+      WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION,
+    );
 
-    const unsupportedMainOptions = buildStepAddOptions({
-      includeCreatePr: true,
+    const unsupportedOptions = buildStepAddOptions({
       project: { issue_source: "unsupported" },
       context,
       kind: "step",
     });
-    expect(unsupportedMainOptions.map((o) => o.stepType)).not.toContain(
-      WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
-    );
-
-    const reviewOptions = buildStepAddOptions({
-      includeCreatePr: false,
-      project: { issue_source: "jira" },
-      context,
-      kind: "review_step",
-    });
-    expect(reviewOptions.map((o) => o.stepType)).not.toContain(
-      WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST,
-    );
-    expect(reviewOptions.map((o) => o.stepType)).not.toContain(
-      WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
-    );
-    expect(reviewOptions.map((o) => o.stepType)).toContain(
-      WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
-    );
-
-    const manualOptions = buildStepAddOptions({
-      includeCreatePr: false,
-      project: { issue_source: "github" },
-      context,
-      kind: "manual_step",
-    });
-    expect(manualOptions.map((o) => o.stepType)).toContain(
-      WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
-    );
-    expect(manualOptions.map((o) => o.stepType)).not.toContain(
+    expect(unsupportedOptions.map((o) => o.stepType)).not.toContain(
       WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
     );
 
     const pr = makeCreatePrStep("PR", null, context);
-    expect(hasVisibleReviewSubWorkflow(pr)).toBe(false);
-    expect(
-      hasVisibleReviewSubWorkflow({ ...pr, reviewSubWorkflowEnabled: true }),
-    ).toBe(true);
     expect(
       summarizeWorkflowStep(pr, {
         project: { github_connector_id: "gh-1" },

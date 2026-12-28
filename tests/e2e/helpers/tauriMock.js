@@ -106,7 +106,9 @@ function tauriMockInitScript(initialSeed) {
     }
     let maxWfStepId = 100;
     for (const wf of workflows) {
-      maxWfStepId = maxId(wf?.steps, maxWfStepId);
+      maxWfStepId = maxId(wf?.nodes, maxWfStepId);
+      maxWfStepId = maxId(wf?.edges, maxWfStepId);
+      maxWfStepId = maxId(wf?.loop_groups, maxWfStepId);
     }
     let maxTelemetryId = 100;
     for (const list of Object.values(telemetryByTask)) {
@@ -335,19 +337,24 @@ function tauriMockInitScript(initialSeed) {
         const cfg = step.issue_update ?? {};
         return `Issue → ${String(cfg.status ?? "").trim()}`;
       }
+      case "slack_notification": {
+        return "Slack notification";
+      }
       default:
         return String(step.command || "");
     }
   }
 
-  function validateAndNormalizeSteps(
+  function validateAndNormalizeGraph(
     state,
     workflowId,
-    rawSteps,
-    isSubWorkflow = false,
-    isMergedSubWorkflow = false,
+    rawNodes,
+    rawEdges,
+    rawLoopGroups,
   ) {
-    const allowedTypes = new Set([
+    const allowedNodeTypes = new Set([
+      "start",
+      "end",
       "script",
       "ai_agent",
       "github_mcp",
@@ -360,67 +367,59 @@ function tauriMockInitScript(initialSeed) {
       "js_install",
       "makefile",
     ]);
-    const allowedMergedTypes = new Set([
-      "issue_update",
-      "slack_notification",
-      "script",
-      "ai_agent",
+    const allowedEvents = new Set([
+      "completed",
+      "failed",
+      "code_modified",
+      "not_modified",
+      "code_review_assigned",
+      "merged",
+      "pr_conflict",
+      "pr_action_failed",
     ]);
-    const list = Array.isArray(rawSteps) ? rawSteps : [];
-    return list.map((raw, index) => {
-      const stepNum = index + 1;
-      const stepType = raw?.step_type;
-      if (isMergedSubWorkflow && !allowedMergedTypes.has(stepType)) {
+
+    const nodeList = Array.isArray(rawNodes) ? rawNodes : [];
+    const seenNodeKeys = new Set();
+    let startCount = 0;
+    let endCount = 0;
+
+    const nodes = nodeList.map((raw, index) => {
+      const nodeKey = String(raw?.node_key ?? "").trim();
+      const nodeType = raw?.node_type;
+      if (!nodeKey) {
+        throw new Error(`Graph node ${index + 1} node_key cannot be empty`);
+      }
+      if (seenNodeKeys.has(nodeKey)) {
+        throw new Error(`Duplicate graph node_key '${nodeKey}'`);
+      }
+      seenNodeKeys.add(nodeKey);
+
+      if (!allowedNodeTypes.has(nodeType)) {
+        throw new Error(`Unsupported workflow node type: ${nodeType}`);
+      }
+      if (nodeType === "start") startCount += 1;
+      if (nodeType === "end") endCount += 1;
+
+      if (
+        nodeType === "issue_update" &&
+        (!raw.issue_update || !String(raw.issue_update.status ?? "").trim())
+      ) {
         throw new Error(
-          `Merged sub-workflow step ${stepNum} has unsupported step type '${stepType}'`,
+          `Issue Update node '${nodeKey}' target status cannot be empty`,
         );
-      }
-      if (!allowedTypes.has(stepType)) {
-        throw new Error(`Unsupported workflow step type: ${stepType}`);
-      }
-      if (stepType === "update_pr_description" && !isSubWorkflow) {
-        throw new Error(
-          `Step ${stepNum} (Update PR Description) can only be used inside a PR sub-workflow`,
-        );
-      }
-      if (stepType === "create_pull_request" && isSubWorkflow) {
-        throw new Error(
-          `Sub-workflow step ${stepNum} cannot be a Create Pull Request step`,
-        );
-      }
-      if (stepType === "issue_update") {
-        if (isSubWorkflow && !isMergedSubWorkflow) {
-          throw new Error(
-            `Sub-workflow step ${stepNum} cannot be an Issue Update step`,
-          );
-        }
-        if (
-          !raw.issue_update ||
-          !String(raw.issue_update.status ?? "").trim()
-        ) {
-          throw new Error(
-            `Issue Update step ${stepNum} issue update target status cannot be empty`,
-          );
-        }
-      }
-      if (stepType === "slack_notification") {
-        if (!isMergedSubWorkflow) {
-          throw new Error(
-            `Slack Notification step ${stepNum} is only supported inside a merged sub-workflow`,
-          );
-        }
-        if (
-          !raw.slack_notification ||
-          !String(raw.slack_notification.channel_id ?? "").trim() ||
-          !String(raw.slack_notification.message_template ?? "").trim()
-        ) {
-          throw new Error(
-            `Slack Notification step ${stepNum} configuration is invalid`,
-          );
-        }
       }
       if (
-        stepType === "github_mcp" &&
+        nodeType === "slack_notification" &&
+        (!raw.slack_notification ||
+          !String(raw.slack_notification.channel_id ?? "").trim() ||
+          !String(raw.slack_notification.message_template ?? "").trim())
+      ) {
+        throw new Error(
+          `Slack Notification node '${nodeKey}' configuration is invalid`,
+        );
+      }
+      if (
+        nodeType === "github_mcp" &&
         raw.github_config?.extra_args_json &&
         String(raw.github_config.extra_args_json).trim()
       ) {
@@ -428,40 +427,40 @@ function tauriMockInitScript(initialSeed) {
           JSON.parse(raw.github_config.extra_args_json);
         } catch (err) {
           throw new Error(
-            `GitHub MCP step ${stepNum} extra JSON args invalid: ${String(err)}`,
+            `GitHub MCP node '${nodeKey}' extra JSON args invalid: ${String(err)}`,
             { cause: err },
           );
         }
       }
-      if (stepType === "js_script" && raw.js_script_config) {
+      if (nodeType === "js_script" && raw.js_script_config) {
         const pm = raw.js_script_config.package_manager;
         if (pm !== "npm" && pm !== "pnpm") {
           throw new Error(
-            `JS script step ${stepNum} package manager must be npm or pnpm`,
+            `JS script node '${nodeKey}' package manager must be npm or pnpm`,
           );
         }
         const cwd = String(raw.js_script_config.cwd ?? ".");
         if (cwd.startsWith("/") || cwd.split("/").includes("..")) {
           throw new Error(
-            `JS script step ${stepNum} cwd must be a relative path inside the project`,
+            `JS script node '${nodeKey}' cwd must be a relative path inside the project`,
           );
         }
       }
-      if (stepType === "js_install" && raw.js_install_config) {
+      if (nodeType === "js_install" && raw.js_install_config) {
         const pm = raw.js_install_config.package_manager;
         if (pm !== "npm" && pm !== "pnpm") {
           throw new Error(
-            `JS install step ${stepNum} package manager must be npm or pnpm`,
+            `JS install node '${nodeKey}' package manager must be npm or pnpm`,
           );
         }
         const cwd = String(raw.js_install_config.cwd ?? ".");
         if (cwd.startsWith("/") || cwd.split("/").includes("..")) {
           throw new Error(
-            `JS install step ${stepNum} cwd must be a relative path inside the project`,
+            `JS install node '${nodeKey}' cwd must be a relative path inside the project`,
           );
         }
       }
-      if (stepType === "makefile" && raw.makefile_config) {
+      if (nodeType === "makefile" && raw.makefile_config) {
         const makefilePath = String(
           raw.makefile_config.makefile_path ?? "",
         ).trim();
@@ -471,32 +470,11 @@ function tauriMockInitScript(initialSeed) {
           makefilePath.split("/").includes("..")
         ) {
           throw new Error(
-            `Makefile step ${stepNum} Makefile path must be a relative path inside the project`,
+            `Makefile node '${nodeKey}' Makefile path must be a relative path inside the project`,
           );
         }
         if (!String(raw.makefile_config.target ?? "").trim()) {
-          throw new Error(`Makefile step ${stepNum} must select a target`);
-        }
-      }
-
-      if (
-        raw.failure_sub_workflow &&
-        Array.isArray(raw.failure_sub_workflow) &&
-        raw.failure_sub_workflow.length > 0
-      ) {
-        if (isSubWorkflow) {
-          throw new Error(
-            `Sub-workflow step ${stepNum} cannot have its own failure sub-workflow`,
-          );
-        }
-        if (
-          stepType !== "script" &&
-          stepType !== "js_script" &&
-          stepType !== "makefile"
-        ) {
-          throw new Error(
-            `Step ${stepNum} (${stepType}) does not support failure sub-workflows`,
-          );
+          throw new Error(`Makefile node '${nodeKey}' must select a target`);
         }
       }
       if (raw.retry_limit !== undefined && raw.retry_limit !== null) {
@@ -506,7 +484,7 @@ function tauriMockInitScript(initialSeed) {
           raw.retry_limit < 0
         ) {
           throw new Error(
-            `Step ${stepNum} retry limit must be a non-negative integer`,
+            `Node '${nodeKey}' retry limit must be a non-negative integer`,
           );
         }
       }
@@ -514,60 +492,22 @@ function tauriMockInitScript(initialSeed) {
       const normalized = {
         id: state.nextIds.workflowStep++,
         workflow_id: workflowId,
-        step_order: index + 1,
-        step_type: stepType,
+        node_key: nodeKey,
+        node_type: nodeType,
         label: raw.label ? String(raw.label).trim() : null,
         command: raw.command ? String(raw.command) : "",
+        loop_group_key: raw.loop_group_key
+          ? String(raw.loop_group_key).trim()
+          : null,
+        start_config: raw.start_config ? clone(raw.start_config) : null,
+        end_config: raw.end_config ? clone(raw.end_config) : null,
         config: raw.config ? clone(raw.config) : null,
         github_config: raw.github_config ? clone(raw.github_config) : null,
         commit_push_config: raw.commit_push_config
           ? clone(raw.commit_push_config)
           : null,
         create_pr_config: raw.create_pr_config
-          ? (() => {
-              const prCfg = clone(raw.create_pr_config);
-              if (Array.isArray(prCfg.review_sub_workflow)) {
-                prCfg.review_sub_workflow = validateAndNormalizeSteps(
-                  state,
-                  workflowId,
-                  prCfg.review_sub_workflow,
-                  true,
-                );
-              }
-              if (Array.isArray(prCfg.conflict_sub_workflow)) {
-                prCfg.conflict_sub_workflow = validateAndNormalizeSteps(
-                  state,
-                  workflowId,
-                  prCfg.conflict_sub_workflow,
-                  true,
-                );
-              }
-              if (Array.isArray(prCfg.merged_sub_workflow)) {
-                prCfg.merged_sub_workflow = validateAndNormalizeSteps(
-                  state,
-                  workflowId,
-                  prCfg.merged_sub_workflow,
-                  true,
-                  true,
-                );
-              }
-              if (Array.isArray(prCfg.manual_sub_workflows)) {
-                prCfg.manual_sub_workflows = prCfg.manual_sub_workflows.map(
-                  (mw) => ({
-                    ...mw,
-                    steps: Array.isArray(mw?.steps)
-                      ? validateAndNormalizeSteps(
-                          state,
-                          workflowId,
-                          mw.steps,
-                          true,
-                        )
-                      : [],
-                  }),
-                );
-              }
-              return prCfg;
-            })()
+          ? clone(raw.create_pr_config)
           : null,
         update_pr_description_config: raw.update_pr_description_config
           ? clone(raw.update_pr_description_config)
@@ -588,23 +528,78 @@ function tauriMockInitScript(initialSeed) {
         retry_limit:
           raw.retry_limit !== undefined && raw.retry_limit !== null
             ? Number(raw.retry_limit)
-            : stepType === "script" ||
-                stepType === "js_script" ||
-                stepType === "makefile"
+            : nodeType === "script" ||
+                nodeType === "js_script" ||
+                nodeType === "makefile"
               ? 3
               : null,
-        failure_sub_workflow: Array.isArray(raw.failure_sub_workflow)
-          ? validateAndNormalizeSteps(
-              state,
-              workflowId,
-              raw.failure_sub_workflow,
-              true,
-            )
-          : [],
       };
-      normalized.command = summarizeStepCommand(normalized);
+      if (nodeType !== "start" && nodeType !== "end") {
+        normalized.command = summarizeStepCommand({
+          ...normalized,
+          step_type: nodeType,
+        });
+      }
       return normalized;
     });
+
+    if (startCount !== 1) {
+      throw new Error("Workflow graph must have exactly one Start node");
+    }
+    if (endCount < 1) {
+      throw new Error("Workflow graph must include at least one End node");
+    }
+
+    const edgeList = Array.isArray(rawEdges) ? rawEdges : [];
+    const edges = edgeList.map((raw, index) => {
+      const sourceKey = String(raw?.source_node_key ?? "").trim();
+      const targetKey = String(raw?.target_node_key ?? "").trim();
+      const event = raw?.event;
+      if (!seenNodeKeys.has(sourceKey) || !seenNodeKeys.has(targetKey)) {
+        throw new Error(
+          `Workflow edge ${index + 1} references missing node keys`,
+        );
+      }
+      if (!allowedEvents.has(event)) {
+        throw new Error(`Unsupported workflow edge event: ${event}`);
+      }
+      return {
+        id: state.nextIds.workflowStep++,
+        workflow_id: workflowId,
+        source_node_key: sourceKey,
+        event,
+        target_node_key: targetKey,
+        edge_order: Number.isInteger(raw?.edge_order) ? raw.edge_order : index,
+      };
+    });
+
+    const groupList = Array.isArray(rawLoopGroups) ? rawLoopGroups : [];
+    const loop_groups = groupList.map((raw, index) => {
+      const groupKey = String(raw?.group_key ?? "").trim();
+      const entryNodeKey = String(raw?.entry_node_key ?? "").trim();
+      const iterationLimit = Number(raw?.iteration_limit ?? 0);
+      if (!groupKey) {
+        throw new Error(`Loop group ${index + 1} group_key cannot be empty`);
+      }
+      if (!seenNodeKeys.has(entryNodeKey)) {
+        throw new Error(`Loop group '${groupKey}' entry node is missing`);
+      }
+      if (!Number.isInteger(iterationLimit) || iterationLimit < 1) {
+        throw new Error(
+          `Loop group '${groupKey}' iteration_limit must be at least 1`,
+        );
+      }
+      return {
+        id: state.nextIds.workflowStep++,
+        workflow_id: workflowId,
+        group_key: groupKey,
+        label: raw?.label ? String(raw.label).trim() : null,
+        iteration_limit: iterationLimit,
+        entry_node_key: entryNodeKey,
+      };
+    });
+
+    return { nodes, edges, loop_groups };
   }
 
   function toJiraSummary(issue) {
@@ -1652,41 +1647,77 @@ function tauriMockInitScript(initialSeed) {
         },
       ];
 
-      if (workflow && Array.isArray(workflow.steps)) {
-        workflow.steps.forEach((wfStep, idx) => {
-          const stepKey = `workflow_step_${idx + 1}`;
+      const rawNodes = Array.isArray(workflow?.nodes)
+        ? workflow.nodes.filter(
+            (n) => n.node_type !== "start" && n.node_type !== "end",
+          )
+        : [];
+      const wfEdges = Array.isArray(workflow?.edges) ? workflow.edges : [];
+      const startNode = Array.isArray(workflow?.nodes)
+        ? workflow.nodes.find((n) => n.node_type === "start")
+        : null;
+      const byKey = new Map(rawNodes.map((n) => [n.node_key, n]));
+      const orderedNodes = [];
+      const seenKeys = new Set();
+      let cursor = startNode
+        ? wfEdges.find(
+            (e) =>
+              e.source_node_key === startNode.node_key &&
+              e.event === "completed",
+          )?.target_node_key
+        : null;
+      while (cursor && !seenKeys.has(cursor) && byKey.has(cursor)) {
+        seenKeys.add(cursor);
+        orderedNodes.push(byKey.get(cursor));
+        cursor = wfEdges.find(
+          (e) => e.source_node_key === cursor && e.event === "completed",
+        )?.target_node_key;
+      }
+      for (const n of rawNodes) {
+        if (!seenKeys.has(n.node_key)) orderedNodes.push(n);
+      }
+      let mainStepCount = 0;
+      orderedNodes.forEach((wfNode) => {
+        if (wfNode.node_type === "slack_notification" && mainStepCount > 0) {
+          const parentStepKey = `workflow_step_${mainStepCount}`;
           steps.push({
             id: state.nextIds.step++,
             task_id: taskId,
-            step_key: stepKey,
-            step_type: wfStep.step_type,
-            title: wfStep.label || wfStep.command || wfStep.step_type,
+            step_key: `${parentStepKey}_notify`,
+            step_type: "slack_notification",
+            title: wfNode.label || "Slack notification",
             status: "pending",
-            subtitle: wfStep.command || null,
+            subtitle: wfNode.slack_notification?.channel_id || null,
             logs: "",
-            config_json: null,
+            config_json: JSON.stringify({
+              ...(wfNode.slack_notification ?? {}),
+              parent_step_key: parentStepKey,
+            }),
             started_at: null,
             completed_at: null,
             created_at: timestamp,
           });
-          if (wfStep.slack_notification) {
-            steps.push({
-              id: state.nextIds.step++,
-              task_id: taskId,
-              step_key: `${stepKey}_notify`,
-              step_type: "slack_notification",
-              title: "Slack notification",
-              status: "pending",
-              subtitle: wfStep.slack_notification.channel_id || null,
-              logs: "",
-              config_json: JSON.stringify(wfStep.slack_notification),
-              started_at: null,
-              completed_at: null,
-              created_at: timestamp,
-            });
-          }
+          return;
+        }
+        mainStepCount += 1;
+        const stepKey = `workflow_step_${mainStepCount}`;
+        steps.push({
+          id: state.nextIds.step++,
+          task_id: taskId,
+          step_key: stepKey,
+          step_type: wfNode.node_type,
+          title: wfNode.label || wfNode.command || wfNode.node_type,
+          status: "pending",
+          subtitle: wfNode.command || null,
+          logs: "",
+          config_json: wfNode.slack_notification
+            ? JSON.stringify(wfNode.slack_notification)
+            : null,
+          started_at: null,
+          completed_at: null,
+          created_at: timestamp,
         });
-      }
+      });
 
       state.stepsByTask[taskId] = steps;
       state.telemetryByTask[taskId] = [];
@@ -2167,9 +2198,9 @@ function tauriMockInitScript(initialSeed) {
         })
         .map((w) => ({
           ...w,
-          steps: [...(w.steps ?? [])].sort(
-            (a, b) => (a.step_order ?? 0) - (b.step_order ?? 0),
-          ),
+          nodes: [...(w.nodes ?? [])],
+          edges: [...(w.edges ?? [])],
+          loop_groups: [...(w.loop_groups ?? [])],
         }));
     },
 
@@ -2194,7 +2225,13 @@ function tauriMockInitScript(initialSeed) {
       const projectId = args?.projectId;
       const isDefault = Boolean(args?.isDefault);
       const workflowId = state.nextIds.workflow++;
-      const steps = validateAndNormalizeSteps(state, workflowId, args?.steps);
+      const graph = validateAndNormalizeGraph(
+        state,
+        workflowId,
+        args?.nodes,
+        args?.edges,
+        args?.loopGroups,
+      );
       if (isDefault) {
         for (const wf of state.workflows) {
           if (wf.project_id === projectId) wf.is_default = false;
@@ -2208,7 +2245,9 @@ function tauriMockInitScript(initialSeed) {
         is_default: isDefault,
         branch_template: branchTemplate,
         base_branch: args?.baseBranch ? String(args.baseBranch).trim() : null,
-        steps,
+        nodes: graph.nodes,
+        edges: graph.edges,
+        loop_groups: graph.loop_groups,
         updated_at: timestamp,
         created_at: timestamp,
       };
@@ -2231,7 +2270,13 @@ function tauriMockInitScript(initialSeed) {
         throw new Error("Branch naming template cannot be empty");
       }
       const isDefault = Boolean(args?.isDefault);
-      const steps = validateAndNormalizeSteps(state, workflowId, args?.steps);
+      const graph = validateAndNormalizeGraph(
+        state,
+        workflowId,
+        args?.nodes,
+        args?.edges,
+        args?.loopGroups,
+      );
       if (isDefault) {
         for (const wf of state.workflows) {
           if (wf.project_id === workflow.project_id) wf.is_default = false;
@@ -2243,7 +2288,9 @@ function tauriMockInitScript(initialSeed) {
       workflow.base_branch = args?.baseBranch
         ? String(args.baseBranch).trim()
         : null;
-      workflow.steps = steps;
+      workflow.nodes = graph.nodes;
+      workflow.edges = graph.edges;
+      workflow.loop_groups = graph.loop_groups;
       workflow.updated_at = nowIso();
       return workflow;
     },

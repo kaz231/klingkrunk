@@ -6,7 +6,7 @@ import {
 } from "./helpers/fixtures.js";
 
 test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
-  test("configures, saves, and removes a conflict sub-workflow on a PR step", async ({
+  test("configures, saves, and removes a pr_conflict event branch on a PR node", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
@@ -18,29 +18,20 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
 
     await app.workflows.nameInput.fill("PR Conflict Flow");
 
-    // github_mcp must NOT expose attach:conflict_sub_workflow
+    // github_mcp must NOT expose pr_conflict event
     await app.workflows.addStep("github_mcp");
     await app.workflows.openAddStepDialog(0);
-    await expect(
-      app.workflows.addDialogOption("attach:conflict_sub_workflow"),
-    ).toHaveCount(0);
+    await expect(app.workflows.addDialogEvent("pr_conflict")).toHaveCount(0);
     await app.page.getByRole("button", { name: "Cancel" }).click();
 
-    // create_pull_request MUST expose attach:conflict_sub_workflow
+    // create_pull_request MUST expose pr_conflict event; add AI agent branch
     await app.workflows.addStep("create_pull_request");
-    await app.workflows.attachToStep(1, "attach:conflict_sub_workflow");
-    await expect(app.workflows.conflictTriggerNodes).toHaveCount(1);
-
-    // Nested create_pull_request is disallowed inside the conflict sub-workflow
-    await app.workflows.openAddConflictDialog();
-    await expect(
-      app.workflows.addDialogOption("step:create_pull_request"),
-    ).toHaveCount(0);
-    await app.page.getByRole("button", { name: "Cancel" }).click();
-
-    // Add AI agent step and verify sub-workflow blackboard includes workflow, task, parent step, and conflict event
-    await app.workflows.addConflictStep("ai_agent");
-    await expect(app.workflows.conflictStepNodes).toHaveCount(1);
+    await app.workflows.addBranchFromStep(1, {
+      event: "pr_conflict",
+      stepType: "ai_agent",
+      mode: "parallel",
+    });
+    await expect(app.workflows.stepNodes).toHaveCount(3);
     await app.workflows.openAddContext();
     await expect(app.workflows.blackboardBranch("workflow")).toBeVisible();
     await expect(app.workflows.blackboardBranch("task")).toBeVisible();
@@ -78,23 +69,29 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const prStep = createCalls[0].args.steps[1];
-    expect(prStep.create_pr_config.conflict_sub_workflow).toHaveLength(1);
-    expect(prStep.create_pr_config.conflict_sub_workflow[0]).toMatchObject({
-      step_type: "ai_agent",
+    const { nodes, edges } = createCalls[0].args;
+    const stepNodes = nodes.filter(
+      (n) => n.node_type !== "start" && n.node_type !== "end",
+    );
+    expect(stepNodes[2]).toMatchObject({
+      node_type: "ai_agent",
       config: expect.objectContaining({
         prompt:
           "Resolve conflicts with {steps.pr_conflict_event.target_branch}.\n{steps.pr_conflict_event.status}",
       }),
     });
+    expect(edges).toContainEqual({
+      source_node_key: stepNodes[1].node_key,
+      event: "pr_conflict",
+      target_node_key: stepNodes[2].node_key,
+    });
 
-    // Remove the conflict sub-workflow and verify update clears it
-    await app.workflows.openConflictTriggerConfig(0);
+    // Remove the conflict branch node and verify update clears the edge
+    await app.workflows.openStepConfig(2);
     await app.workflows.drawer
-      .getByRole("button", { name: "Remove Sub-Workflow" })
+      .getByRole("button", { name: "Remove step" })
       .click();
-    await expect(app.workflows.conflictTriggerNodes).toHaveCount(0);
-    await expect(app.workflows.conflictStepNodes).toHaveCount(0);
+    await expect(app.workflows.stepNodes).toHaveCount(2);
 
     await app.workflows.saveChanges();
     await expect(app.workflows.savedBanner).toBeVisible();
@@ -102,7 +99,7 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
     const updateCalls = await app.getCalls("update_project_workflow");
     expect(updateCalls).toHaveLength(1);
     expect(
-      updateCalls[0].args.steps[1].create_pr_config.conflict_sub_workflow,
+      updateCalls[0].args.edges.filter((e) => e.event === "pr_conflict"),
     ).toEqual([]);
   });
 

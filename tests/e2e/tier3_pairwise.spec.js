@@ -159,7 +159,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await expect(app.page.getByText("Unsaved draft")).toBeVisible();
 
     // Async hydration barrier for projectCtx (techInfo + remoteBranches + prTemplates)
-    await app.workflows.openWorktreeConfig();
+    await app.workflows.openStartConfig();
     await expect(
       app.workflows.baseBranchSelect.locator("option[value='develop']"),
     ).toHaveCount(1);
@@ -187,7 +187,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
       "pnpm run test",
     );
 
-    // Step 3: create_pull_request + Slack sidekick
+    // Step 3: create_pull_request + Step 4: Slack notification branch
     await app.workflows.addStep("create_pull_request");
     await expect(app.workflows.drawer.getByLabel("PR Template")).toHaveValue(
       ".github/pull_request_template.md",
@@ -200,7 +200,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
       .selectOption("develop");
     await app.workflows.drawer.getByLabel(/Step Label/).fill("Open PR");
 
-    await app.workflows.attachToStep(2, "attach:slack_notification");
+    await app.workflows.addStep("slack_notification");
     await app.workflows.drawer.getByLabel("Channel ID").fill("C0123456789");
     const msgInput = app.workflows.drawer.getByLabel("Message Template");
     await msgInput.fill("");
@@ -227,14 +227,16 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
       branchTemplate: "feat/{key}/{ai-title}",
       baseBranch: "develop",
     });
-    expect(saveCalls[0].args.steps).toHaveLength(3);
-    expect(saveCalls[0].args.steps[0].step_type).toBe("js_install");
-    expect(saveCalls[0].args.steps[1].step_type).toBe("js_script");
-    expect(saveCalls[0].args.steps[2].step_type).toBe("create_pull_request");
-    expect(saveCalls[0].args.steps[2].create_pr_config.base_branch).toBe(
-      "develop",
+    const stepNodes = saveCalls[0].args.nodes.filter(
+      (n) => n.node_type !== "start" && n.node_type !== "end",
     );
-    expect(saveCalls[0].args.steps[2].slack_notification).toMatchObject({
+    expect(stepNodes).toHaveLength(4);
+    expect(stepNodes[0].node_type).toBe("js_install");
+    expect(stepNodes[1].node_type).toBe("js_script");
+    expect(stepNodes[2].node_type).toBe("create_pull_request");
+    expect(stepNodes[2].create_pr_config.base_branch).toBe("develop");
+    expect(stepNodes[3].node_type).toBe("slack_notification");
+    expect(stepNodes[3].slack_notification).toMatchObject({
       channel_id: "C0123456789",
     });
 
@@ -263,7 +265,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await app.projects.openProjectByIndex(0);
     await app.projectPage.openWorkflows();
 
-    await app.workflows.openWorktreeConfig();
+    await app.workflows.openStartConfig();
     await expect(
       app.workflows.baseBranchSelect.locator("option[value='develop']"),
     ).toHaveCount(1);

@@ -7,7 +7,7 @@ import {
 } from "./helpers/fixtures.js";
 
 test.describe("F11 — PR Review Sub-Workflows", () => {
-  test("defines and saves a review sub-workflow on create_pull_request steps while excluding github_mcp steps", async ({
+  test("defines and saves a review event branch on create_pull_request nodes while excluding github_mcp nodes", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
@@ -21,16 +21,17 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
     await app.workflows.addStep("github_mcp");
     await app.workflows.openAddStepDialog(0);
     await expect(
-      app.workflows.addDialogOption("attach:review_sub_workflow"),
+      app.workflows.addDialogEvent("code_review_assigned"),
     ).toHaveCount(0);
     await app.workflows.cancelAddButton.click();
 
     await app.workflows.addStep("create_pull_request");
-    await app.workflows.attachToStep(1, "attach:review_sub_workflow");
-    await expect(app.workflows.reviewTriggerNodes).toHaveCount(1);
-
-    await app.workflows.addSubWorkflowStep("script");
-    await expect(app.workflows.reviewStepNodes).toHaveCount(1);
+    await app.workflows.addBranchFromStep(1, {
+      event: "code_review_assigned",
+      stepType: "script",
+      mode: "parallel",
+    });
+    await expect(app.workflows.stepNodes).toHaveCount(3);
     await app.workflows.drawer.getByLabel("Command").fill("pnpm test");
 
     await app.workflows.createWorkflow();
@@ -38,16 +39,26 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const savedSteps = createCalls[0].args.steps;
-    expect(savedSteps[0].step_type).toBe("github_mcp");
-    expect(savedSteps[1].step_type).toBe("create_pull_request");
-    expect(savedSteps[1].create_pr_config.review_sub_workflow).toHaveLength(1);
-    expect(savedSteps[1].create_pr_config.review_sub_workflow[0].command).toBe(
-      "pnpm test",
+    const { nodes, edges } = createCalls[0].args;
+    const stepNodes = nodes.filter(
+      (n) => n.node_type !== "start" && n.node_type !== "end",
     );
+    expect(stepNodes.map((n) => n.node_type)).toEqual([
+      "github_mcp",
+      "create_pull_request",
+      "script",
+    ]);
+    expect(stepNodes[2].command).toBe("pnpm test");
+    const reviewEdges = edges.filter((e) => e.event === "code_review_assigned");
+    expect(reviewEdges).toHaveLength(1);
+    expect(reviewEdges[0]).toMatchObject({
+      source_node_key: stepNodes[1].node_key,
+      target_node_key: stepNodes[2].node_key,
+      event: "code_review_assigned",
+    });
   });
 
-  test("adds Update PR Description after Commit & Push in a PR review sub-workflow and excludes it from main workflow", async ({
+  test("adds Update PR Description after Commit & Push on a code_review_assigned branch", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
@@ -59,19 +70,18 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
 
     await app.workflows.nameInput.fill("PR Description Sync");
 
-    // Main pipeline must NOT offer Update PR Description
-    await app.workflows.openAddMainDialog();
-    await expect(
-      app.workflows.addDialogOption("step:update_pr_description"),
-    ).toHaveCount(0);
-    await app.workflows.cancelAddButton.click();
-
     await app.workflows.addStep("create_pull_request");
-    await app.workflows.attachToStep(0, "attach:review_sub_workflow");
-
-    await app.workflows.addSubWorkflowStep("commit_push");
-    await app.workflows.addSubWorkflowStep("update_pr_description");
-    await expect(app.workflows.reviewStepNodes).toHaveCount(2);
+    await app.workflows.addBranchFromStep(0, {
+      event: "code_review_assigned",
+      stepType: "commit_push",
+      mode: "parallel",
+    });
+    await app.workflows.addBranchFromStep(1, {
+      event: "completed",
+      stepType: "update_pr_description",
+      mode: "insert",
+    });
+    await expect(app.workflows.stepNodes).toHaveCount(3);
 
     await app.workflows.drawer
       .getByLabel(/Step Label/)
@@ -97,19 +107,27 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
-    const revSteps =
-      createCalls[0].args.steps[0].create_pr_config.review_sub_workflow;
-    expect(revSteps.map((s) => s.step_type)).toEqual([
+    const { nodes, edges } = createCalls[0].args;
+    const stepNodes = nodes.filter(
+      (n) => n.node_type !== "start" && n.node_type !== "end",
+    );
+    expect(stepNodes.map((n) => n.node_type)).toEqual([
+      "create_pull_request",
       "commit_push",
       "update_pr_description",
     ]);
-    expect(revSteps[1]).toMatchObject({
-      step_type: "update_pr_description",
+    expect(stepNodes[2]).toMatchObject({
+      node_type: "update_pr_description",
       label: "Sync PR Description",
       update_pr_description_config: {
         prompt: "Summarize review changes: {steps.code_review_event.output}",
         agent: "local",
       },
+    });
+    expect(edges).toContainEqual({
+      source_node_key: stepNodes[0].node_key,
+      event: "code_review_assigned",
+      target_node_key: stepNodes[1].node_key,
     });
   });
 

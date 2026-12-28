@@ -19,41 +19,26 @@
   import { DEFAULT_PROJECTS_BACK_LABEL } from "../../../shared/state/appViews.js";
   import * as workflowsApi from "../api.js";
   import * as schema from "../stepSchema.js";
-  import type {
-    ActionFailureSubWorkflowAny,
-    DetectedCodingAgent,
-    ManualSubWorkflowAny,
-    Workflow,
-    WorkflowAddTarget,
-    WorkflowFormState,
-    WorkflowProjectContext,
+  import {
+    WORKFLOW_GRAPH_NODE_TYPE,
+    type DetectedCodingAgent,
+    type Workflow,
+    type WorkflowAddTarget,
+    type WorkflowFormState,
+    type WorkflowProjectContext,
   } from "../types.js";
   import { duplicateWorkflowRequest } from "../workflowDuplication.js";
   import { setWorkflowFlowContext } from "../workflowFlowContext.js";
   import {
-    ADD_TARGET_KIND,
-    applyAddOption,
     buildWorkflowGraph,
     getAddableOptionsForTarget,
     getSelectedNodeTitle,
-    moveSelectedNodeStepInList,
-    removeActionFailureSubWorkflowInList,
-    removeConflictSubWorkflowInList,
-    removeFailureSubWorkflowInList,
-    removeManualSubWorkflowInList,
-    removeMergedSubWorkflowInList,
-    removeReviewSubWorkflowInList,
-    removeSelectedNodeStepFromList,
+    loopGroupCanvasId,
     resolveSelectedNode,
-    updateActionFailureSubWorkflowInList,
-    updateManualSubWorkflowInList,
-    updateSelectedNodeStepInList,
-    type AddOptionInput,
-    type SelectedNode,
-    type StepPatch,
   } from "../workflowGraph.js";
   import AddWorkflowNodeDialog from "./AddWorkflowNodeDialog.svelte";
   import WorkflowFlowCanvas from "./WorkflowFlowCanvas.svelte";
+  import { createWorkflowGraphActions } from "./workflowGraphActions.js";
   import WorkflowListSidebar from "./WorkflowListSidebar.svelte";
   import WorkflowNodeConfigContent from "./WorkflowNodeConfigContent.svelte";
   import WorkflowNodeConfigDrawer from "./WorkflowNodeConfigDrawer.svelte";
@@ -111,6 +96,14 @@
   let validationError = $derived(schema.getWorkflowValidationError(form));
   let canSave = $derived(
     schema.canSaveWorkflow({ ...form, saving, deleting, duplicating }),
+  );
+  let canCreateLoopGroup = $derived(
+    form.nodes.some(
+      (n) =>
+        n.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.START &&
+        n.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.END &&
+        !n.loopGroupKey,
+    ),
   );
   let selectedNode = $derived(resolveSelectedNode(form, selectedNodeId));
   let selectedDrawerTitle = $derived(
@@ -253,101 +246,17 @@
     form = schema.createFormState(wf, workflows.length, stepContext);
   }
 
-  function handleConfirmAddNode(option: AddOptionInput) {
-    if (!addDialogTarget) return;
-    const result = applyAddOption({
-      steps: form.steps,
-      target: addDialogTarget,
-      option,
-      context: stepContext,
-    });
-    form.steps = result.steps;
-    addDialogTarget = null;
-    if (result.selectedNodeId) {
-      selectedNodeId = result.selectedNodeId;
-    }
-  }
-
-  function handleUpdateWorktree(patch: {
-    branchTemplate?: string;
-    baseBranch?: string;
-  }) {
-    Object.assign(form, patch);
-  }
-
-  function handleUpdateSelectedStep(node: SelectedNode, patch: StepPatch) {
-    form.steps = updateSelectedNodeStepInList(form.steps, node, patch);
-  }
-
-  function handleMoveSelectedStep(node: SelectedNode, delta: number) {
-    form.steps = moveSelectedNodeStepInList(form.steps, node, delta);
-  }
-
-  function handleRemoveSelectedStep(node: SelectedNode) {
-    form.steps = removeSelectedNodeStepFromList(form.steps, node);
-    selectedNodeId = null;
-  }
-
-  function handleRemoveReviewSubWorkflow(parentIndex: number) {
-    form.steps = removeReviewSubWorkflowInList(form.steps, parentIndex);
-    selectedNodeId = null;
-  }
-
-  function handleRemoveFailureSubWorkflow(parentIndex: number) {
-    form.steps = removeFailureSubWorkflowInList(form.steps, parentIndex);
-    selectedNodeId = null;
-  }
-
-  function handleRemoveConflictSubWorkflow(parentIndex: number) {
-    form.steps = removeConflictSubWorkflowInList(form.steps, parentIndex);
-    selectedNodeId = null;
-  }
-
-  function handleRemoveMergedSubWorkflow(parentIndex: number) {
-    form.steps = removeMergedSubWorkflowInList(form.steps, parentIndex);
-    selectedNodeId = null;
-  }
-
-  function handleUpdateActionFailureSubWorkflow(
-    parentIndex: number,
-    patch: Partial<ActionFailureSubWorkflowAny>,
-  ) {
-    form.steps = updateActionFailureSubWorkflowInList(
-      form.steps,
-      parentIndex,
-      patch,
-    );
-  }
-
-  function handleRemoveActionFailureSubWorkflow(parentIndex: number) {
-    form.steps = removeActionFailureSubWorkflowInList(form.steps, parentIndex);
-    selectedNodeId = null;
-  }
-
-  function handleUpdateManualSubWorkflow(
-    parentIndex: number,
-    manualIndex: number,
-    patch: Partial<ManualSubWorkflowAny>,
-  ) {
-    form.steps = updateManualSubWorkflowInList(
-      form.steps,
-      parentIndex,
-      manualIndex,
-      patch,
-    );
-  }
-
-  function handleRemoveManualSubWorkflow(
-    parentIndex: number,
-    manualIndex: number,
-  ) {
-    form.steps = removeManualSubWorkflowInList(
-      form.steps,
-      parentIndex,
-      manualIndex,
-    );
-    selectedNodeId = null;
-  }
+  const graphActions = createWorkflowGraphActions({
+    getForm: () => form,
+    getStepContext: () => stepContext,
+    getSelectedNode: () => selectedNode,
+    setSelectedNodeId: (nodeId) => {
+      selectedNodeId = nodeId;
+    },
+    clearAddDialog: () => {
+      addDialogTarget = null;
+    },
+  });
 
   async function runMutation(
     setFlag: (val: boolean) => void,
@@ -571,7 +480,9 @@
           flowKey={`${projectId ?? "none"}:${selectedId ?? "none"}`}
           {loading}
           hasLoadError={selectedId === null && Boolean(errorMsg)}
+          {canCreateLoopGroup}
           onRetry={() => fetchWorkflows()}
+          onCreateLoopGroup={graphActions.createLoopGroupFromCanvas}
         />
       </form>
 
@@ -591,50 +502,22 @@
           {form}
           {project}
           context={stepContext}
-          onUpdateWorktree={handleUpdateWorktree}
-          onUpdateStep={handleUpdateSelectedStep}
-          onMoveStep={handleMoveSelectedStep}
-          onRemoveStep={handleRemoveSelectedStep}
-          onRemoveReviewSubWorkflow={handleRemoveReviewSubWorkflow}
-          onOpenAddReviewStep={(parentLocalKey) =>
-            (addDialogTarget = {
-              kind: ADD_TARGET_KIND.REVIEW_END,
-              parentLocalKey,
-            })}
-          onRemoveConflictSubWorkflow={handleRemoveConflictSubWorkflow}
-          onOpenAddConflictStep={(parentLocalKey) =>
-            (addDialogTarget = {
-              kind: ADD_TARGET_KIND.CONFLICT_END,
-              parentLocalKey,
-            })}
-          onRemoveMergedSubWorkflow={handleRemoveMergedSubWorkflow}
-          onOpenAddMergedStep={(parentLocalKey) =>
-            (addDialogTarget = {
-              kind: ADD_TARGET_KIND.MERGED_END,
-              parentLocalKey,
-            })}
-          onUpdateActionFailureSubWorkflow={handleUpdateActionFailureSubWorkflow}
-          onRemoveActionFailureSubWorkflow={handleRemoveActionFailureSubWorkflow}
-          onOpenAddActionFailureStep={(parentLocalKey) =>
-            (addDialogTarget = {
-              kind: ADD_TARGET_KIND.ACTION_FAILURE_END,
-              parentLocalKey,
-            })}
-          onUpdateManualSubWorkflow={handleUpdateManualSubWorkflow}
-          onRemoveManualSubWorkflow={handleRemoveManualSubWorkflow}
-          onOpenAddManualStep={(parentLocalKey, manualLocalKey) =>
-            (addDialogTarget = {
-              kind: ADD_TARGET_KIND.MANUAL_END,
-              parentLocalKey,
-              manualLocalKey,
-            })}
-          onRemoveFailureSubWorkflow={handleRemoveFailureSubWorkflow}
-          onOpenAddFailureStep={(parentLocalKey) =>
-            (addDialogTarget = {
-              kind: ADD_TARGET_KIND.FAILURE_END,
-              parentLocalKey,
-            })}
-          onClose={() => (selectedNodeId = null)}
+          onUpdateStart={graphActions.updateStart}
+          onUpdateStep={graphActions.updateStep}
+          onUpdateEndLabel={graphActions.updateEndLabel}
+          onRemoveNode={graphActions.removeNode}
+          onOpenAddBranch={(sourceNodeKey) =>
+            (addDialogTarget = { sourceNodeKey })}
+          onAssignLoopGroup={graphActions.assignLoopGroup}
+          onCreateLoopGroupFromNode={graphActions.createLoopGroupFromNode}
+          onSelectLoopGroup={(groupKey) =>
+            (selectedNodeId = loopGroupCanvasId(groupKey))}
+          onUpdateLoopGroup={graphActions.updateLoopGroup}
+          onToggleLoopMember={graphActions.toggleLoopMember}
+          onRemoveLoopGroup={graphActions.removeLoopGroup}
+          onAddEdge={graphActions.addEdge}
+          onUpdateEdge={graphActions.updateEdge}
+          onRemoveEdge={graphActions.removeEdge}
         />
       </WorkflowNodeConfigDrawer>
     </div>
@@ -645,5 +528,5 @@
   open={Boolean(addDialogTarget)}
   optionsData={addDialogOptions}
   onClose={() => (addDialogTarget = null)}
-  onConfirm={handleConfirmAddNode}
+  onConfirm={graphActions.confirmAddNode}
 />

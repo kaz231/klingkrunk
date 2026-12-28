@@ -16,12 +16,9 @@ function isValid(step: WorkflowStepAny): boolean {
 
 export const slackNotificationStep: StepDefinition = Object.freeze({
   stepType: WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION,
-  allowInMainWorkflow: false,
-  allowInReviewSubWorkflow: false,
-  allowInMergedSubWorkflow: true,
   catalog: Object.freeze({
     label: "Slack Notification",
-    description: "Send a Slack message to a channel after the PR merges.",
+    description: "Send a Slack message to a channel.",
     badgeVariant: BADGE_VARIANT.NOTIFY,
   }),
   FieldsComponent: SlackNotificationStepFields,
