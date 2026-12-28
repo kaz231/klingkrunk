@@ -1,4 +1,5 @@
 mod formatting;
+mod legacy_migration;
 mod repository;
 mod step_persistence;
 mod types;
@@ -12,10 +13,15 @@ pub use formatting::{
     format_slack_notification_summary, format_update_pr_description_summary, shell_escape_token,
     split_makefile_path,
 };
+pub use legacy_migration::{
+    LEGACY_STEP_TYPE_MANUAL_SUB_WORKFLOW, LegacyWorkflowStepRow,
+    convert_legacy_workflow_steps_to_graph,
+};
 pub use repository::{
     Workflow, WorkflowMutationError, create_workflow, create_workflow_structured, delete_workflow,
     get_workflow, list_workflows_for_project, update_workflow, update_workflow_structured,
 };
+pub use step_persistence::replace_workflow_graph;
 pub use types::{
     ACTION_FAILURE_STATUS_CANCELLED, ACTION_FAILURE_STATUS_FAILED, AiAgentConfig,
     CommitPushStepConfig, CreatePullRequestStepConfig, DEFAULT_SCRIPT_RETRY_LIMIT, EndNodeConfig,
