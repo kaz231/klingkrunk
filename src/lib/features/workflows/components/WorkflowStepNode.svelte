@@ -16,72 +16,45 @@
   const ctx = getWorkflowFlowContext();
   let summary = $derived(data.summary);
   let isSelected = $derived(ctx?.selectedNodeId === id);
+  let hasError = $derived(!summary.isValid || Boolean(data.validationError));
 </script>
 
 <div
   class="relative w-full"
-  data-testid={data.isFailureSubWorkflow
-    ? "workflow-failure-step-node"
-    : data.isManualSubWorkflow
-      ? "workflow-manual-step-node"
-      : data.isConflictSubWorkflow
-        ? "workflow-conflict-step-node"
-        : data.isMergedSubWorkflow
-          ? "workflow-merged-step-node"
-          : data.isActionFailureSubWorkflow
-            ? "workflow-action-failure-step-node"
-            : data.isSubWorkflow
-              ? "workflow-review-step-node"
-              : "workflow-step-node"}
+  data-testid="workflow-step-node"
   data-step-index={data.index}
-  data-step-type={data.step.stepType}
+  data-step-type={data.nodeType}
+  data-node-key={data.nodeKey}
   data-step-local-key={data.step.localKey}
 >
-  {#if data.isSubWorkflow}
-    <Handle
-      type="target"
-      position={Position.Left}
-      id={WORKFLOW_HANDLE.LEFT}
-      isConnectable={false}
-      class="pointer-events-none size-ui-2 border-accent-info-border bg-surface-canvas"
-    />
-    <Handle
-      type="source"
-      position={Position.Right}
-      id={WORKFLOW_HANDLE.RIGHT}
-      isConnectable={false}
-      class="pointer-events-none size-ui-2 border-accent-info-border bg-surface-canvas"
-    />
-    <Handle
-      type="source"
-      position={Position.Bottom}
-      id={WORKFLOW_HANDLE.BOTTOM}
-      isConnectable={false}
-      class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
-    />
-  {:else}
-    <Handle
-      type="target"
-      position={Position.Top}
-      id={WORKFLOW_HANDLE.TOP}
-      isConnectable={false}
-      class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
-    />
-    <Handle
-      type="source"
-      position={Position.Bottom}
-      id={WORKFLOW_HANDLE.BOTTOM}
-      isConnectable={false}
-      class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
-    />
-    <Handle
-      type="source"
-      position={Position.Right}
-      id={WORKFLOW_HANDLE.RIGHT}
-      isConnectable={false}
-      class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
-    />
-  {/if}
+  <Handle
+    type="target"
+    position={Position.Top}
+    id={WORKFLOW_HANDLE.TOP}
+    isConnectable={false}
+    class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
+  />
+  <Handle
+    type="source"
+    position={Position.Bottom}
+    id={WORKFLOW_HANDLE.BOTTOM}
+    isConnectable={false}
+    class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
+  />
+  <Handle
+    type="target"
+    position={Position.Right}
+    id={WORKFLOW_HANDLE.RIGHT}
+    isConnectable={false}
+    class="pointer-events-none size-ui-2 border-accent-secondary-border bg-surface-canvas"
+  />
+  <Handle
+    type="source"
+    position={Position.Right}
+    id={WORKFLOW_HANDLE.RIGHT}
+    isConnectable={false}
+    class="pointer-events-none size-ui-2 border-accent-secondary-border bg-surface-canvas"
+  />
 
   <div
     role="button"
@@ -96,22 +69,18 @@
     }}
     class="group w-full cursor-pointer rounded-ui-xl border p-ui-3-5 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
       ? 'border-accent-primary/60 bg-surface-base/95 ring-1 ring-accent-primary/35'
-      : !summary.isValid
+      : hasError
         ? 'border-status-danger-border bg-status-danger-subtle hover:bg-surface-base/80'
-        : data.isFailureSubWorkflow
-          ? 'border-status-danger-border/70 bg-surface-subtle hover:border-status-danger-border hover:bg-surface-base/80'
-          : data.isSubWorkflow
-            ? 'border-accent-info-border/70 bg-surface-subtle hover:border-accent-info-hover/70 hover:bg-surface-base/80'
-            : 'border-border-subtle bg-surface-subtle hover:border-border-default hover:bg-surface-base/80'}"
+        : data.loopGroupKey
+          ? 'border-accent-secondary-border/80 bg-surface-base/90 hover:border-accent-secondary-hover hover:bg-surface-base'
+          : 'border-border-subtle bg-surface-subtle hover:border-border-default hover:bg-surface-base/80'}"
   >
     <div class="flex items-center justify-between gap-ui-2">
       <div class="flex min-w-0 items-center gap-ui-2">
         <span
-          class="flex size-ui-6 shrink-0 items-center justify-center rounded-ui-full border bg-surface-canvas text-caption font-semibold {data.isFailureSubWorkflow
-            ? 'border-status-danger-border text-status-danger-text'
-            : data.isSubWorkflow
-              ? 'border-accent-info-border text-accent-info-text'
-              : 'border-border-default text-text-secondary'}"
+          class="flex size-ui-6 shrink-0 items-center justify-center rounded-ui-full border bg-surface-canvas text-caption font-semibold {data.loopGroupKey
+            ? 'border-accent-secondary-border text-accent-secondary-text'
+            : 'border-border-default text-text-secondary'}"
           aria-hidden="true"
         >
           {data.badge}
@@ -121,27 +90,44 @@
         </span>
       </div>
 
-      <Badge
-        variant={summary.badgeVariant}
-        size={BADGE_SIZE.XS}
-        class="shrink-0 gap-ui-1"
-      >
-        {#if summary.isJs}
-          <img src={javascriptIconUrl} alt="" class="size-3 shrink-0" />
-        {:else if summary.isGo}
-          <img src={goIconUrl} alt="" class="size-3 shrink-0" />
-        {/if}
-        <span>{summary.typeLabel}</span>
-      </Badge>
+      <div class="flex shrink-0 items-center gap-ui-1-5">
+        <Badge
+          variant={summary.badgeVariant}
+          size={BADGE_SIZE.XS}
+          class="shrink-0 gap-ui-1"
+        >
+          {#if summary.isJs}
+            <img src={javascriptIconUrl} alt="" class="size-3 shrink-0" />
+          {:else if summary.isGo}
+            <img src={goIconUrl} alt="" class="size-3 shrink-0" />
+          {/if}
+          <span>{summary.typeLabel}</span>
+        </Badge>
+        <button
+          type="button"
+          data-testid="workflow-add-node-step"
+          data-node-key={data.nodeKey}
+          data-step-index={data.index}
+          aria-label="Add outgoing branch from {summary.title}"
+          title="Add outgoing branch"
+          onclick={(e) => {
+            e.stopPropagation();
+            ctx?.onOpenAddDialog?.({ sourceNodeKey: data.nodeKey });
+          }}
+          class="flex size-ui-6 cursor-pointer items-center justify-center rounded-ui-full border border-dashed border-accent-border bg-surface-canvas text-ui-xs font-semibold text-accent-hover transition hover:border-accent-hover hover:bg-accent-subtle hover:text-text-strong focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
+        >
+          +
+        </button>
+      </div>
     </div>
 
     <div class="mt-ui-2 flex items-center justify-between gap-ui-2 text-ui-xs">
       <p
-        class="min-w-0 truncate font-ui-mono {summary.isValid
-          ? 'text-text-muted'
-          : 'text-status-danger-text'}"
+        class="min-w-0 truncate font-ui-mono {hasError
+          ? 'text-status-danger-text'
+          : 'text-text-muted'}"
       >
-        {summary.subtitle}
+        {data.validationError || summary.subtitle}
       </p>
       <span
         class="shrink-0 text-caption font-medium text-accent-hover opacity-80 transition group-hover:opacity-100"

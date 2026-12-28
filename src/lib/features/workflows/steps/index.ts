@@ -8,13 +8,7 @@ import type {
 } from "../types.js";
 import { aiAgentStep } from "./aiAgent.js";
 import { commitPushStep } from "./commitPush.js";
-import {
-  createPullRequestStep,
-  hasVisibleActionFailureSubWorkflow,
-  hasVisibleConflictSubWorkflow,
-  hasVisibleMergedSubWorkflow,
-  hasVisibleReviewSubWorkflow,
-} from "./createPullRequest.js";
+import { createPullRequestStep } from "./createPullRequest.js";
 import { githubMcpStep } from "./githubMcp.js";
 import { issueUpdateStep } from "./issueUpdate.js";
 import { jsInstallStep } from "./jsInstall.js";
@@ -32,15 +26,7 @@ import {
 import { slackNotificationStep } from "./slackNotification.js";
 import { updatePrDescriptionStep } from "./updatePrDescription.js";
 
-export {
-  hasVisibleActionFailureSubWorkflow,
-  hasVisibleConflictSubWorkflow,
-  hasVisibleMergedSubWorkflow,
-  hasVisibleReviewSubWorkflow,
-  isScriptStepType,
-  SCRIPT_STEP_TYPES,
-  WORKFLOW_STEP_TYPE,
-};
+export { isScriptStepType, SCRIPT_STEP_TYPES, WORKFLOW_STEP_TYPE };
 export type { StepCatalogEntry, StepDefinition, WorkflowStepType };
 
 export interface StepAddOption {
@@ -55,28 +41,9 @@ export interface StepAddOption {
 }
 
 export interface BuildStepAddOptionsParams {
-  includeCreatePr: boolean;
-  includePrSubWorkflowSteps?: boolean;
-  mergedOnly?: boolean;
   project?: WorkflowProjectLike;
   context?: WorkflowStepContext;
-  kind: string;
-}
-
-/**
- * Returns whether a script step (`script`, `js_script`, `makefile`) should show its failure sub-workflow branch.
- */
-export function hasVisibleFailureSubWorkflow(
-  step: WorkflowStepAny | null | undefined,
-): boolean {
-  if (!step || !isScriptStepType(step.stepType)) {
-    return false;
-  }
-  return (
-    Boolean(step.failureSubWorkflowEnabled) ||
-    (Array.isArray(step.failureSubWorkflow) &&
-      step.failureSubWorkflow.length > 0)
-  );
+  kind?: string;
 }
 
 const STEP_DEFINITIONS: readonly StepDefinition[] = Object.freeze([
@@ -131,35 +98,17 @@ export function summarizeWorkflowStep(
 }
 
 /**
- * Builds the list of valid workflow step options (including detected JS steps).
+ * Builds the list of valid workflow step options (including detected JS/Go steps)
+ * for adding a node to the unified workflow graph.
  */
 export function buildStepAddOptions({
-  includeCreatePr,
-  includePrSubWorkflowSteps = !includeCreatePr,
-  mergedOnly = false,
   project = null,
   context = {},
-  kind,
-}: BuildStepAddOptionsParams): StepAddOption[] {
-  const base: StepAddOption[] = CATALOG_STEPS.filter((def) => {
-    const allowedInScope = mergedOnly
-      ? Boolean(def.allowInMergedSubWorkflow)
-      : includeCreatePr
-        ? def.allowInMainWorkflow !== false
-        : def.allowInReviewSubWorkflow;
-    if (!allowedInScope) return false;
-    if (
-      !mergedOnly &&
-      !includeCreatePr &&
-      !includePrSubWorkflowSteps &&
-      def.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION
-    ) {
-      return false;
-    }
-    return def.isSupportedForProject
-      ? def.isSupportedForProject(project)
-      : true;
-  }).map((def) => {
+  kind = "step",
+}: BuildStepAddOptionsParams = {}): StepAddOption[] {
+  const base: StepAddOption[] = CATALOG_STEPS.filter((def) =>
+    def.isSupportedForProject ? def.isSupportedForProject(project) : true,
+  ).map((def) => {
     const catalog = def.catalog as StepCatalogEntry;
     return {
       id: `step:${def.stepType}`,
@@ -171,10 +120,6 @@ export function buildStepAddOptions({
       isJs: false,
     };
   });
-
-  if (mergedOnly) {
-    return base;
-  }
 
   const jsTech = context?.techInfo?.javascript ?? {
     detected: (context?.jsInstallTargets?.length ?? 0) > 0,

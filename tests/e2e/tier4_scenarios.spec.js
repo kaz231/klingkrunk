@@ -106,9 +106,9 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     await app.projectPage.selectGithubAccount("gh-1");
     await app.projectPage.selectSlackWorkspace("slack-1");
 
-    // 3. Workflows: author multi-step workflow with Slack sidekick
+    // 3. Workflows: author multi-step workflow with Slack notification node
     await app.projectPage.openWorkflows();
-    await app.workflows.openWorktreeConfig();
+    await app.workflows.openStartConfig();
     await expect(
       app.workflows.baseBranchSelect.locator("option[value='develop']"),
     ).toHaveCount(1);
@@ -128,7 +128,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 
     await app.workflows.addStep("create_pull_request");
     await app.workflows.drawer.getByLabel(/Step Label/).fill("Open PR");
-    await app.workflows.attachToStep(2, "attach:slack_notification");
+    await app.workflows.addStep("slack_notification");
     await app.workflows.drawer.getByLabel("Channel ID").fill("C0123456789");
 
     await app.workflows.createWorkflow();

@@ -1,5 +1,11 @@
 import { WORKFLOW_STEP_TYPE } from "./steps/shared.js";
-import type { WorkflowStepLike } from "./types.js";
+import {
+  WORKFLOW_GRAPH_NODE_TYPE,
+  WORKFLOW_NODE_EVENT,
+  type WorkflowGraphEdgeDraft,
+  type WorkflowGraphNodeDraft,
+  type WorkflowStepLike,
+} from "./types.js";
 
 export const DEFAULT_STEP_KEY_PREFIX = "step";
 
@@ -390,6 +396,127 @@ export function buildBlackboardTree(
   }
 
   return roots;
+}
+
+const EVENT_TO_BLACKBOARD_CONFIG: Readonly<
+  Record<string, SubWorkflowEventConfig>
+> = Object.freeze({
+  [WORKFLOW_NODE_EVENT.CODE_REVIEW_ASSIGNED]:
+    SUB_WORKFLOW_EVENT_CONFIGS[SUB_WORKFLOW_TRIGGER_KIND.REVIEW],
+  [WORKFLOW_NODE_EVENT.PR_CONFLICT]:
+    SUB_WORKFLOW_EVENT_CONFIGS[SUB_WORKFLOW_TRIGGER_KIND.CONFLICT],
+  [WORKFLOW_NODE_EVENT.MERGED]:
+    SUB_WORKFLOW_EVENT_CONFIGS[SUB_WORKFLOW_TRIGGER_KIND.MERGED],
+  [WORKFLOW_NODE_EVENT.PR_ACTION_FAILED]:
+    SUB_WORKFLOW_EVENT_CONFIGS[SUB_WORKFLOW_TRIGGER_KIND.ACTION_FAILURE],
+  [WORKFLOW_NODE_EVENT.FAILED]:
+    SUB_WORKFLOW_EVENT_CONFIGS[SUB_WORKFLOW_TRIGGER_KIND.FAILURE],
+});
+
+export interface BuildGraphBlackboardTreeOptions {
+  nodes?: readonly WorkflowGraphNodeDraft[];
+  edges?: readonly WorkflowGraphEdgeDraft[];
+  targetNodeKey?: string | null;
+  includeCurrentStep?: boolean;
+}
+
+/**
+ * Builds the blackboard context tree for a node inside the unified workflow graph,
+ * exposing `workflow`, `task`, all ancestor executable step outputs, and any
+ * PR/failure event payloads along incoming paths.
+ */
+export function buildBlackboardTreeForGraphNode({
+  nodes = [],
+  edges = [],
+  targetNodeKey = null,
+  includeCurrentStep = false,
+}: BuildGraphBlackboardTreeOptions = {}): BlackboardTreeNode[] {
+  const baseRoots = buildBlackboardTree({
+    steps: [],
+    stepIndex: 0,
+    namespaces: [BLACKBOARD_NAMESPACE.WORKFLOW, BLACKBOARD_NAMESPACE.TASK],
+  });
+
+  if (!targetNodeKey) {
+    return baseRoots;
+  }
+
+  const executableNodes = nodes.filter(
+    (n) =>
+      n.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.START &&
+      n.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.END,
+  );
+  const allocated = allocateStepBlackboardKeys(
+    executableNodes.map((n) => ({
+      stepType: n.nodeType,
+      label: n.label || n.step?.label || "",
+      command: n.step?.command ?? "",
+    })),
+  );
+  const keyByNodeKey = new Map<string, { key: string; name: string }>();
+  executableNodes.forEach((n, idx) => {
+    keyByNodeKey.set(n.nodeKey, {
+      key: allocated[idx].key,
+      name: allocated[idx].name,
+    });
+  });
+
+  const revEdges = new Map<string, WorkflowGraphEdgeDraft[]>();
+  for (const edge of edges) {
+    const list = revEdges.get(edge.targetNodeKey) ?? [];
+    list.push(edge);
+    revEdges.set(edge.targetNodeKey, list);
+  }
+
+  const ancestorNodeKeys = new Set<string>();
+  const eventConfigs = new Map<string, SubWorkflowEventConfig>();
+  const visited = new Set<string>([targetNodeKey]);
+  const queue = [targetNodeKey];
+
+  for (let head = 0; head < queue.length; head += 1) {
+    const current = queue[head];
+    for (const incoming of revEdges.get(current) ?? []) {
+      const evCfg = EVENT_TO_BLACKBOARD_CONFIG[incoming.event];
+      if (evCfg) {
+        eventConfigs.set(evCfg.key, evCfg);
+      }
+      if (!visited.has(incoming.sourceNodeKey)) {
+        visited.add(incoming.sourceNodeKey);
+        ancestorNodeKeys.add(incoming.sourceNodeKey);
+        queue.push(incoming.sourceNodeKey);
+      }
+    }
+  }
+
+  if (includeCurrentStep) {
+    ancestorNodeKeys.add(targetNodeKey);
+  }
+
+  const stepChildren: BlackboardTreeNode[] = [];
+  for (const node of executableNodes) {
+    if (!ancestorNodeKeys.has(node.nodeKey)) continue;
+    const entry = keyByNodeKey.get(node.nodeKey);
+    if (!entry) continue;
+    stepChildren.push(buildStepsChildNode(entry.key, entry.name, STEP_FIELDS));
+  }
+  for (const evCfg of eventConfigs.values()) {
+    stepChildren.push(
+      buildStepsChildNode(evCfg.key, evCfg.description, evCfg.fields),
+    );
+  }
+
+  if (stepChildren.length > 0) {
+    baseRoots.push({
+      id: BLACKBOARD_NAMESPACE.STEPS,
+      label: "steps",
+      path: BLACKBOARD_NAMESPACE.STEPS,
+      description: "Previous step and event context",
+      isLeaf: false,
+      children: stepChildren,
+    });
+  }
+
+  return baseRoots;
 }
 
 /**

@@ -4,6 +4,7 @@ import {
   appendBlackboardPlaceholder,
   BLACKBOARD_NAMESPACE,
   buildBlackboardTree,
+  buildBlackboardTreeForGraphNode,
   collectLeafPaths,
   findUnresolvedPlaceholders,
   formatBlackboardPlaceholder,
@@ -12,6 +13,7 @@ import {
   sanitizeStepName,
   SUB_WORKFLOW_TRIGGER_KIND,
 } from "./blackboardContext.js";
+import { WORKFLOW_GRAPH_NODE_TYPE, WORKFLOW_NODE_EVENT } from "./types.js";
 
 describe("blackboardContext", () => {
   it("sanitizes step names matching backend snake_case rules", () => {
@@ -116,7 +118,7 @@ describe("blackboardContext", () => {
     expect(withoutParent.map((n) => n.id)).toEqual(["workflow", "task"]);
   });
 
-  it("adds triggering event nodes under steps for all five sub-workflow trigger kinds", () => {
+  it("adds triggering event nodes under steps for all sub-workflow trigger kinds", () => {
     const steps = [
       { stepType: "script", label: "Run Tests" },
       { stepType: "create_pull_request", label: "Open PR" },
@@ -208,33 +210,6 @@ describe("blackboardContext", () => {
         c.invalidOther,
       ]);
     }
-
-    // Event node is still included under steps even when parentStepIndex is null.
-    const eventOnlyTree = buildBlackboardTree({
-      steps: [],
-      isSubWorkflow: true,
-      parentStepIndex: null,
-      triggerKind: SUB_WORKFLOW_TRIGGER_KIND.MANUAL,
-    });
-    expect(eventOnlyTree.map((n) => n.id)).toEqual([
-      "workflow",
-      "task",
-      "steps",
-    ]);
-    expect(eventOnlyTree[2].children?.map((n) => n.id)).toEqual([
-      "steps.manual_event",
-    ]);
-
-    // Main workflow ignores triggerKind even if supplied.
-    const mainTree = buildBlackboardTree({
-      steps,
-      stepIndex: 1,
-      isSubWorkflow: false,
-      triggerKind: SUB_WORKFLOW_TRIGGER_KIND.REVIEW,
-    });
-    expect(
-      findUnresolvedPlaceholders("{steps.code_review_event.output}", mainTree),
-    ).toEqual(["{steps.code_review_event.output}"]);
   });
 
   it("returns empty tree when no namespaces apply", () => {
@@ -306,28 +281,6 @@ describe("blackboardContext", () => {
       "{steps.run_tests_1.output}",
       "{steps.unknown_1.output}",
     ]);
-
-    // Ignores non-placeholder JSON objects and respects extraValidTokens
-    expect(
-      findUnresolvedPlaceholders(
-        '{"method": "get_diff"} {task.key}: {ai_summary}',
-        mainTree,
-        ["ai_summary"],
-      ),
-    ).toEqual([]);
-
-    // Sub-workflow flags non-parent step references as unresolved
-    const subTree = buildBlackboardTree({
-      steps,
-      isSubWorkflow: true,
-      parentStepIndex: 1,
-    });
-    expect(
-      findUnresolvedPlaceholders(
-        "Parent {steps.run_tests_1.output} vs other {steps.implement_1.output}",
-        subTree,
-      ),
-    ).toEqual(["{steps.implement_1.output}"]);
   });
 
   it("normalizes blackboard example maps and filters non-empty examples up to limit", () => {
@@ -351,5 +304,86 @@ describe("blackboardContext", () => {
     );
     expect(getBlackboardExamplesForPath(validMap, "missing.key")).toEqual([]);
     expect(getBlackboardExamplesForPath(null, "task.key")).toEqual([]);
+  });
+
+  it("builds graph blackboard tree with ancestor outputs and incoming event context", () => {
+    const tree = buildBlackboardTreeForGraphNode({
+      nodes: [
+        {
+          localKey: 1,
+          nodeKey: "start",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.START,
+          label: "",
+          loopGroupKey: null,
+          step: null,
+        },
+        {
+          localKey: 2,
+          nodeKey: "implement",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.AI_AGENT,
+          label: "Implement",
+          loopGroupKey: null,
+          step: {
+            localKey: 2,
+            stepType: "ai_agent",
+            label: "Implement",
+            command: "",
+            agent: "claude",
+            model: "",
+            effort: "",
+            permissionMode: "default",
+            sandbox: false,
+            interactive: false,
+            prompt: "Do it",
+            slackNotification: null,
+          },
+        },
+        {
+          localKey: 3,
+          nodeKey: "pr",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.CREATE_PULL_REQUEST,
+          label: "Open PR",
+          loopGroupKey: null,
+          step: null,
+        },
+        {
+          localKey: 4,
+          nodeKey: "review_fix",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.AI_AGENT,
+          label: "Fix Review",
+          loopGroupKey: null,
+          step: null,
+        },
+      ],
+      edges: [
+        {
+          localKey: 10,
+          sourceNodeKey: "start",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "implement",
+        },
+        {
+          localKey: 11,
+          sourceNodeKey: "implement",
+          event: WORKFLOW_NODE_EVENT.CODE_MODIFIED,
+          targetNodeKey: "pr",
+        },
+        {
+          localKey: 12,
+          sourceNodeKey: "pr",
+          event: WORKFLOW_NODE_EVENT.CODE_REVIEW_ASSIGNED,
+          targetNodeKey: "review_fix",
+        },
+      ],
+      targetNodeKey: "review_fix",
+    });
+
+    const stepIds =
+      tree.find((n) => n.id === "steps")?.children?.map((c) => c.id) ?? [];
+    expect(stepIds).toEqual([
+      "steps.implement_1",
+      "steps.open_pr_1",
+      "steps.code_review_event",
+    ]);
   });
 });

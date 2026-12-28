@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
   cloneWorkflowForGraphInput,
-  deserializeWorkflowToDraftSteps,
+  createMinimalGraphDraft,
+  deserializeWorkflowToFormGraph,
   orderWorkflowPreviewNodes,
-  serializeDraftStepsToGraph,
+  serializeFormGraphToInput,
 } from "./graphCodec.js";
 import {
+  allocLocalKey,
   loadWorkflowNode,
+  makeAiAgentStep,
+  makeCreatePrStep,
+  makeIssueUpdateStep,
+  makeScriptStep,
+  makeSlackNotificationStep,
   serializeStepDraftToNodeInput,
 } from "./stepSchema.js";
 import {
@@ -109,170 +116,282 @@ describe("graphCodec", () => {
     ]);
   });
 
-  it("serializes and deserializes failure loop groups and PR event branches", () => {
-    const graph = serializeDraftStepsToGraph(
-      [
-        {
-          stepType: "script",
-          label: "Run tests",
-          command: "pnpm test",
-          retryLimit: 2,
-          failureSubWorkflow: [
-            {
-              stepType: "ai_agent",
-              label: "Fix tests",
-              agent: "claude",
-              model: "sonnet",
-              permissionMode: "default",
-              prompt: "Fix failing tests",
-            },
-          ],
-        },
-        {
-          stepType: "create_pull_request",
-          label: "Open PR",
-          agent: "claude",
-          customTemplate: "Body",
-          prompt: "Summarize",
-          reviewSubWorkflow: [
-            {
-              stepType: "script",
-              label: "Check review",
-              command: "pnpm check",
-            },
-          ],
-          conflictSubWorkflow: [
-            {
-              stepType: "ai_agent",
-              label: "Resolve conflict",
-              agent: "claude",
-              prompt: "Resolve",
-            },
-          ],
-          mergedSubWorkflow: [
-            {
-              stepType: "slack_notification",
-              label: "Announce",
-              channelId: "C123",
-              messageTemplate: "Merged",
-            },
-          ],
-          actionFailureSubWorkflow: {
-            watchedWorkflows: [],
-            autoRetry: false,
-            steps: [
-              {
-                stepType: "script",
-                label: "Retry CI",
-                command: "echo retry",
-              },
-            ],
+  it("creates a minimal valid graph draft", () => {
+    const minimal = createMinimalGraphDraft(allocLocalKey);
+    expect(minimal.nodes.map((n) => [n.nodeKey, n.nodeType])).toEqual([
+      ["start", WORKFLOW_GRAPH_NODE_TYPE.START],
+      ["end", WORKFLOW_GRAPH_NODE_TYPE.END],
+    ]);
+    expect(minimal.edges).toEqual([
+      expect.objectContaining({
+        sourceNodeKey: "start",
+        event: WORKFLOW_NODE_EVENT.COMPLETED,
+        targetNodeKey: "end",
+      }),
+    ]);
+    expect(minimal.loopGroups).toEqual([]);
+  });
+
+  it("serializes and deserializes multi-branch edges, loop groups, and multiple end nodes", () => {
+    const graphInput = serializeFormGraphToInput(
+      {
+        nodes: [
+          {
+            localKey: 1,
+            nodeKey: "start",
+            nodeType: WORKFLOW_GRAPH_NODE_TYPE.START,
+            label: "Input Task",
+            loopGroupKey: null,
+            step: null,
           },
-        },
-      ],
+          {
+            localKey: 2,
+            nodeKey: "test",
+            nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+            label: "Run tests",
+            loopGroupKey: "retry_loop",
+            step: makeScriptStep("Run tests", "pnpm test", { localKey: 2 }),
+          },
+          {
+            localKey: 3,
+            nodeKey: "fix",
+            nodeType: WORKFLOW_GRAPH_NODE_TYPE.AI_AGENT,
+            label: "Fix tests",
+            loopGroupKey: "retry_loop",
+            step: makeAiAgentStep(
+              "Fix tests",
+              { agent: "claude", prompt: "Fix failures" },
+              { localKey: 3 },
+            ),
+          },
+          {
+            localKey: 4,
+            nodeKey: "pr",
+            nodeType: WORKFLOW_GRAPH_NODE_TYPE.CREATE_PULL_REQUEST,
+            label: "Open PR",
+            loopGroupKey: null,
+            step: makeCreatePrStep(
+              "Open PR",
+              { agent: "claude", custom_template: "Body" },
+              { localKey: 4 },
+            ),
+          },
+          {
+            localKey: 5,
+            nodeKey: "notify_merged",
+            nodeType: WORKFLOW_GRAPH_NODE_TYPE.SLACK_NOTIFICATION,
+            label: "Notify Slack",
+            loopGroupKey: null,
+            step: makeSlackNotificationStep(
+              "Notify Slack",
+              { channel_id: "C123", message_template: "Merged!" },
+              { localKey: 5 },
+            ),
+          },
+          {
+            localKey: 6,
+            nodeKey: "mark_done",
+            nodeType: WORKFLOW_GRAPH_NODE_TYPE.ISSUE_UPDATE,
+            label: "Mark Done",
+            loopGroupKey: null,
+            step: makeIssueUpdateStep(
+              "Mark Done",
+              { status: "Done" },
+              { localKey: 6 },
+            ),
+          },
+          {
+            localKey: 7,
+            nodeKey: "end_done",
+            nodeType: WORKFLOW_GRAPH_NODE_TYPE.END,
+            label: "Done",
+            loopGroupKey: null,
+            step: null,
+          },
+          {
+            localKey: 8,
+            nodeKey: "end_failed",
+            nodeType: WORKFLOW_GRAPH_NODE_TYPE.END,
+            label: "Failed",
+            loopGroupKey: null,
+            step: null,
+          },
+        ],
+        edges: [
+          {
+            localKey: 10,
+            sourceNodeKey: "start",
+            event: WORKFLOW_NODE_EVENT.COMPLETED,
+            targetNodeKey: "test",
+          },
+          {
+            localKey: 11,
+            sourceNodeKey: "test",
+            event: WORKFLOW_NODE_EVENT.FAILED,
+            targetNodeKey: "fix",
+          },
+          {
+            localKey: 12,
+            sourceNodeKey: "fix",
+            event: WORKFLOW_NODE_EVENT.COMPLETED,
+            targetNodeKey: "test",
+          },
+          {
+            localKey: 13,
+            sourceNodeKey: "test",
+            event: WORKFLOW_NODE_EVENT.COMPLETED,
+            targetNodeKey: "pr",
+          },
+          {
+            localKey: 14,
+            sourceNodeKey: "fix",
+            event: WORKFLOW_NODE_EVENT.FAILED,
+            targetNodeKey: "end_failed",
+          },
+          {
+            localKey: 15,
+            sourceNodeKey: "pr",
+            event: WORKFLOW_NODE_EVENT.MERGED,
+            targetNodeKey: "notify_merged",
+          },
+          {
+            localKey: 16,
+            sourceNodeKey: "pr",
+            event: WORKFLOW_NODE_EVENT.MERGED,
+            targetNodeKey: "mark_done",
+          },
+          {
+            localKey: 17,
+            sourceNodeKey: "notify_merged",
+            event: WORKFLOW_NODE_EVENT.COMPLETED,
+            targetNodeKey: "end_done",
+          },
+          {
+            localKey: 18,
+            sourceNodeKey: "mark_done",
+            event: WORKFLOW_NODE_EVENT.COMPLETED,
+            targetNodeKey: "end_done",
+          },
+        ],
+        loopGroups: [
+          {
+            localKey: 20,
+            groupKey: "retry_loop",
+            label: "Retry Tests",
+            iterationLimit: 4,
+            entryNodeKey: "test",
+          },
+        ],
+      },
       serializeStepDraftToNodeInput,
     );
 
-    expect(graph.loop_groups).toEqual([
+    expect(graphInput.nodes).toHaveLength(8);
+    expect(graphInput.loop_groups).toEqual([
       {
-        group_key: "loop_step_1",
-        label: "Run tests",
-        iteration_limit: 2,
-        entry_node_key: "step_1",
+        group_key: "retry_loop",
+        label: "Retry Tests",
+        iteration_limit: 4,
+        entry_node_key: "test",
       },
     ]);
-    expect(graph.edges).toEqual(
-      expect.arrayContaining([
-        {
-          source_node_key: "start",
-          event: WORKFLOW_NODE_EVENT.COMPLETED,
-          target_node_key: "step_1",
-        },
-        {
-          source_node_key: "step_1",
-          event: WORKFLOW_NODE_EVENT.FAILED,
-          target_node_key: "step_1_failure_1",
-        },
-        {
-          source_node_key: "step_1_failure_1",
-          event: WORKFLOW_NODE_EVENT.COMPLETED,
-          target_node_key: "step_1",
-        },
-        {
-          source_node_key: "step_2",
-          event: WORKFLOW_NODE_EVENT.CODE_REVIEW_ASSIGNED,
-          target_node_key: "step_2_review_1",
-        },
-        {
-          source_node_key: "step_2",
-          event: WORKFLOW_NODE_EVENT.PR_CONFLICT,
-          target_node_key: "step_2_conflict_1",
-        },
-        {
-          source_node_key: "step_2",
-          event: WORKFLOW_NODE_EVENT.MERGED,
-          target_node_key: "step_2_merged_1",
-        },
-        {
-          source_node_key: "step_2",
-          event: WORKFLOW_NODE_EVENT.PR_ACTION_FAILED,
-          target_node_key: "step_2_action_failure_1",
-        },
-      ]),
-    );
+    expect(
+      graphInput.edges.filter(
+        (e) =>
+          e.source_node_key === "pr" && e.event === WORKFLOW_NODE_EVENT.MERGED,
+      ),
+    ).toHaveLength(2);
 
     const savedWorkflow: Workflow = {
-      id: 1,
-      project_id: 2,
-      name: "Graph",
+      id: 42,
+      project_id: 1,
+      name: "Unified Flow",
       is_default: true,
       branch_template: "{key}",
       base_branch: "main",
-      updated_at: "",
       created_at: "",
-      nodes: graph.nodes.map((n, idx) =>
-        makeNode({
-          ...n,
-          id: idx + 1,
-          workflow_id: 1,
-          node_type: n.node_type as WorkflowNode["node_type"],
-        }),
-      ),
-      edges: graph.edges.map((e, idx) => ({
-        ...e,
+      updated_at: "",
+      nodes: graphInput.nodes.map((n, idx) => ({
         id: idx + 1,
-        workflow_id: 1,
+        workflow_id: 42,
+        node_key: n.node_key,
+        node_type: n.node_type as WorkflowNode["node_type"],
+        label: n.label ?? null,
+        command: n.command ?? "",
+        loop_group_key: n.loop_group_key ?? null,
+        start_config: n.start_config ?? null,
+        end_config: n.end_config ?? null,
+        config: n.config ?? null,
+        github_config: n.github_config ?? null,
+        commit_push_config: n.commit_push_config ?? null,
+        create_pr_config: n.create_pr_config ?? null,
+        update_pr_description_config: n.update_pr_description_config ?? null,
+        js_script_config: n.js_script_config ?? null,
+        js_install_config: n.js_install_config ?? null,
+        makefile_config: n.makefile_config ?? null,
+        slack_notification: n.slack_notification ?? null,
+        issue_update: n.issue_update ?? null,
+        retry_limit: typeof n.retry_limit === "number" ? n.retry_limit : null,
+      })),
+      edges: graphInput.edges.map((e, idx) => ({
+        id: idx + 1,
+        workflow_id: 42,
+        source_node_key: e.source_node_key,
+        event: e.event,
+        target_node_key: e.target_node_key,
         edge_order: idx + 1,
       })),
-      loop_groups: graph.loop_groups.map((g, idx) => ({
-        ...g,
+      loop_groups: graphInput.loop_groups.map((g, idx) => ({
         id: idx + 1,
-        workflow_id: 1,
+        workflow_id: 42,
+        group_key: g.group_key,
         label: g.label ?? null,
+        iteration_limit: g.iteration_limit,
+        entry_node_key: g.entry_node_key,
       })),
     };
 
-    const hydrated = deserializeWorkflowToDraftSteps(savedWorkflow, (node) =>
-      loadWorkflowNode(node),
+    const hydrated = deserializeWorkflowToFormGraph(
+      savedWorkflow,
+      (node) => loadWorkflowNode(node),
+      allocLocalKey,
     );
-    expect(hydrated).toHaveLength(2);
-    expect(hydrated[0].stepType).toBe(WORKFLOW_GRAPH_NODE_TYPE.SCRIPT);
-    if (hydrated[0].stepType === "script") {
-      expect(hydrated[0].retryLimit).toBe(2);
-      expect(hydrated[0].failureSubWorkflow).toHaveLength(1);
-      expect(hydrated[0].failureSubWorkflow[0].label).toBe("Fix tests");
-    }
-    if (hydrated[1].stepType === "create_pull_request") {
-      expect(hydrated[1].reviewSubWorkflow).toHaveLength(1);
-      expect(hydrated[1].conflictSubWorkflow).toHaveLength(1);
-      expect(hydrated[1].mergedSubWorkflow).toHaveLength(1);
-      expect(hydrated[1].actionFailureSubWorkflow?.steps).toHaveLength(1);
-    }
+    expect(hydrated.nodes.map((n) => n.nodeKey)).toEqual([
+      "start",
+      "test",
+      "fix",
+      "pr",
+      "notify_merged",
+      "mark_done",
+      "end_done",
+      "end_failed",
+    ]);
+    expect(hydrated.nodes[1].loopGroupKey).toBe("retry_loop");
+    expect(hydrated.nodes[6].label).toBe("Done");
+    expect(hydrated.nodes[7].label).toBe("Failed");
+    expect(hydrated.loopGroups).toEqual([
+      expect.objectContaining({
+        groupKey: "retry_loop",
+        label: "Retry Tests",
+        iterationLimit: 4,
+        entryNodeKey: "test",
+      }),
+    ]);
 
     const cloned = cloneWorkflowForGraphInput(savedWorkflow);
-    expect(cloned.nodes).toHaveLength(graph.nodes.length);
-    expect(cloned.nodes[0]).not.toHaveProperty("id");
-    expect(cloned.edges).toEqual(graph.edges);
-    expect(cloned.loop_groups).toEqual(graph.loop_groups);
+    expect(cloned).toEqual(graphInput);
+  });
+
+  it("falls back to minimal graph when deserializing an empty workflow", () => {
+    const emptyHydrated = deserializeWorkflowToFormGraph(
+      { nodes: [], edges: [], loop_groups: [] },
+      (node) => loadWorkflowNode(node),
+      allocLocalKey,
+    );
+    expect(emptyHydrated.nodes.map((n) => n.nodeType)).toEqual([
+      WORKFLOW_GRAPH_NODE_TYPE.START,
+      WORKFLOW_GRAPH_NODE_TYPE.END,
+    ]);
+    expect(emptyHydrated.edges).toHaveLength(1);
   });
 });

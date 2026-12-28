@@ -17,7 +17,6 @@ function isValid(step: WorkflowStepAny): boolean {
 
 export const jsScriptStep: StepDefinition = Object.freeze({
   stepType: WORKFLOW_STEP_TYPE.JS_SCRIPT,
-  allowInReviewSubWorkflow: true,
   isJs: true,
   addDescription: "Run a package.json script in the worktree.",
   badgeVariant: BADGE_VARIANT.WARNING,

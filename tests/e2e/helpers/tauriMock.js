@@ -104,13 +104,11 @@ function tauriMockInitScript(initialSeed) {
     for (const list of Object.values(stepsByTask)) {
       maxStepId = maxId(list, maxStepId);
     }
-    let maxWfNodeId = 100;
-    let maxWfEdgeId = 100;
-    let maxWfLoopGroupId = 100;
+    let maxWfStepId = 100;
     for (const wf of workflows) {
-      maxWfNodeId = maxId(wf?.nodes, maxWfNodeId);
-      maxWfEdgeId = maxId(wf?.edges, maxWfEdgeId);
-      maxWfLoopGroupId = maxId(wf?.loop_groups, maxWfLoopGroupId);
+      maxWfStepId = maxId(wf?.nodes, maxWfStepId);
+      maxWfStepId = maxId(wf?.edges, maxWfStepId);
+      maxWfStepId = maxId(wf?.loop_groups, maxWfStepId);
     }
     let maxTelemetryId = 100;
     for (const list of Object.values(telemetryByTask)) {
@@ -226,9 +224,7 @@ function tauriMockInitScript(initialSeed) {
       nextIds: {
         project: maxId(projects, 0) + 1,
         workflow: maxId(workflows, 0) + 1,
-        workflowNode: maxWfNodeId + 1,
-        workflowEdge: maxWfEdgeId + 1,
-        workflowLoopGroup: maxWfLoopGroupId + 1,
+        workflowStep: maxWfStepId + 1,
         task: maxId(tasks, 0) + 1,
         step: maxStepId + 1,
         telemetry: maxTelemetryId + 1,
@@ -279,118 +275,329 @@ function tauriMockInitScript(initialSeed) {
       .replace(/^-+|-+$/g, "");
   }
 
-  function getOrderedMainWorkflowNodes(workflow) {
-    const nodes = Array.isArray(workflow?.nodes) ? workflow.nodes : [];
-    if (nodes.length === 0) return [];
-    const edges = [
-      ...(Array.isArray(workflow?.edges) ? workflow.edges : []),
-    ].sort((a, b) => (a.edge_order ?? 0) - (b.edge_order ?? 0));
-    const byKey = new Map(nodes.map((n) => [n.node_key, n]));
-    const startNode = nodes.find((n) => n.node_type === "start");
-    const ordered = [];
-    const visited = new Set();
-    if (startNode) {
-      visited.add(startNode.node_key);
-      let cursor = edges.find(
-        (e) =>
-          e.source_node_key === startNode.node_key && e.event === "completed",
-      )?.target_node_key;
-      while (cursor && !visited.has(cursor)) {
-        visited.add(cursor);
-        const node = byKey.get(cursor);
-        if (!node || node.node_type === "end") break;
-        ordered.push(node);
-        cursor = edges.find(
-          (e) => e.source_node_key === cursor && e.event === "completed",
-        )?.target_node_key;
-      }
+  function summarizeStepCommand(step) {
+    if (step.command && String(step.command).trim()) {
+      return String(step.command).trim();
     }
-    return ordered;
+    switch (step.step_type) {
+      case "js_install": {
+        const cfg = step.js_install_config ?? {};
+        const pm = cfg.package_manager || "npm";
+        const extra = cfg.args ? ` ${cfg.args}` : "";
+        return `${pm} install${extra}`;
+      }
+      case "js_script": {
+        const cfg = step.js_script_config ?? {};
+        const pm = cfg.package_manager || "npm";
+        const script = cfg.script || "test";
+        const extra = cfg.args ? ` ${cfg.args}` : "";
+        return `${pm} run ${script}${extra}`;
+      }
+      case "makefile": {
+        const cfg = step.makefile_config ?? {};
+        const rawPath = String(cfg.makefile_path ?? "Makefile").trim();
+        const slashIdx = rawPath.lastIndexOf("/");
+        const dir = slashIdx > 0 ? rawPath.slice(0, slashIdx) : ".";
+        const filename =
+          slashIdx >= 0 ? rawPath.slice(slashIdx + 1) : rawPath || "Makefile";
+        const target = String(cfg.target ?? "").trim() || "test";
+        const args = String(cfg.args ?? "").trim();
+        const base =
+          filename === "Makefile"
+            ? `make ${target}`
+            : `make -f ${filename} ${target}`;
+        const cmd = args ? `${base} ${args}` : base;
+        return dir && dir !== "." ? `${cmd} (in ${dir})` : cmd;
+      }
+      case "ai_agent": {
+        const cfg = step.config ?? {};
+        const agent = cfg.agent || "claude";
+        const prompt = String(cfg.prompt || "")
+          .trim()
+          .slice(0, 60);
+        return prompt ? `${agent}: ${prompt}` : agent;
+      }
+      case "github_mcp": {
+        const cfg = step.github_config ?? {};
+        return `github_mcp: ${cfg.tool || "tool"}`;
+      }
+      case "commit_push": {
+        const cfg = step.commit_push_config ?? {};
+        return `commit_push: ${cfg.message_template || "{issue_key}: {ai_summary}"}`;
+      }
+      case "create_pull_request": {
+        const cfg = step.create_pr_config ?? {};
+        return `create_pull_request: ${cfg.base_branch || "HEAD"}`;
+      }
+      case "update_pr_description": {
+        const cfg = step.update_pr_description_config ?? {};
+        return `Update PR Description (${cfg.agent || "local"})`;
+      }
+      case "issue_update": {
+        const cfg = step.issue_update ?? {};
+        return `Issue → ${String(cfg.status ?? "").trim()}`;
+      }
+      case "slack_notification": {
+        return "Slack notification";
+      }
+      default:
+        return String(step.command || "");
+    }
   }
 
-  function validateAndNormalizeWorkflowGraph(
+  function validateAndNormalizeGraph(
     state,
     workflowId,
     rawNodes,
     rawEdges,
     rawLoopGroups,
   ) {
-    const nodes = (Array.isArray(rawNodes) ? rawNodes : []).map((raw) => {
-      const nodeType = String(raw?.node_type ?? "");
+    const allowedNodeTypes = new Set([
+      "start",
+      "end",
+      "script",
+      "ai_agent",
+      "github_mcp",
+      "commit_push",
+      "create_pull_request",
+      "update_pr_description",
+      "issue_update",
+      "slack_notification",
+      "js_script",
+      "js_install",
+      "makefile",
+    ]);
+    const allowedEvents = new Set([
+      "completed",
+      "failed",
+      "code_modified",
+      "not_modified",
+      "code_review_assigned",
+      "merged",
+      "pr_conflict",
+      "pr_action_failed",
+    ]);
+
+    const nodeList = Array.isArray(rawNodes) ? rawNodes : [];
+    const seenNodeKeys = new Set();
+    let startCount = 0;
+    let endCount = 0;
+
+    const nodes = nodeList.map((raw, index) => {
+      const nodeKey = String(raw?.node_key ?? "").trim();
+      const nodeType = raw?.node_type;
+      if (!nodeKey) {
+        throw new Error(`Graph node ${index + 1} node_key cannot be empty`);
+      }
+      if (seenNodeKeys.has(nodeKey)) {
+        throw new Error(`Duplicate graph node_key '${nodeKey}'`);
+      }
+      seenNodeKeys.add(nodeKey);
+
+      if (!allowedNodeTypes.has(nodeType)) {
+        throw new Error(`Unsupported workflow node type: ${nodeType}`);
+      }
+      if (nodeType === "start") startCount += 1;
+      if (nodeType === "end") endCount += 1;
+
+      if (
+        nodeType === "issue_update" &&
+        (!raw.issue_update || !String(raw.issue_update.status ?? "").trim())
+      ) {
+        throw new Error(
+          `Issue Update node '${nodeKey}' target status cannot be empty`,
+        );
+      }
+      if (
+        nodeType === "slack_notification" &&
+        (!raw.slack_notification ||
+          !String(raw.slack_notification.channel_id ?? "").trim() ||
+          !String(raw.slack_notification.message_template ?? "").trim())
+      ) {
+        throw new Error(
+          `Slack Notification node '${nodeKey}' configuration is invalid`,
+        );
+      }
       if (
         nodeType === "github_mcp" &&
-        raw?.github_config?.extra_args_json &&
+        raw.github_config?.extra_args_json &&
         String(raw.github_config.extra_args_json).trim()
       ) {
         try {
           JSON.parse(raw.github_config.extra_args_json);
         } catch (err) {
           throw new Error(
-            `GitHub MCP node '${raw?.node_key}' extra_args_json must be valid JSON: ${err.message}`,
+            `GitHub MCP node '${nodeKey}' extra JSON args invalid: ${String(err)}`,
             { cause: err },
           );
         }
       }
-      return {
-        id: state.nextIds.workflowNode++,
+      if (nodeType === "js_script" && raw.js_script_config) {
+        const pm = raw.js_script_config.package_manager;
+        if (pm !== "npm" && pm !== "pnpm") {
+          throw new Error(
+            `JS script node '${nodeKey}' package manager must be npm or pnpm`,
+          );
+        }
+        const cwd = String(raw.js_script_config.cwd ?? ".");
+        if (cwd.startsWith("/") || cwd.split("/").includes("..")) {
+          throw new Error(
+            `JS script node '${nodeKey}' cwd must be a relative path inside the project`,
+          );
+        }
+      }
+      if (nodeType === "js_install" && raw.js_install_config) {
+        const pm = raw.js_install_config.package_manager;
+        if (pm !== "npm" && pm !== "pnpm") {
+          throw new Error(
+            `JS install node '${nodeKey}' package manager must be npm or pnpm`,
+          );
+        }
+        const cwd = String(raw.js_install_config.cwd ?? ".");
+        if (cwd.startsWith("/") || cwd.split("/").includes("..")) {
+          throw new Error(
+            `JS install node '${nodeKey}' cwd must be a relative path inside the project`,
+          );
+        }
+      }
+      if (nodeType === "makefile" && raw.makefile_config) {
+        const makefilePath = String(
+          raw.makefile_config.makefile_path ?? "",
+        ).trim();
+        if (
+          !makefilePath ||
+          makefilePath.startsWith("/") ||
+          makefilePath.split("/").includes("..")
+        ) {
+          throw new Error(
+            `Makefile node '${nodeKey}' Makefile path must be a relative path inside the project`,
+          );
+        }
+        if (!String(raw.makefile_config.target ?? "").trim()) {
+          throw new Error(`Makefile node '${nodeKey}' must select a target`);
+        }
+      }
+      if (raw.retry_limit !== undefined && raw.retry_limit !== null) {
+        if (
+          typeof raw.retry_limit !== "number" ||
+          !Number.isInteger(raw.retry_limit) ||
+          raw.retry_limit < 0
+        ) {
+          throw new Error(
+            `Node '${nodeKey}' retry limit must be a non-negative integer`,
+          );
+        }
+      }
+
+      const normalized = {
+        id: state.nextIds.workflowStep++,
         workflow_id: workflowId,
-        node_key: String(raw?.node_key ?? ""),
+        node_key: nodeKey,
         node_type: nodeType,
-        label: raw?.label ?? null,
-        command: String(raw?.command ?? ""),
-        loop_group_key: raw?.loop_group_key ?? null,
-        start_config: raw?.start_config ? clone(raw.start_config) : null,
-        end_config: raw?.end_config ? clone(raw.end_config) : null,
-        config: raw?.config ? clone(raw.config) : null,
-        github_config: raw?.github_config ? clone(raw.github_config) : null,
-        commit_push_config: raw?.commit_push_config
+        label: raw.label ? String(raw.label).trim() : null,
+        command: raw.command ? String(raw.command) : "",
+        loop_group_key: raw.loop_group_key
+          ? String(raw.loop_group_key).trim()
+          : null,
+        start_config: raw.start_config ? clone(raw.start_config) : null,
+        end_config: raw.end_config ? clone(raw.end_config) : null,
+        config: raw.config ? clone(raw.config) : null,
+        github_config: raw.github_config ? clone(raw.github_config) : null,
+        commit_push_config: raw.commit_push_config
           ? clone(raw.commit_push_config)
           : null,
-        create_pr_config: raw?.create_pr_config
+        create_pr_config: raw.create_pr_config
           ? clone(raw.create_pr_config)
           : null,
-        update_pr_description_config: raw?.update_pr_description_config
+        update_pr_description_config: raw.update_pr_description_config
           ? clone(raw.update_pr_description_config)
           : null,
-        js_script_config: raw?.js_script_config
+        js_script_config: raw.js_script_config
           ? clone(raw.js_script_config)
           : null,
-        js_install_config: raw?.js_install_config
+        js_install_config: raw.js_install_config
           ? clone(raw.js_install_config)
           : null,
-        makefile_config: raw?.makefile_config
+        makefile_config: raw.makefile_config
           ? clone(raw.makefile_config)
           : null,
-        slack_notification: raw?.slack_notification
+        slack_notification: raw.slack_notification
           ? clone(raw.slack_notification)
           : null,
-        issue_update: raw?.issue_update ? clone(raw.issue_update) : null,
+        issue_update: raw.issue_update ? clone(raw.issue_update) : null,
         retry_limit:
-          raw?.retry_limit !== undefined && raw?.retry_limit !== null
+          raw.retry_limit !== undefined && raw.retry_limit !== null
             ? Number(raw.retry_limit)
-            : null,
+            : nodeType === "script" ||
+                nodeType === "js_script" ||
+                nodeType === "makefile"
+              ? 3
+              : null,
+      };
+      if (nodeType !== "start" && nodeType !== "end") {
+        normalized.command = summarizeStepCommand({
+          ...normalized,
+          step_type: nodeType,
+        });
+      }
+      return normalized;
+    });
+
+    if (startCount !== 1) {
+      throw new Error("Workflow graph must have exactly one Start node");
+    }
+    if (endCount < 1) {
+      throw new Error("Workflow graph must include at least one End node");
+    }
+
+    const edgeList = Array.isArray(rawEdges) ? rawEdges : [];
+    const edges = edgeList.map((raw, index) => {
+      const sourceKey = String(raw?.source_node_key ?? "").trim();
+      const targetKey = String(raw?.target_node_key ?? "").trim();
+      const event = raw?.event;
+      if (!seenNodeKeys.has(sourceKey) || !seenNodeKeys.has(targetKey)) {
+        throw new Error(
+          `Workflow edge ${index + 1} references missing node keys`,
+        );
+      }
+      if (!allowedEvents.has(event)) {
+        throw new Error(`Unsupported workflow edge event: ${event}`);
+      }
+      return {
+        id: state.nextIds.workflowStep++,
+        workflow_id: workflowId,
+        source_node_key: sourceKey,
+        event,
+        target_node_key: targetKey,
+        edge_order: Number.isInteger(raw?.edge_order) ? raw.edge_order : index,
       };
     });
 
-    const edges = (Array.isArray(rawEdges) ? rawEdges : []).map((raw, idx) => ({
-      id: state.nextIds.workflowEdge++,
-      workflow_id: workflowId,
-      source_node_key: String(raw?.source_node_key ?? ""),
-      event: String(raw?.event ?? "completed"),
-      target_node_key: String(raw?.target_node_key ?? ""),
-      edge_order: raw?.edge_order ?? idx + 1,
-    }));
-
-    const loop_groups = (Array.isArray(rawLoopGroups) ? rawLoopGroups : []).map(
-      (raw) => ({
-        id: state.nextIds.workflowLoopGroup++,
+    const groupList = Array.isArray(rawLoopGroups) ? rawLoopGroups : [];
+    const loop_groups = groupList.map((raw, index) => {
+      const groupKey = String(raw?.group_key ?? "").trim();
+      const entryNodeKey = String(raw?.entry_node_key ?? "").trim();
+      const iterationLimit = Number(raw?.iteration_limit ?? 0);
+      if (!groupKey) {
+        throw new Error(`Loop group ${index + 1} group_key cannot be empty`);
+      }
+      if (!seenNodeKeys.has(entryNodeKey)) {
+        throw new Error(`Loop group '${groupKey}' entry node is missing`);
+      }
+      if (!Number.isInteger(iterationLimit) || iterationLimit < 1) {
+        throw new Error(
+          `Loop group '${groupKey}' iteration_limit must be at least 1`,
+        );
+      }
+      return {
+        id: state.nextIds.workflowStep++,
         workflow_id: workflowId,
-        group_key: String(raw?.group_key ?? ""),
-        label: raw?.label ?? null,
-        iteration_limit: Number(raw?.iteration_limit ?? 0),
-        entry_node_key: String(raw?.entry_node_key ?? ""),
-      }),
-    );
+        group_key: groupKey,
+        label: raw?.label ? String(raw.label).trim() : null,
+        iteration_limit: iterationLimit,
+        entry_node_key: entryNodeKey,
+      };
+    });
 
     return { nodes, edges, loop_groups };
   }
@@ -991,7 +1198,8 @@ function tauriMockInitScript(initialSeed) {
         (w) =>
           w.id === project.orchestrator_workflow_id &&
           w.project_id === project.id &&
-          getOrderedMainWorkflowNodes(w).length > 0,
+          Array.isArray(w.nodes) &&
+          w.nodes.length > 0,
       );
       if (!workflow) {
         throw new Error(
@@ -1439,9 +1647,60 @@ function tauriMockInitScript(initialSeed) {
         },
       ];
 
-      for (const wfNode of getOrderedMainWorkflowNodes(workflow)) {
-        const idx = steps.length - 1;
-        const stepKey = `workflow_step_${idx + 1}`;
+      const rawNodes = Array.isArray(workflow?.nodes)
+        ? workflow.nodes.filter(
+            (n) => n.node_type !== "start" && n.node_type !== "end",
+          )
+        : [];
+      const wfEdges = Array.isArray(workflow?.edges) ? workflow.edges : [];
+      const startNode = Array.isArray(workflow?.nodes)
+        ? workflow.nodes.find((n) => n.node_type === "start")
+        : null;
+      const byKey = new Map(rawNodes.map((n) => [n.node_key, n]));
+      const orderedNodes = [];
+      const seenKeys = new Set();
+      let cursor = startNode
+        ? wfEdges.find(
+            (e) =>
+              e.source_node_key === startNode.node_key &&
+              e.event === "completed",
+          )?.target_node_key
+        : null;
+      while (cursor && !seenKeys.has(cursor) && byKey.has(cursor)) {
+        seenKeys.add(cursor);
+        orderedNodes.push(byKey.get(cursor));
+        cursor = wfEdges.find(
+          (e) => e.source_node_key === cursor && e.event === "completed",
+        )?.target_node_key;
+      }
+      for (const n of rawNodes) {
+        if (!seenKeys.has(n.node_key)) orderedNodes.push(n);
+      }
+      let mainStepCount = 0;
+      orderedNodes.forEach((wfNode) => {
+        if (wfNode.node_type === "slack_notification" && mainStepCount > 0) {
+          const parentStepKey = `workflow_step_${mainStepCount}`;
+          steps.push({
+            id: state.nextIds.step++,
+            task_id: taskId,
+            step_key: `${parentStepKey}_notify`,
+            step_type: "slack_notification",
+            title: wfNode.label || "Slack notification",
+            status: "pending",
+            subtitle: wfNode.slack_notification?.channel_id || null,
+            logs: "",
+            config_json: JSON.stringify({
+              ...(wfNode.slack_notification ?? {}),
+              parent_step_key: parentStepKey,
+            }),
+            started_at: null,
+            completed_at: null,
+            created_at: timestamp,
+          });
+          return;
+        }
+        mainStepCount += 1;
+        const stepKey = `workflow_step_${mainStepCount}`;
         steps.push({
           id: state.nextIds.step++,
           task_id: taskId,
@@ -1451,28 +1710,14 @@ function tauriMockInitScript(initialSeed) {
           status: "pending",
           subtitle: wfNode.command || null,
           logs: "",
-          config_json: null,
+          config_json: wfNode.slack_notification
+            ? JSON.stringify(wfNode.slack_notification)
+            : null,
           started_at: null,
           completed_at: null,
           created_at: timestamp,
         });
-        if (wfNode.slack_notification) {
-          steps.push({
-            id: state.nextIds.step++,
-            task_id: taskId,
-            step_key: `${stepKey}_notify`,
-            step_type: "slack_notification",
-            title: "Slack notification",
-            status: "pending",
-            subtitle: wfNode.slack_notification.channel_id || null,
-            logs: "",
-            config_json: JSON.stringify(wfNode.slack_notification),
-            started_at: null,
-            completed_at: null,
-            created_at: timestamp,
-          });
-        }
-      }
+      });
 
       state.stepsByTask[taskId] = steps;
       state.telemetryByTask[taskId] = [];
@@ -1954,9 +2199,7 @@ function tauriMockInitScript(initialSeed) {
         .map((w) => ({
           ...w,
           nodes: [...(w.nodes ?? [])],
-          edges: [...(w.edges ?? [])].sort(
-            (a, b) => (a.edge_order ?? 0) - (b.edge_order ?? 0),
-          ),
+          edges: [...(w.edges ?? [])],
           loop_groups: [...(w.loop_groups ?? [])],
         }));
     },
@@ -1982,12 +2225,12 @@ function tauriMockInitScript(initialSeed) {
       const projectId = args?.projectId;
       const isDefault = Boolean(args?.isDefault);
       const workflowId = state.nextIds.workflow++;
-      const { nodes, edges, loop_groups } = validateAndNormalizeWorkflowGraph(
+      const graph = validateAndNormalizeGraph(
         state,
         workflowId,
         args?.nodes,
         args?.edges,
-        args?.loopGroups ?? args?.loop_groups,
+        args?.loopGroups,
       );
       if (isDefault) {
         for (const wf of state.workflows) {
@@ -2002,9 +2245,9 @@ function tauriMockInitScript(initialSeed) {
         is_default: isDefault,
         branch_template: branchTemplate,
         base_branch: args?.baseBranch ? String(args.baseBranch).trim() : null,
-        nodes,
-        edges,
-        loop_groups,
+        nodes: graph.nodes,
+        edges: graph.edges,
+        loop_groups: graph.loop_groups,
         updated_at: timestamp,
         created_at: timestamp,
       };
@@ -2027,12 +2270,12 @@ function tauriMockInitScript(initialSeed) {
         throw new Error("Branch naming template cannot be empty");
       }
       const isDefault = Boolean(args?.isDefault);
-      const { nodes, edges, loop_groups } = validateAndNormalizeWorkflowGraph(
+      const graph = validateAndNormalizeGraph(
         state,
         workflowId,
         args?.nodes,
         args?.edges,
-        args?.loopGroups ?? args?.loop_groups,
+        args?.loopGroups,
       );
       if (isDefault) {
         for (const wf of state.workflows) {
@@ -2045,9 +2288,9 @@ function tauriMockInitScript(initialSeed) {
       workflow.base_branch = args?.baseBranch
         ? String(args.baseBranch).trim()
         : null;
-      workflow.nodes = nodes;
-      workflow.edges = edges;
-      workflow.loop_groups = loop_groups;
+      workflow.nodes = graph.nodes;
+      workflow.edges = graph.edges;
+      workflow.loop_groups = graph.loop_groups;
       workflow.updated_at = nowIso();
       return workflow;
     },

@@ -18,9 +18,6 @@ function isValid(step: WorkflowStepAny): boolean {
 
 export const issueUpdateStep: StepDefinition = Object.freeze({
   stepType: WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
-  allowInMainWorkflow: true,
-  allowInReviewSubWorkflow: false,
-  allowInMergedSubWorkflow: true,
   isSupportedForProject: projectSupportsIssueUpdate,
   catalog: Object.freeze({
     label: "Issue Update",

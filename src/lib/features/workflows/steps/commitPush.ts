@@ -22,7 +22,6 @@ function isValid(step: WorkflowStepAny): boolean {
 
 export const commitPushStep: StepDefinition = Object.freeze({
   stepType: WORKFLOW_STEP_TYPE.COMMIT_PUSH,
-  allowInReviewSubWorkflow: true,
   catalog: Object.freeze({
     label: "Commit & Push",
     description: "Stage changes, generate a commit message, and push.",

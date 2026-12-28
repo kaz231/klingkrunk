@@ -10,7 +10,6 @@ function isValid(step: WorkflowStepAny): boolean {
 
 export const jsInstallStep: StepDefinition = Object.freeze({
   stepType: WORKFLOW_STEP_TYPE.JS_INSTALL,
-  allowInReviewSubWorkflow: true,
   isJs: true,
   addDescription: "Install JavaScript package dependencies.",
   badgeVariant: BADGE_VARIANT.WARNING,

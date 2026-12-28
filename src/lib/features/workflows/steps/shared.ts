@@ -15,9 +15,6 @@ export interface StepCatalogEntry {
 
 export interface StepDefinition {
   readonly stepType: string;
-  readonly allowInMainWorkflow?: boolean;
-  readonly allowInReviewSubWorkflow: boolean;
-  readonly allowInMergedSubWorkflow?: boolean;
   readonly isSupportedForProject?: (project?: WorkflowProjectLike) => boolean;
   readonly catalog?: StepCatalogEntry | null;
   readonly isJs?: boolean;
@@ -62,7 +59,7 @@ export const SCRIPT_STEP_TYPES: ReadonlySet<string> = new Set([
 
 /**
  * Checks whether a workflow step type is one of the script step types
- * (`script`, `js_script`, `makefile`) that support failure sub-workflows and retry limits.
+ * (`script`, `js_script`, `makefile`) that support failure retry limits.
  */
 export function isScriptStepType(stepType: string | null | undefined): boolean {
   return Boolean(stepType && SCRIPT_STEP_TYPES.has(stepType));
