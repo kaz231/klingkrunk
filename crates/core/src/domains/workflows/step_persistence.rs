@@ -344,7 +344,7 @@ pub(super) fn delete_workflow_graph(conn: &Connection, workflow_id: i64) -> Resu
 
 /// Replaces all persisted graph rows (`workflow_loop_groups`, `workflow_nodes`, `workflow_edges`)
 /// for `workflow_id` with `graph`.
-pub(super) fn replace_workflow_graph(
+pub fn replace_workflow_graph(
     conn: &Connection,
     workflow_id: i64,
     graph: &WorkflowGraphInput,
