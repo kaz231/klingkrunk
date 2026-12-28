@@ -4,8 +4,6 @@ export {
   WORKFLOW_VALIDATION_ERROR_KIND,
 } from "./types.js";
 export type {
-  ActionFailureSubWorkflowAny,
-  ActionFailureSubWorkflowDraft,
   AiAgentConfig,
   AiAgentStepDraft,
   CodingAgentModel,
@@ -26,8 +24,6 @@ export type {
   JsScriptStepDraft,
   MakefileStepConfig,
   MakefileStepDraft,
-  ManualSubWorkflowAny,
-  ManualSubWorkflowDraft,
   ScriptStepDraft,
   SlackNotificationConfig,
   SlackNotificationDraft,
@@ -41,9 +37,12 @@ export type {
   WorkflowEdgeInput,
   WorkflowFormLike,
   WorkflowFormState,
+  WorkflowGraphEdgeDraft,
   WorkflowGraphInput,
+  WorkflowGraphNodeDraft,
   WorkflowGraphNodeType,
   WorkflowLoopGroup,
+  WorkflowLoopGroupDraft,
   WorkflowLoopGroupInput,
   WorkflowNode,
   WorkflowNodeEvent,
@@ -58,6 +57,7 @@ export type {
   WorkflowStepSummary,
   WorkflowValidationErrorDetails,
   WorkflowValidationErrorKind,
+  WorkflowValidationIssue,
 } from "./types.js";
 export {
   listProjectWorkflows,
@@ -82,12 +82,17 @@ export {
 export type { BranchTemplateIssueLike } from "./branchTemplate.js";
 export {
   DEFAULT_LOCAL_MODEL_ID,
+  DEFAULT_LOOP_ITERATION_LIMIT,
   DEFAULT_SCRIPT_RETRY_LIMIT,
   EMPTY_PROJECT_CONTEXT,
   buildStepContext,
   canSaveWorkflow,
   createFormState,
+  getAllowedEventsForNodeType,
+  getWorkflowEventLabel,
   getWorkflowValidationError,
+  supportsNodeEvent,
+  validateWorkflowGraphDraft,
 } from "./stepSchema.js";
 export type {
   AddTechStepButton,
@@ -99,6 +104,7 @@ export type {
   ProjectWorkflowContextDeps,
   ResolvedSelectedWorkflow,
   ScriptRetryLimitParseResult,
+  WorkflowEventDescriptor,
   WorkflowSavePayload,
   WorkflowsSaveApi,
 } from "./stepSchema.js";
@@ -112,34 +118,29 @@ export {
 export { orderWorkflowPreviewNodes } from "./graphCodec.js";
 export type { WorkflowsDuplicateApi } from "./workflowDuplication.js";
 export type {
-  ActionFailureTriggerNodeData,
-  AddAttachmentOption,
-  AddElementKind,
-  AddNodeData,
+  AddBranchMode,
+  AddDialogEndOption,
+  AddDialogEventOption,
+  AddDialogExistingNodeOption,
   AddOptionInput,
-  AddTargetKind,
   AddableOptionsResult,
+  ApplyAddOptionParams,
   ApplyAddOptionResult,
-  ConflictTriggerNodeData,
-  FailureTriggerNodeData,
-  IssueUpdateNodeData,
-  ManualTriggerNodeData,
-  MergedTriggerNodeData,
-  ReviewTriggerNodeData,
+  EndNodeData,
+  LoopGroupNodeData,
   SelectedNode,
   SelectedNodeKind,
-  SlackNodeData,
+  StartNodeData,
   StepNodeData,
   StepPatch,
-  WorkflowAddOrientation,
   WorkflowEdgeType,
+  WorkflowEventEdgeData,
   WorkflowGraph,
   WorkflowGraphEdge,
   WorkflowGraphLayout,
   WorkflowGraphNode,
   WorkflowHandle,
   WorkflowNodeType,
-  WorktreeNodeData,
 } from "./workflowGraph.js";
 export { default as ProjectWorkflowsView } from "./components/ProjectWorkflowsView.svelte";
 export { default as WorkflowListSidebar } from "./components/WorkflowListSidebar.svelte";

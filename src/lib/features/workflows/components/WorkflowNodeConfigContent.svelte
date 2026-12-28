@@ -1,17 +1,14 @@
 <script lang="ts">
   import {
     buildBlackboardTree,
-    SUB_WORKFLOW_TRIGGER_KIND,
-    type SubWorkflowTriggerKind,
+    buildBlackboardTreeForGraphNode,
   } from "../blackboardContext.js";
-  import * as schema from "../stepSchema.js";
+  import { validateWorkflowGraphDraft } from "../stepSchema.js";
   import type {
-    ActionFailureSubWorkflowAny,
-    JsScriptStepDraft,
-    MakefileStepDraft,
-    ManualSubWorkflowAny,
-    ScriptStepDraft,
     WorkflowFormState,
+    WorkflowGraphEdgeDraft,
+    WorkflowLoopGroupDraft,
+    WorkflowNodeEvent,
     WorkflowProjectLike,
     WorkflowStepContext,
   } from "../types.js";
@@ -20,69 +17,53 @@
     type SelectedNode,
     type StepPatch,
   } from "../workflowGraph.js";
-  import ActionFailureTriggerNodeConfig from "./ActionFailureTriggerNodeConfig.svelte";
-  import ConflictTriggerNodeConfig from "./ConflictTriggerNodeConfig.svelte";
-  import FailureTriggerNodeConfig from "./FailureTriggerNodeConfig.svelte";
-  import IssueUpdateSidekick from "./IssueUpdateSidekick.svelte";
-  import ManualTriggerNodeConfig from "./ManualTriggerNodeConfig.svelte";
-  import MergedTriggerNodeConfig from "./MergedTriggerNodeConfig.svelte";
-  import ReviewTriggerNodeConfig from "./ReviewTriggerNodeConfig.svelte";
-  import SlackNodeConfig from "./SlackNodeConfig.svelte";
+  import EdgeConfig from "./EdgeConfig.svelte";
+  import EndNodeConfig from "./EndNodeConfig.svelte";
+  import LoopGroupConfig from "./LoopGroupConfig.svelte";
+  import StartNodeConfig from "./StartNodeConfig.svelte";
   import WorkflowStepConfig from "./WorkflowStepConfig.svelte";
-  import WorktreeNodeConfig from "./WorktreeNodeConfig.svelte";
-
-  const SELECTED_KIND_TO_TRIGGER_KIND: Readonly<
-    Record<string, SubWorkflowTriggerKind>
-  > = Object.freeze({
-    [SELECTED_NODE_KIND.REVIEW_STEP]: SUB_WORKFLOW_TRIGGER_KIND.REVIEW,
-    [SELECTED_NODE_KIND.CONFLICT_STEP]: SUB_WORKFLOW_TRIGGER_KIND.CONFLICT,
-    [SELECTED_NODE_KIND.MERGED_STEP]: SUB_WORKFLOW_TRIGGER_KIND.MERGED,
-    [SELECTED_NODE_KIND.ACTION_FAILURE_STEP]:
-      SUB_WORKFLOW_TRIGGER_KIND.ACTION_FAILURE,
-    [SELECTED_NODE_KIND.MANUAL_STEP]: SUB_WORKFLOW_TRIGGER_KIND.MANUAL,
-    [SELECTED_NODE_KIND.FAILURE_STEP]: SUB_WORKFLOW_TRIGGER_KIND.FAILURE,
-  });
 
   interface Props {
     selected?: SelectedNode | null;
     form: WorkflowFormState;
     project?: WorkflowProjectLike;
     context?: WorkflowStepContext;
-    onUpdateWorktree?: (patch: {
+    onUpdateStart?: (patch: {
       branchTemplate?: string;
       baseBranch?: string;
     }) => void;
-    onUpdateStep?: (selected: SelectedNode, patch: StepPatch) => void;
-    onMoveStep?: (selected: SelectedNode, delta: number) => void;
-    onRemoveStep?: (selected: SelectedNode) => void;
-    onRemoveReviewSubWorkflow?: (parentIndex: number) => void;
-    onOpenAddReviewStep?: (parentLocalKey: number) => void;
-    onRemoveConflictSubWorkflow?: (parentIndex: number) => void;
-    onOpenAddConflictStep?: (parentLocalKey: number) => void;
-    onRemoveMergedSubWorkflow?: (parentIndex: number) => void;
-    onOpenAddMergedStep?: (parentLocalKey: number) => void;
-    onUpdateActionFailureSubWorkflow?: (
-      parentIndex: number,
-      patch: Partial<ActionFailureSubWorkflowAny>,
+    onUpdateStep?: (nodeKey: string, patch: StepPatch) => void;
+    onUpdateEndLabel?: (nodeKey: string, label: string) => void;
+    onRemoveNode?: (nodeKey: string) => void;
+    onOpenAddBranch?: (sourceNodeKey: string) => void;
+    onAssignLoopGroup?: (nodeKey: string, groupKey: string | null) => void;
+    onCreateLoopGroupFromNode?: (entryNodeKey: string) => void;
+    onSelectLoopGroup?: (groupKey: string) => void;
+    onUpdateLoopGroup?: (
+      groupKey: string,
+      patch: Partial<
+        Pick<
+          WorkflowLoopGroupDraft,
+          "label" | "iterationLimit" | "entryNodeKey"
+        >
+      >,
     ) => void;
-    onRemoveActionFailureSubWorkflow?: (parentIndex: number) => void;
-    onOpenAddActionFailureStep?: (parentLocalKey: number) => void;
-    onUpdateManualSubWorkflow?: (
-      parentIndex: number,
-      manualIndex: number,
-      patch: Partial<ManualSubWorkflowAny>,
+    onToggleLoopMember?: (
+      groupKey: string,
+      nodeKey: string,
+      included: boolean,
     ) => void;
-    onRemoveManualSubWorkflow?: (
-      parentIndex: number,
-      manualIndex: number,
+    onRemoveLoopGroup?: (groupKey: string) => void;
+    onAddEdge?: (
+      sourceNodeKey: string,
+      event: WorkflowNodeEvent,
+      targetNodeKey: string,
     ) => void;
-    onOpenAddManualStep?: (
-      parentLocalKey: number,
-      manualLocalKey: number,
+    onUpdateEdge?: (
+      edgeLocalKey: number,
+      patch: Partial<Pick<WorkflowGraphEdgeDraft, "event" | "targetNodeKey">>,
     ) => void;
-    onRemoveFailureSubWorkflow?: (parentIndex: number) => void;
-    onOpenAddFailureStep?: (parentLocalKey: number) => void;
-    onClose?: () => void;
+    onRemoveEdge?: (edgeLocalKey: number) => void;
   }
 
   let {
@@ -90,175 +71,95 @@
     form,
     project = null,
     context = {},
-    onUpdateWorktree,
+    onUpdateStart,
     onUpdateStep,
-    onMoveStep,
-    onRemoveStep,
-    onRemoveReviewSubWorkflow,
-    onOpenAddReviewStep,
-    onRemoveConflictSubWorkflow,
-    onOpenAddConflictStep,
-    onRemoveMergedSubWorkflow,
-    onOpenAddMergedStep,
-    onUpdateActionFailureSubWorkflow,
-    onRemoveActionFailureSubWorkflow,
-    onOpenAddActionFailureStep,
-    onUpdateManualSubWorkflow,
-    onRemoveManualSubWorkflow,
-    onOpenAddManualStep,
-    onRemoveFailureSubWorkflow,
-    onOpenAddFailureStep,
-    onClose,
+    onUpdateEndLabel,
+    onRemoveNode,
+    onOpenAddBranch,
+    onAssignLoopGroup,
+    onCreateLoopGroupFromNode,
+    onSelectLoopGroup,
+    onUpdateLoopGroup,
+    onToggleLoopMember,
+    onRemoveLoopGroup,
+    onAddEdge,
+    onUpdateEdge,
+    onRemoveEdge,
   }: Props = $props();
+
+  let graphIssues = $derived(validateWorkflowGraphDraft(form));
 </script>
 
-{#if selected?.kind === SELECTED_NODE_KIND.WORKTREE}
-  {@const worktreeTree = buildBlackboardTree({ steps: [], stepIndex: 0 })}
-  <WorktreeNodeConfig
+{#if selected?.kind === SELECTED_NODE_KIND.START}
+  {@const startTree = buildBlackboardTree({ steps: [], stepIndex: 0 })}
+  <StartNodeConfig
+    node={selected.node}
+    nodes={form.nodes}
+    edges={form.edges}
     branchTemplate={form.branchTemplate}
     baseBranch={form.baseBranch}
     remoteBranches={context.remoteBranches ?? []}
-    blackboardTree={worktreeTree}
+    blackboardTree={startTree}
     projectId={project?.id ?? null}
-    onUpdate={onUpdateWorktree}
+    onUpdate={onUpdateStart}
+    onOpenAddBranch={() => onOpenAddBranch?.(selected.node.nodeKey)}
+    onRemoveEdge={(edgeKey) => onRemoveEdge?.(edgeKey)}
   />
-{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.CONFLICT_STEP || selected?.kind === SELECTED_NODE_KIND.MERGED_STEP || selected?.kind === SELECTED_NODE_KIND.ACTION_FAILURE_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP || selected?.kind === SELECTED_NODE_KIND.FAILURE_STEP}
-  {@const totalSteps =
-    selected.kind === SELECTED_NODE_KIND.STEP
-      ? form.steps.length
-      : selected.kind === SELECTED_NODE_KIND.MANUAL_STEP
-        ? (selected.manualSubWorkflow?.steps ?? []).length
-        : selected.kind === SELECTED_NODE_KIND.FAILURE_STEP
-          ? (selected.parentStep.failureSubWorkflow ?? []).length
-          : selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP
-            ? (selected.parentStep.conflictSubWorkflow ?? []).length
-            : selected.kind === SELECTED_NODE_KIND.MERGED_STEP
-              ? (selected.parentStep.mergedSubWorkflow ?? []).length
-              : selected.kind === SELECTED_NODE_KIND.ACTION_FAILURE_STEP
-                ? (selected.parentStep.actionFailureSubWorkflow?.steps ?? [])
-                    .length
-                : (selected.parentStep.reviewSubWorkflow ?? []).length}
-  {@const isSubWorkflow = selected.kind !== SELECTED_NODE_KIND.STEP}
-  {@const parentStepIndex =
-    selected.kind !== SELECTED_NODE_KIND.STEP
-      ? form.steps.findIndex(
-          (s) => s.localKey === selected.parentStep?.localKey,
-        )
-      : null}
-  {@const triggerKind = SELECTED_KIND_TO_TRIGGER_KIND[selected.kind] ?? null}
-  {@const stepBlackboardTree = buildBlackboardTree({
-    steps: form.steps,
-    stepIndex: selected.index,
-    isSubWorkflow,
-    parentStepIndex,
-    triggerKind,
+{:else if selected?.kind === SELECTED_NODE_KIND.STEP}
+  {@const stepBlackboardTree = buildBlackboardTreeForGraphNode({
+    nodes: form.nodes,
+    edges: form.edges,
+    targetNodeKey: selected.node.nodeKey,
   })}
   <WorkflowStepConfig
+    node={selected.node}
     step={selected.step}
-    index={selected.index}
-    total={totalSteps}
-    {isSubWorkflow}
+    nodes={form.nodes}
+    edges={form.edges}
+    loopGroups={form.loopGroups}
     blackboardTree={stepBlackboardTree}
     {project}
     {context}
-    onUpdate={(patch) => onUpdateStep?.(selected, patch)}
-    onMove={(delta) => onMoveStep?.(selected, delta)}
-    onRemove={() => onRemoveStep?.(selected)}
+    onUpdate={(patch) => onUpdateStep?.(selected.node.nodeKey, patch)}
+    onRemove={() => onRemoveNode?.(selected.node.nodeKey)}
+    onAssignLoopGroup={(groupKey) =>
+      onAssignLoopGroup?.(selected.node.nodeKey, groupKey)}
+    onCreateLoopGroup={() => onCreateLoopGroupFromNode?.(selected.node.nodeKey)}
+    onSelectLoopGroup={(groupKey) => onSelectLoopGroup?.(groupKey)}
+    onOpenAddBranch={() => onOpenAddBranch?.(selected.node.nodeKey)}
+    onUpdateEdge={(edgeKey, patch) => onUpdateEdge?.(edgeKey, patch)}
+    onRemoveEdge={(edgeKey) => onRemoveEdge?.(edgeKey)}
   />
-{:else if selected?.kind === SELECTED_NODE_KIND.SLACK}
-  {@const slackBlackboardTree = buildBlackboardTree({
-    steps: form.steps,
-    stepIndex: selected.index,
-    includeCurrentStep: true,
-  })}
-  <SlackNodeConfig
-    localKey={selected.step.localKey ?? 0}
-    slackNotification={selected.step.slackNotification ??
-      schema.makeSlackNotification()}
-    blackboardTree={slackBlackboardTree}
-    projectId={project?.id ?? null}
-    onUpdate={(slackNotification) =>
-      onUpdateStep?.(selected, { slackNotification })}
-    onRemove={() => {
-      onUpdateStep?.(selected, { slackNotification: null });
-      onClose?.();
-    }}
+{:else if selected?.kind === SELECTED_NODE_KIND.END}
+  <EndNodeConfig
+    node={selected.node}
+    nodes={form.nodes}
+    edges={form.edges}
+    onUpdateLabel={(label) => onUpdateEndLabel?.(selected.node.nodeKey, label)}
+    onRemove={() => onRemoveNode?.(selected.node.nodeKey)}
   />
-{:else if selected?.kind === SELECTED_NODE_KIND.ISSUE_UPDATE}
-  <IssueUpdateSidekick
-    localKey={selected.step.localKey ?? 0}
-    issueUpdate={selected.step.issueUpdate}
-    {project}
-    onAttach={() =>
-      onUpdateStep?.(selected, { issueUpdate: schema.makeIssueUpdate() })}
-    onUpdate={(patch) =>
-      onUpdateStep?.(selected, {
-        issueUpdate: {
-          ...(selected.step.issueUpdate ?? schema.makeIssueUpdate()),
-          ...patch,
-        },
-      })}
-    onRemove={() => {
-      onUpdateStep?.(selected, { issueUpdate: null });
-      onClose?.();
-    }}
+{:else if selected?.kind === SELECTED_NODE_KIND.LOOP_GROUP}
+  {@const groupError =
+    graphIssues.find((i) => i.groupKey === selected.group.groupKey)?.message ??
+    null}
+  <LoopGroupConfig
+    group={selected.group}
+    nodes={form.nodes}
+    edges={form.edges}
+    validationError={groupError}
+    onUpdateGroup={(patch) =>
+      onUpdateLoopGroup?.(selected.group.groupKey, patch)}
+    onToggleMember={(nodeKey, included) =>
+      onToggleLoopMember?.(selected.group.groupKey, nodeKey, included)}
+    onAddEdge={(src, ev, tgt) => onAddEdge?.(src, ev, tgt)}
+    onRemoveEdge={(edgeKey) => onRemoveEdge?.(edgeKey)}
+    onRemoveGroup={() => onRemoveLoopGroup?.(selected.group.groupKey)}
   />
-{:else if selected?.kind === SELECTED_NODE_KIND.REVIEW_TRIGGER}
-  <ReviewTriggerNodeConfig
-    subStepCount={(selected.step.reviewSubWorkflow ?? []).length}
-    onRemoveSubWorkflow={() => onRemoveReviewSubWorkflow?.(selected.index)}
-    onAddReviewStep={() => onOpenAddReviewStep?.(selected.step.localKey ?? 0)}
-  />
-{:else if selected?.kind === SELECTED_NODE_KIND.CONFLICT_TRIGGER}
-  <ConflictTriggerNodeConfig
-    subStepCount={(selected.step.conflictSubWorkflow ?? []).length}
-    onRemoveSubWorkflow={() => onRemoveConflictSubWorkflow?.(selected.index)}
-    onAddConflictStep={() =>
-      onOpenAddConflictStep?.(selected.step.localKey ?? 0)}
-  />
-{:else if selected?.kind === SELECTED_NODE_KIND.MERGED_TRIGGER}
-  <MergedTriggerNodeConfig
-    subStepCount={(selected.step.mergedSubWorkflow ?? []).length}
-    onRemoveSubWorkflow={() => onRemoveMergedSubWorkflow?.(selected.index)}
-    onAddMergedStep={() => onOpenAddMergedStep?.(selected.step.localKey ?? 0)}
-  />
-{:else if selected?.kind === SELECTED_NODE_KIND.ACTION_FAILURE_TRIGGER}
-  <ActionFailureTriggerNodeConfig
-    actionFailureSubWorkflow={selected.step.actionFailureSubWorkflow}
-    githubWorkflows={context.githubWorkflows ?? []}
-    subStepCount={(selected.step.actionFailureSubWorkflow?.steps ?? []).length}
-    onUpdate={(patch) =>
-      onUpdateActionFailureSubWorkflow?.(selected.index, patch)}
-    onRemoveSubWorkflow={() =>
-      onRemoveActionFailureSubWorkflow?.(selected.index)}
-    onAddActionFailureStep={() =>
-      onOpenAddActionFailureStep?.(selected.step.localKey ?? 0)}
-  />
-{:else if selected?.kind === SELECTED_NODE_KIND.MANUAL_TRIGGER}
-  <ManualTriggerNodeConfig
-    manualSubWorkflow={selected.manualSubWorkflow}
-    nameRequired={selected.totalManualSubWorkflows > 1}
-    onUpdate={(patch) =>
-      onUpdateManualSubWorkflow?.(
-        selected.parentIndex,
-        selected.manualIndex,
-        patch,
-      )}
-    onRemoveSubWorkflow={() =>
-      onRemoveManualSubWorkflow?.(selected.parentIndex, selected.manualIndex)}
-    onAddManualStep={() =>
-      onOpenAddManualStep?.(
-        selected.parentStep.localKey ?? 0,
-        selected.manualSubWorkflow.localKey ?? 0,
-      )}
-  />
-{:else if selected?.kind === SELECTED_NODE_KIND.FAILURE_TRIGGER}
-  <FailureTriggerNodeConfig
-    step={selected.step as
-      ScriptStepDraft | JsScriptStepDraft | MakefileStepDraft}
-    subStepCount={(selected.step.failureSubWorkflow ?? []).length}
-    onUpdateStep={(patch) => onUpdateStep?.(selected, patch)}
-    onRemoveSubWorkflow={() => onRemoveFailureSubWorkflow?.(selected.index)}
-    onAddFailureStep={() => onOpenAddFailureStep?.(selected.step.localKey ?? 0)}
+{:else if selected?.kind === SELECTED_NODE_KIND.EDGE}
+  <EdgeConfig
+    edge={selected.edge}
+    nodes={form.nodes}
+    onUpdateEdge={(patch) => onUpdateEdge?.(selected.edge.localKey, patch)}
+    onRemoveEdge={() => onRemoveEdge?.(selected.edge.localKey)}
   />
 {/if}

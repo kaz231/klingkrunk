@@ -4,8 +4,12 @@ import {
   type Workflow,
   type WorkflowEdge,
   type WorkflowEdgeInput,
+  type WorkflowGraphEdgeDraft,
   type WorkflowGraphInput,
+  type WorkflowGraphNodeDraft,
+  type WorkflowGraphNodeType,
   type WorkflowLoopGroup,
+  type WorkflowLoopGroupDraft,
   type WorkflowLoopGroupInput,
   type WorkflowNode,
   type WorkflowNodeEvent,
@@ -14,41 +18,34 @@ import {
   type WorkflowStepDraft,
 } from "./types.js";
 
-const DEFAULT_SCRIPT_RETRY_LIMIT = 3;
-const START_NODE_KEY = "start";
-const END_NODE_KEY = "end";
+export const START_NODE_KEY = "start";
+export const END_NODE_KEY = "end";
+export const DEFAULT_LOOP_ITERATION_LIMIT = 3;
 
 function cloneJson<T>(value: T | null | undefined): T | null {
   if (value === null || value === undefined) return null;
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-function isScriptType(stepType: string | null | undefined): boolean {
-  return (
-    stepType === WORKFLOW_GRAPH_NODE_TYPE.SCRIPT ||
-    stepType === WORKFLOW_GRAPH_NODE_TYPE.JS_SCRIPT ||
-    stepType === WORKFLOW_GRAPH_NODE_TYPE.MAKEFILE
-  );
+function trimOrNull(val: unknown): string | null {
+  const trimmed = String(val ?? "").trim();
+  return trimmed || null;
 }
 
-function normalizeRetryLimitForLoop(raw: unknown): number {
+function normalizeLoopIterationLimit(raw: unknown): number {
   if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0) {
     return raw;
   }
   if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
     return Number(raw.trim());
   }
-  return DEFAULT_SCRIPT_RETRY_LIMIT;
+  return DEFAULT_LOOP_ITERATION_LIMIT;
 }
 
 function findStartNode(nodes: readonly WorkflowNode[]): WorkflowNode | null {
   return (
     nodes.find((n) => n.node_type === WORKFLOW_GRAPH_NODE_TYPE.START) ?? null
   );
-}
-
-function isTerminalNode(node: WorkflowNode | undefined): boolean {
-  return !node || node.node_type === WORKFLOW_GRAPH_NODE_TYPE.END;
 }
 
 function sortEdgesByOrder(edges: readonly WorkflowEdge[]): WorkflowEdge[] {
@@ -192,171 +189,27 @@ export type SingleStepSerializer = (
   loopGroupKey?: string | null,
 ) => WorkflowNodeInput;
 
-function appendLinearBranch(
-  nodes: WorkflowNodeInput[],
-  edges: WorkflowEdgeInput[],
-  parentKey: string,
-  entryEvent: WorkflowNodeEvent,
-  keyPrefix: string,
-  subSteps: readonly WorkflowStepAny[],
-  terminalKey: string,
-  serializeNode: SingleStepSerializer,
-  loopGroupKey: string | null = null,
-): void {
-  if (subSteps.length === 0) return;
-  let prevKey = parentKey;
-  let nextEvent: WorkflowNodeEvent = entryEvent;
-  for (let i = 0; i < subSteps.length; i += 1) {
-    const subKey = `${keyPrefix}_${i + 1}`;
-    nodes.push(serializeNode(subSteps[i], subKey, loopGroupKey));
-    edges.push({
-      source_node_key: prevKey,
-      event: nextEvent,
-      target_node_key: subKey,
-    });
-    prevKey = subKey;
-    nextEvent = WORKFLOW_NODE_EVENT.COMPLETED;
-  }
-  edges.push({
-    source_node_key: prevKey,
-    event: WORKFLOW_NODE_EVENT.COMPLETED,
-    target_node_key: terminalKey,
-  });
+export type SingleNodeDeserializer = (node: WorkflowNode) => WorkflowStepDraft;
+
+export interface WorkflowGraphDraftState {
+  nodes: WorkflowGraphNodeDraft[];
+  edges: WorkflowGraphEdgeDraft[];
+  loopGroups: WorkflowLoopGroupDraft[];
 }
 
-/**
- * Serializes linear draft steps (plus script failure loops and PR lifecycle branches)
- * into a unified `WorkflowGraphInput` (`nodes`, `edges`, `loop_groups`).
- */
-export function serializeDraftStepsToGraph(
-  steps: readonly WorkflowStepAny[] = [],
-  serializeNode: SingleStepSerializer,
-): WorkflowGraphInput {
-  const nodes: WorkflowNodeInput[] = [
-    {
-      node_key: START_NODE_KEY,
-      node_type: WORKFLOW_GRAPH_NODE_TYPE.START,
-      label: null,
-      command: "",
-      loop_group_key: null,
-      start_config: {},
-      end_config: null,
-      config: null,
-      github_config: null,
-      commit_push_config: null,
-      create_pr_config: null,
-      update_pr_description_config: null,
-      js_script_config: null,
-      js_install_config: null,
-      makefile_config: null,
-      slack_notification: null,
-      issue_update: null,
-      retry_limit: null,
-    },
-  ];
-  const edges: WorkflowEdgeInput[] = [];
-  const loop_groups: WorkflowLoopGroupInput[] = [];
-
-  const mainKeys = steps.map((_, idx) => `step_${idx + 1}`);
-  let prevKey = START_NODE_KEY;
-
-  for (let idx = 0; idx < steps.length; idx += 1) {
-    const step = steps[idx];
-    const nodeKey = mainKeys[idx];
-    const failureSteps = Array.isArray(step.failureSubWorkflow)
-      ? step.failureSubWorkflow
-      : [];
-    const hasFailureLoop =
-      isScriptType(step.stepType) && failureSteps.length > 0;
-    const loopGroupKey = hasFailureLoop ? `loop_${nodeKey}` : null;
-
-    nodes.push(serializeNode(step, nodeKey, loopGroupKey));
-    edges.push({
-      source_node_key: prevKey,
-      event: WORKFLOW_NODE_EVENT.COMPLETED,
-      target_node_key: nodeKey,
-    });
-
-    if (hasFailureLoop && loopGroupKey) {
-      loop_groups.push({
-        group_key: loopGroupKey,
-        label: step.label?.trim() || null,
-        iteration_limit: normalizeRetryLimitForLoop(step.retryLimit),
-        entry_node_key: nodeKey,
-      });
-      appendLinearBranch(
-        nodes,
-        edges,
-        nodeKey,
-        WORKFLOW_NODE_EVENT.FAILED,
-        `${nodeKey}_failure`,
-        failureSteps,
-        nodeKey,
-        serializeNode,
-        loopGroupKey,
-      );
-    }
-
-    if (step.stepType === WORKFLOW_GRAPH_NODE_TYPE.CREATE_PULL_REQUEST) {
-      appendLinearBranch(
-        nodes,
-        edges,
-        nodeKey,
-        WORKFLOW_NODE_EVENT.CODE_REVIEW_ASSIGNED,
-        `${nodeKey}_review`,
-        step.reviewSubWorkflow ?? [],
-        END_NODE_KEY,
-        serializeNode,
-      );
-      appendLinearBranch(
-        nodes,
-        edges,
-        nodeKey,
-        WORKFLOW_NODE_EVENT.PR_CONFLICT,
-        `${nodeKey}_conflict`,
-        step.conflictSubWorkflow ?? [],
-        END_NODE_KEY,
-        serializeNode,
-      );
-      appendLinearBranch(
-        nodes,
-        edges,
-        nodeKey,
-        WORKFLOW_NODE_EVENT.MERGED,
-        `${nodeKey}_merged`,
-        step.mergedSubWorkflow ?? [],
-        END_NODE_KEY,
-        serializeNode,
-      );
-      appendLinearBranch(
-        nodes,
-        edges,
-        nodeKey,
-        WORKFLOW_NODE_EVENT.PR_ACTION_FAILED,
-        `${nodeKey}_action_failure`,
-        step.actionFailureSubWorkflow?.steps ?? [],
-        END_NODE_KEY,
-        serializeNode,
-      );
-    }
-
-    prevKey = nodeKey;
-  }
-
-  edges.push({
-    source_node_key: prevKey,
-    event: WORKFLOW_NODE_EVENT.COMPLETED,
-    target_node_key: END_NODE_KEY,
-  });
-
-  nodes.push({
-    node_key: END_NODE_KEY,
-    node_type: WORKFLOW_GRAPH_NODE_TYPE.END,
-    label: null,
+function emptyWorkflowNodeInput(
+  nodeKey: string,
+  nodeType: WorkflowGraphNodeType,
+  label: string | null,
+): WorkflowNodeInput {
+  return {
+    node_key: nodeKey,
+    node_type: nodeType,
+    label,
     command: "",
     loop_group_key: null,
-    start_config: null,
-    end_config: {},
+    start_config: nodeType === WORKFLOW_GRAPH_NODE_TYPE.START ? {} : null,
+    end_config: nodeType === WORKFLOW_GRAPH_NODE_TYPE.END ? {} : null,
     config: null,
     github_config: null,
     commit_push_config: null,
@@ -368,118 +221,161 @@ export function serializeDraftStepsToGraph(
     slack_notification: null,
     issue_update: null,
     retry_limit: null,
+  };
+}
+
+/**
+ * Builds the minimal valid graph draft (`start --completed--> end`).
+ */
+export function createMinimalGraphDraft(
+  allocKey: () => number,
+): WorkflowGraphDraftState {
+  return {
+    nodes: [
+      {
+        localKey: allocKey(),
+        nodeKey: START_NODE_KEY,
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.START,
+        label: "",
+        loopGroupKey: null,
+        step: null,
+      },
+      {
+        localKey: allocKey(),
+        nodeKey: END_NODE_KEY,
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.END,
+        label: "",
+        loopGroupKey: null,
+        step: null,
+      },
+    ],
+    edges: [
+      {
+        localKey: allocKey(),
+        sourceNodeKey: START_NODE_KEY,
+        event: WORKFLOW_NODE_EVENT.COMPLETED,
+        targetNodeKey: END_NODE_KEY,
+      },
+    ],
+    loopGroups: [],
+  };
+}
+
+/**
+ * Serializes editor graph drafts (`nodes`, `edges`, `loopGroups`) into the IPC `WorkflowGraphInput`.
+ */
+export function serializeFormGraphToInput(
+  graph: {
+    nodes?: readonly WorkflowGraphNodeDraft[];
+    edges?: readonly WorkflowGraphEdgeDraft[];
+    loopGroups?: readonly WorkflowLoopGroupDraft[];
+  },
+  serializeStep: SingleStepSerializer,
+): WorkflowGraphInput {
+  const rawNodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+  const rawEdges = Array.isArray(graph?.edges) ? graph.edges : [];
+  const rawGroups = Array.isArray(graph?.loopGroups) ? graph.loopGroups : [];
+
+  const nodes: WorkflowNodeInput[] = rawNodes.map((node) => {
+    const nodeKey = String(node.nodeKey ?? "").trim();
+    const label = trimOrNull(node.label);
+    if (
+      node.nodeType === WORKFLOW_GRAPH_NODE_TYPE.START ||
+      node.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END
+    ) {
+      return emptyWorkflowNodeInput(nodeKey, node.nodeType, label);
+    }
+    const stepInput: WorkflowStepAny = node.step
+      ? {
+          ...node.step,
+          label: label ?? trimOrNull(node.step.label) ?? "",
+        }
+      : {
+          stepType: node.nodeType,
+          label: label ?? "",
+          command: "",
+        };
+    const serialized = serializeStep(
+      stepInput,
+      nodeKey,
+      trimOrNull(node.loopGroupKey),
+    );
+    return {
+      ...serialized,
+      label: label ?? serialized.label ?? null,
+      loop_group_key: trimOrNull(node.loopGroupKey),
+    };
   });
+
+  const edges: WorkflowEdgeInput[] = rawEdges.map((edge) => ({
+    source_node_key: String(edge.sourceNodeKey ?? "").trim(),
+    event: edge.event,
+    target_node_key: String(edge.targetNodeKey ?? "").trim(),
+  }));
+
+  const loop_groups: WorkflowLoopGroupInput[] = rawGroups.map((group) => ({
+    group_key: String(group.groupKey ?? "").trim(),
+    label: trimOrNull(group.label),
+    iteration_limit: normalizeLoopIterationLimit(group.iterationLimit),
+    entry_node_key: String(group.entryNodeKey ?? "").trim(),
+  }));
 
   return { nodes, edges, loop_groups };
 }
 
-export type SingleNodeDeserializer = (node: WorkflowNode) => WorkflowStepDraft;
-
-function collectBranchNodes(
-  edges: readonly WorkflowEdge[],
-  byKey: ReadonlyMap<string, WorkflowNode>,
-  parentKey: string,
-  entryEvent: WorkflowNodeEvent,
-  stopNodeKey: string | null = null,
-): WorkflowNode[] {
-  const firstEdge = findOutgoingEdge(edges, parentKey, entryEvent);
-  if (!firstEdge) return [];
-  const collected: WorkflowNode[] = [];
-  const visited = new Set<string>([parentKey]);
-  let cursor: string | undefined = firstEdge.target_node_key;
-  while (cursor && cursor !== stopNodeKey && !visited.has(cursor)) {
-    visited.add(cursor);
-    const node = byKey.get(cursor);
-    if (isTerminalNode(node)) break;
-    collected.push(node!);
-    cursor = findOutgoingEdge(
-      edges,
-      cursor,
-      WORKFLOW_NODE_EVENT.COMPLETED,
-    )?.target_node_key;
-  }
-  return collected;
-}
-
 /**
- * Deserializes a saved `Workflow` (`nodes`, `edges`, `loop_groups`) into linear
- * UI `WorkflowStepDraft[]` for the workflow editor form.
+ * Deserializes a saved `Workflow` (`nodes`, `edges`, `loop_groups`) into unified
+ * graph editor drafts (`nodes`, `edges`, `loopGroups`).
  */
-export function deserializeWorkflowToDraftSteps(
+export function deserializeWorkflowToFormGraph(
   workflow:
     Pick<Workflow, "nodes" | "edges" | "loop_groups"> | null | undefined,
   deserializeNode: SingleNodeDeserializer,
-): WorkflowStepDraft[] {
-  const nodes = Array.isArray(workflow?.nodes) ? workflow.nodes : [];
-  const edges = sortEdgesByOrder(
+  allocKey: () => number,
+): WorkflowGraphDraftState {
+  const rawNodes = Array.isArray(workflow?.nodes) ? workflow.nodes : [];
+  if (rawNodes.length === 0) {
+    return createMinimalGraphDraft(allocKey);
+  }
+
+  const rawEdges = sortEdgesByOrder(
     Array.isArray(workflow?.edges) ? workflow.edges : [],
   );
-  const loopGroups: readonly WorkflowLoopGroup[] = Array.isArray(
+  const rawGroups: readonly WorkflowLoopGroup[] = Array.isArray(
     workflow?.loop_groups,
   )
     ? workflow.loop_groups
     : [];
-  const byKey = new Map(nodes.map((n) => [n.node_key, n]));
-  const loopGroupByEntry = new Map(
-    loopGroups.map((g) => [g.entry_node_key, g]),
-  );
 
-  const mainNodes = collectMainChainNodes(nodes, edges);
-  return mainNodes.map((node) => {
-    const draft = deserializeNode(node);
-
-    if (isScriptType(draft.stepType)) {
-      const loopGroup = loopGroupByEntry.get(node.node_key);
-      if (loopGroup) {
-        const failureNodes = collectBranchNodes(
-          edges,
-          byKey,
-          node.node_key,
-          WORKFLOW_NODE_EVENT.FAILED,
-          node.node_key,
-        );
-        (
-          draft as { failureSubWorkflow: WorkflowStepDraft[] }
-        ).failureSubWorkflow = failureNodes.map(deserializeNode);
-        (draft as { retryLimit: number | string | null }).retryLimit =
-          loopGroup.iteration_limit;
-      }
-    }
-
-    if (draft.stepType === WORKFLOW_GRAPH_NODE_TYPE.CREATE_PULL_REQUEST) {
-      draft.reviewSubWorkflow = collectBranchNodes(
-        edges,
-        byKey,
-        node.node_key,
-        WORKFLOW_NODE_EVENT.CODE_REVIEW_ASSIGNED,
-      ).map(deserializeNode);
-      draft.conflictSubWorkflow = collectBranchNodes(
-        edges,
-        byKey,
-        node.node_key,
-        WORKFLOW_NODE_EVENT.PR_CONFLICT,
-      ).map(deserializeNode);
-      draft.mergedSubWorkflow = collectBranchNodes(
-        edges,
-        byKey,
-        node.node_key,
-        WORKFLOW_NODE_EVENT.MERGED,
-      ).map(deserializeNode);
-      const afNodes = collectBranchNodes(
-        edges,
-        byKey,
-        node.node_key,
-        WORKFLOW_NODE_EVENT.PR_ACTION_FAILED,
-      );
-      if (afNodes.length > 0) {
-        draft.actionFailureSubWorkflow = {
-          watchedWorkflows: [],
-          autoRetry: false,
-          steps: afNodes.map(deserializeNode),
-        };
-      }
-    }
-
-    return draft;
+  const nodes: WorkflowGraphNodeDraft[] = rawNodes.map((node) => {
+    const isTerminal =
+      node.node_type === WORKFLOW_GRAPH_NODE_TYPE.START ||
+      node.node_type === WORKFLOW_GRAPH_NODE_TYPE.END;
+    const step = isTerminal ? null : deserializeNode(node);
+    return {
+      localKey: step?.localKey ?? allocKey(),
+      nodeKey: node.node_key,
+      nodeType: node.node_type,
+      label: node.label ?? "",
+      loopGroupKey: node.loop_group_key ?? null,
+      step,
+    };
   });
+
+  const edges: WorkflowGraphEdgeDraft[] = rawEdges.map((edge) => ({
+    localKey: allocKey(),
+    sourceNodeKey: edge.source_node_key,
+    event: edge.event,
+    targetNodeKey: edge.target_node_key,
+  }));
+
+  const loopGroups: WorkflowLoopGroupDraft[] = rawGroups.map((group) => ({
+    localKey: allocKey(),
+    groupKey: group.group_key,
+    label: group.label ?? "",
+    iterationLimit: group.iteration_limit,
+    entryNodeKey: group.entry_node_key,
+  }));
+
+  return { nodes, edges, loopGroups };
 }

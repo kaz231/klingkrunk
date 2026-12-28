@@ -6,7 +6,7 @@ import {
 } from "./helpers/fixtures.js";
 
 test.describe("F14 — PR Merged Sub-Workflows", () => {
-  test("configures, reorders, saves, and removes a merged sub-workflow on a PR step", async ({
+  test("configures, saves, and removes merged event branches on a PR node", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
@@ -18,43 +18,20 @@ test.describe("F14 — PR Merged Sub-Workflows", () => {
 
     await app.workflows.nameInput.fill("PR Merged Flow");
 
-    // github_mcp must NOT expose attach:merged_sub_workflow
+    // github_mcp must NOT expose merged event
     await app.workflows.addStep("github_mcp");
     await app.workflows.openAddStepDialog(0);
-    await expect(
-      app.workflows.addDialogOption("attach:merged_sub_workflow"),
-    ).toHaveCount(0);
+    await expect(app.workflows.addDialogEvent("merged")).toHaveCount(0);
     await app.page.getByRole("button", { name: "Cancel" }).click();
 
-    // create_pull_request MUST expose attach:merged_sub_workflow
+    // create_pull_request MUST expose merged event; attach Slack Notification branch
     await app.workflows.addStep("create_pull_request");
-    await app.workflows.attachToStep(1, "attach:merged_sub_workflow");
-    await expect(app.workflows.mergedTriggerNodes).toHaveCount(1);
-
-    // Merged sub-workflow dialog limits steps to issue_update, slack_notification, script, ai_agent
-    await app.workflows.openAddMergedDialog();
-    await expect(
-      app.workflows.addDialogOption("step:issue_update"),
-    ).toHaveCount(1);
-    await expect(
-      app.workflows.addDialogOption("step:slack_notification"),
-    ).toHaveCount(1);
-    await expect(app.workflows.addDialogOption("step:script")).toHaveCount(1);
-    await expect(app.workflows.addDialogOption("step:ai_agent")).toHaveCount(1);
-    await expect(
-      app.workflows.addDialogOption("step:create_pull_request"),
-    ).toHaveCount(0);
-    await expect(app.workflows.addDialogOption("step:commit_push")).toHaveCount(
-      0,
-    );
-    await expect(app.workflows.addDialogOption("step:github_mcp")).toHaveCount(
-      0,
-    );
-    await app.page.getByRole("button", { name: "Cancel" }).click();
-
-    // Add Slack Notification step and verify sub-workflow blackboard includes workflow, task, parent step, and merged event
-    await app.workflows.addMergedStep("slack_notification");
-    await expect(app.workflows.mergedStepNodes).toHaveCount(1);
+    await app.workflows.addBranchFromStep(1, {
+      event: "merged",
+      stepType: "slack_notification",
+      mode: "parallel",
+    });
+    await expect(app.workflows.stepNodes).toHaveCount(3);
     await app.workflows.openAddContext();
     await expect(app.workflows.blackboardBranch("workflow")).toBeVisible();
     await expect(app.workflows.blackboardBranch("task")).toBeVisible();
@@ -91,15 +68,16 @@ test.describe("F14 — PR Merged Sub-Workflows", () => {
       app.workflows.drawer.getByTestId("unresolved-placeholder-warning"),
     ).toHaveCount(0);
 
-    // Add Script step and reorder it above Slack Notification
-    await app.workflows.addMergedStep("script");
-    await expect(app.workflows.mergedStepNodes).toHaveCount(2);
+    // Attach a second parallel Script branch on the same merged event
+    await app.workflows.addBranchFromStep(1, {
+      event: "merged",
+      stepType: "script",
+      mode: "parallel",
+    });
+    await expect(app.workflows.stepNodes).toHaveCount(4);
     await app.workflows.drawer
       .getByLabel("Command")
-      .fill("echo merged {pr_title}");
-    await app.workflows.drawer
-      .getByRole("button", { name: "Move step up" })
-      .click();
+      .fill("echo merged {steps.pr_merged_event.pr_title}");
 
     await app.workflows.createWorkflow();
     await expect(app.workflows.savedBanner).toBeVisible();
@@ -107,23 +85,12 @@ test.describe("F14 — PR Merged Sub-Workflows", () => {
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
     const { nodes, edges } = createCalls[0].args;
-    const mergedEdge1 = edges.find(
-      (e) => e.source_node_key === "step_2" && e.event === "merged",
+    const stepNodes = nodes.filter(
+      (n) => n.node_type !== "start" && n.node_type !== "end",
     );
-    const mergedEdge2 = edges.find(
-      (e) =>
-        e.source_node_key === mergedEdge1?.target_node_key &&
-        e.event === "completed",
-    );
-    expect(
-      nodes.find((n) => n.node_key === mergedEdge1?.target_node_key),
-    ).toMatchObject({
-      node_type: "script",
-      command: "echo merged {pr_title}",
-    });
-    expect(
-      nodes.find((n) => n.node_key === mergedEdge2?.target_node_key),
-    ).toMatchObject({
+    const mergedEdges = edges.filter((e) => e.event === "merged");
+    expect(mergedEdges).toHaveLength(2);
+    expect(stepNodes[2]).toMatchObject({
       node_type: "slack_notification",
       slack_notification: {
         channel_id: "C-RELEASES",
@@ -131,21 +98,21 @@ test.describe("F14 — PR Merged Sub-Workflows", () => {
           "PR {steps.pr_merged_event.pr_title} merged ({steps.pr_merged_event.source_branch} -> {steps.pr_merged_event.target_branch})",
       },
     });
+    expect(stepNodes[3]).toMatchObject({
+      node_type: "script",
+      command: "echo merged {steps.pr_merged_event.pr_title}",
+    });
 
-    // Remove a single merged sub-workflow step
-    await app.workflows.openMergedStepConfig(0);
+    // Remove both merged branch nodes and verify update clears merged edges
+    await app.workflows.openStepConfig(3);
     await app.workflows.drawer
       .getByRole("button", { name: "Remove step" })
       .click();
-    await expect(app.workflows.mergedStepNodes).toHaveCount(1);
-
-    // Remove the merged sub-workflow and verify update clears it
-    await app.workflows.openMergedTriggerConfig(0);
+    await app.workflows.openStepConfig(2);
     await app.workflows.drawer
-      .getByRole("button", { name: "Remove Sub-Workflow" })
+      .getByRole("button", { name: "Remove step" })
       .click();
-    await expect(app.workflows.mergedTriggerNodes).toHaveCount(0);
-    await expect(app.workflows.mergedStepNodes).toHaveCount(0);
+    await expect(app.workflows.stepNodes).toHaveCount(2);
 
     await app.workflows.saveChanges();
     await expect(app.workflows.savedBanner).toBeVisible();

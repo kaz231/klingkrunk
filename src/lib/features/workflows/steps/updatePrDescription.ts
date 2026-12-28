@@ -17,8 +17,6 @@ function isValid(step: WorkflowStepAny): boolean {
 
 export const updatePrDescriptionStep: StepDefinition = Object.freeze({
   stepType: WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
-  allowInMainWorkflow: false,
-  allowInReviewSubWorkflow: true,
   catalog: Object.freeze({
     label: "Update PR Description",
     description:

@@ -270,17 +270,37 @@ export interface IssueUpdateDraft {
   statusCondition: string;
 }
 
-export interface ManualSubWorkflowDraft {
+export interface WorkflowGraphNodeDraft {
   localKey: number;
-  id: string;
-  name: string;
-  steps: WorkflowStepDraft[];
+  nodeKey: string;
+  nodeType: WorkflowGraphNodeType;
+  label: string;
+  loopGroupKey: string | null;
+  step: WorkflowStepDraft | null;
 }
 
-export interface ActionFailureSubWorkflowDraft {
-  watchedWorkflows: string[];
-  autoRetry: boolean;
-  steps: WorkflowStepDraft[];
+export interface WorkflowGraphEdgeDraft {
+  localKey: number;
+  sourceNodeKey: string;
+  event: WorkflowNodeEvent;
+  targetNodeKey: string;
+}
+
+export interface WorkflowLoopGroupDraft {
+  localKey: number;
+  groupKey: string;
+  label: string;
+  iterationLimit: number | string;
+  entryNodeKey: string;
+}
+
+export interface WorkflowValidationIssue {
+  kind: WorkflowValidationErrorKind;
+  message: string;
+  field?: string;
+  nodeKey?: string;
+  groupKey?: string;
+  edgeLocalKey?: number;
 }
 
 export interface WorkflowStepDraftBase {
@@ -295,8 +315,6 @@ export interface WorkflowStepDraftBase {
 export interface ScriptStepDraft extends WorkflowStepDraftBase {
   stepType: "script";
   retryLimit: number | string | null;
-  failureSubWorkflow: WorkflowStepDraft[];
-  failureSubWorkflowEnabled?: boolean;
 }
 
 export interface AiAgentStepDraft extends WorkflowStepDraftBase {
@@ -349,14 +367,6 @@ export interface CreatePrStepDraft extends WorkflowStepDraftBase {
   effort: string;
   baseBranch: string;
   draft: boolean;
-  reviewSubWorkflow: WorkflowStepDraft[];
-  reviewSubWorkflowEnabled?: boolean;
-  manualSubWorkflows: ManualSubWorkflowDraft[];
-  conflictSubWorkflow: WorkflowStepDraft[];
-  conflictSubWorkflowEnabled?: boolean;
-  mergedSubWorkflow: WorkflowStepDraft[];
-  mergedSubWorkflowEnabled?: boolean;
-  actionFailureSubWorkflow: ActionFailureSubWorkflowDraft | null;
 }
 
 export interface UpdatePrDescriptionStepDraft extends WorkflowStepDraftBase {
@@ -389,8 +399,6 @@ export interface JsScriptStepDraft extends WorkflowStepDraftBase {
   script: string;
   args: string;
   retryLimit: number | string | null;
-  failureSubWorkflow: WorkflowStepDraft[];
-  failureSubWorkflowEnabled?: boolean;
 }
 
 export interface JsInstallStepDraft extends WorkflowStepDraftBase {
@@ -406,8 +414,6 @@ export interface MakefileStepDraft extends WorkflowStepDraftBase {
   target: string;
   args: string;
   retryLimit: number | string | null;
-  failureSubWorkflow: WorkflowStepDraft[];
-  failureSubWorkflowEnabled?: boolean;
 }
 
 export type WorkflowStepDraft =
@@ -423,19 +429,6 @@ export type WorkflowStepDraft =
   | JsInstallStepDraft
   | MakefileStepDraft;
 
-export interface ManualSubWorkflowAny {
-  localKey?: number;
-  id?: string;
-  name?: string;
-  steps?: WorkflowStepAny[];
-}
-
-export interface ActionFailureSubWorkflowAny {
-  watchedWorkflows?: string[];
-  autoRetry?: boolean;
-  steps?: WorkflowStepAny[];
-}
-
 export type WorkflowStepAny = {
   localKey?: number;
   stepType: string;
@@ -444,8 +437,6 @@ export type WorkflowStepAny = {
   slackNotification?: SlackNotificationDraft | null;
   issueUpdate?: IssueUpdateDraft | null;
   retryLimit?: number | string | null;
-  failureSubWorkflow?: WorkflowStepAny[];
-  failureSubWorkflowEnabled?: boolean;
   agent?: string | null;
   model?: string | null;
   effort?: string | null;
@@ -474,14 +465,6 @@ export type WorkflowStepAny = {
   templatePath?: string | null;
   customTemplate?: string | null;
   baseBranch?: string | null;
-  reviewSubWorkflow?: WorkflowStepAny[];
-  reviewSubWorkflowEnabled?: boolean;
-  manualSubWorkflows?: ManualSubWorkflowAny[];
-  conflictSubWorkflow?: WorkflowStepAny[];
-  conflictSubWorkflowEnabled?: boolean;
-  mergedSubWorkflow?: WorkflowStepAny[];
-  mergedSubWorkflowEnabled?: boolean;
-  actionFailureSubWorkflow?: ActionFailureSubWorkflowAny | null;
   packageManager?: string | null;
   cwd?: string | null;
   script?: string | null;
@@ -506,7 +489,9 @@ export interface WorkflowFormState {
   isDefault: boolean;
   branchTemplate: string;
   baseBranch: string;
-  steps: WorkflowStepDraft[];
+  nodes: WorkflowGraphNodeDraft[];
+  edges: WorkflowGraphEdgeDraft[];
+  loopGroups: WorkflowLoopGroupDraft[];
 }
 
 export interface WorkflowFormLike {
@@ -514,7 +499,9 @@ export interface WorkflowFormLike {
   isDefault?: boolean;
   branchTemplate?: string;
   baseBranch?: string;
-  steps?: readonly WorkflowStepAny[];
+  nodes?: readonly WorkflowGraphNodeDraft[];
+  edges?: readonly WorkflowGraphEdgeDraft[];
+  loopGroups?: readonly WorkflowLoopGroupDraft[];
 }
 
 export interface WorkflowProjectContext {
@@ -527,7 +514,6 @@ export interface WorkflowProjectContext {
 export interface WorkflowStepContext {
   localKey?: number;
   retryLimit?: number | string | null;
-  failureSubWorkflow?: WorkflowStepDraft[];
   detectedAgents?: DetectedCodingAgent[];
   llmModels?: LlmModelInfo[];
   agentModels?: DynamicModelsByAgent;
@@ -562,12 +548,8 @@ export interface WorkflowStepSummary {
   isGo?: boolean;
 }
 
-export type WorkflowAddTarget =
-  | { kind: "main_end" }
-  | { kind: "step"; stepLocalKey: number; stepIndex?: number }
-  | { kind: "review_end"; parentLocalKey: number }
-  | { kind: "conflict_end"; parentLocalKey: number }
-  | { kind: "merged_end"; parentLocalKey: number }
-  | { kind: "action_failure_end"; parentLocalKey: number }
-  | { kind: "manual_end"; parentLocalKey: number; manualLocalKey: number }
-  | { kind: "failure_end"; parentLocalKey: number };
+export type WorkflowAddTarget = {
+  sourceNodeKey: string;
+  defaultEvent?: WorkflowNodeEvent;
+  loopGroupKey?: string | null;
+};

@@ -553,7 +553,6 @@ function convertLegacyStepsToGraph(workflowId, rawSteps = []) {
 export function createWorkflow(overrides = {}) {
   const workflowId = overrides.id ?? 1;
   const projectId = overrides.project_id ?? 1;
-  const { steps: overrideSteps, ...restOverrides } = overrides;
   const defaultSteps = [
     {
       id: 101,
@@ -717,14 +716,15 @@ export function createWorkflow(overrides = {}) {
     },
   ];
 
-  const graph =
-    restOverrides.nodes !== undefined
-      ? {
-          nodes: restOverrides.nodes,
-          edges: restOverrides.edges ?? [],
-          loop_groups: restOverrides.loop_groups ?? [],
-        }
-      : convertLegacyStepsToGraph(workflowId, overrideSteps ?? defaultSteps);
+  const { steps: overrideSteps, ...restOverrides } = overrides;
+
+  const graph = Array.isArray(restOverrides.nodes)
+    ? {
+        nodes: restOverrides.nodes,
+        edges: restOverrides.edges ?? [],
+        loop_groups: restOverrides.loop_groups ?? [],
+      }
+    : convertLegacyStepsToGraph(workflowId, overrideSteps ?? defaultSteps);
 
   return {
     id: workflowId,

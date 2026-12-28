@@ -8,6 +8,7 @@ const STEP_LABEL_TO_TYPE = Object.freeze({
   "Add Create Pull Request Step": "create_pull_request",
   "Update PR Description": "update_pr_description",
   "Issue Update": "issue_update",
+  "Slack Notification": "slack_notification",
   "Install pnpm dependencies": "js_install",
   "Install npm dependencies": "js_install",
   "Run pnpm script": "js_script",
@@ -24,6 +25,7 @@ function resolveStepType(stepTypeOrLabel) {
   if (src.includes("Create Pull Request")) return "create_pull_request";
   if (src.includes("Update PR Description")) return "update_pr_description";
   if (src.includes("Issue Update")) return "issue_update";
+  if (src.includes("Slack")) return "slack_notification";
   if (src.includes("AI Agent")) return "ai_agent";
   if (src.includes("Commit")) return "commit_push";
   if (src.includes("Install")) return "js_install";
@@ -56,45 +58,21 @@ export class ProjectWorkflowsView {
     this.branchPreview = page.getByTestId("branch-preview");
     this.baseBranchSelect = page.getByLabel(/Base Branch/);
     this.errorBanner = page.getByTestId("workflow-error-banner");
+    this.validationError = page.getByTestId("workflow-validation-error");
     this.savedBanner = page.getByText("Workflow saved.");
     this.workflowActionsMenu = page.getByTestId("workflow-actions-menu");
     this.duplicateMenuItem = page.getByRole("menuitem", { name: "Duplicate" });
 
-    // Flow canvas, nodes, drawer, and add dialog
+    // Unified flow canvas, nodes, edges, drawer, and add dialog
     this.canvas = page.getByTestId("workflow-flow-canvas");
-    this.worktreeNode = page.getByTestId("workflow-worktree-node");
+    this.startNode = page.getByTestId("workflow-start-node");
     this.stepNodes = page.getByTestId("workflow-step-node");
-    this.slackNodes = page.getByTestId("workflow-slack-node");
-    this.issueUpdateNodes = page.getByTestId("workflow-issue-update-node");
-    this.reviewTriggerNodes = page.getByTestId("workflow-review-trigger-node");
-    this.reviewStepNodes = page.getByTestId("workflow-review-step-node");
-    this.conflictTriggerNodes = page.getByTestId(
-      "workflow-conflict-trigger-node",
-    );
-    this.conflictStepNodes = page.getByTestId("workflow-conflict-step-node");
-    this.mergedTriggerNodes = page.getByTestId("workflow-merged-trigger-node");
-    this.mergedStepNodes = page.getByTestId("workflow-merged-step-node");
-    this.actionFailureTriggerNodes = page.getByTestId(
-      "workflow-action-failure-trigger-node",
-    );
-    this.actionFailureStepNodes = page.getByTestId(
-      "workflow-action-failure-step-node",
-    );
-    this.manualTriggerNodes = page.getByTestId("workflow-manual-trigger-node");
-    this.failureTriggerNodes = page.getByTestId(
-      "workflow-failure-trigger-node",
-    );
-    this.failureStepNodes = page.getByTestId("workflow-failure-step-node");
-    this.addMainButton = page.getByTestId("workflow-add-node-main");
+    this.endNodes = page.getByTestId("workflow-end-node");
+    this.loopGroupNodes = page.getByTestId("workflow-loop-group-node");
+    this.edgeLabels = page.getByTestId("workflow-edge-label");
+    this.addStartButton = page.getByTestId("workflow-add-node-start");
     this.addStepButtons = page.getByTestId("workflow-add-node-step");
-    this.addReviewButtons = page.getByTestId("workflow-add-node-review");
-    this.addConflictButtons = page.getByTestId("workflow-add-node-conflict");
-    this.addMergedButtons = page.getByTestId("workflow-add-node-merged");
-    this.addActionFailureButtons = page.getByTestId(
-      "workflow-add-node-action-failure",
-    );
-    this.addManualButtons = page.getByTestId("workflow-add-node-manual");
-    this.addFailureButtons = page.getByTestId("workflow-add-node-failure");
+    this.newLoopGroupButton = page.getByTestId("canvas-new-loop-group-button");
     this.drawer = page.getByTestId("workflow-config-drawer");
     this.closeDrawerButton = page.getByRole("button", {
       name: "Close configuration drawer",
@@ -184,16 +162,16 @@ export class ProjectWorkflowsView {
   }
 
   nodeButton(locator) {
-    return locator.locator('[role="button"][tabindex="0"]');
+    return locator.locator('[role="button"][tabindex="0"]').first();
   }
 
   async waitForCanvasSettled() {
     await waitForSideDrawerSettled(this.drawer);
   }
 
-  async openWorktreeConfig() {
+  async openStartConfig() {
     await this.waitForCanvasSettled();
-    await this.nodeButton(this.worktreeNode).click();
+    await this.nodeButton(this.startNode).click();
   }
 
   async openStepConfig(index = 0) {
@@ -201,52 +179,43 @@ export class ProjectWorkflowsView {
     await this.nodeButton(this.stepNodes.nth(index)).click();
   }
 
-  async openSlackConfig(index = 0) {
+  async openEndConfig(index = 0) {
     await this.waitForCanvasSettled();
-    await this.nodeButton(this.slackNodes.nth(index)).click();
+    await this.nodeButton(this.endNodes.nth(index)).click();
   }
 
-  async openIssueUpdateConfig(index = 0) {
+  async openLoopGroupConfig(index = 0) {
     await this.waitForCanvasSettled();
-    await this.nodeButton(this.issueUpdateNodes.nth(index)).click();
+    await this.loopGroupNodes
+      .nth(index)
+      .getByTestId("workflow-loop-group-header")
+      .click();
   }
 
-  async openReviewTriggerConfig(index = 0) {
+  async openEdgeConfig(index = 0) {
     await this.waitForCanvasSettled();
-    await this.nodeButton(this.reviewTriggerNodes.nth(index)).click();
-  }
-
-  async openReviewStepConfig(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.nodeButton(this.reviewStepNodes.nth(index)).click();
-  }
-
-  async openManualTriggerConfig(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.nodeButton(this.manualTriggerNodes.nth(index)).click();
-  }
-
-  async openFailureTriggerConfig(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.nodeButton(this.failureTriggerNodes.nth(index)).click();
-  }
-
-  async openFailureStepConfig(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.nodeButton(this.failureStepNodes.nth(index)).click();
+    await this.edgeLabels.nth(index).click();
   }
 
   async closeDrawer() {
     await this.closeDrawerButton.click();
   }
 
+  addDialogEvent(event) {
+    return this.addDialog.getByTestId(`add-dialog-event-${event}`);
+  }
+
   addDialogOption(optionId) {
     return this.addDialog.getByTestId(`add-node-option-${optionId}`);
   }
 
-  async openAddMainDialog() {
+  addBranchMode(mode) {
+    return this.addDialog.getByTestId(`add-branch-mode-${mode}`);
+  }
+
+  async openAddStartDialog() {
     await this.waitForCanvasSettled();
-    await this.addMainButton.click();
+    await this.addStartButton.click();
   }
 
   async openAddStepDialog(stepIndex = 0) {
@@ -254,108 +223,56 @@ export class ProjectWorkflowsView {
     await this.addStepButtons.nth(stepIndex).click();
   }
 
-  async openConflictTriggerConfig(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.nodeButton(this.conflictTriggerNodes.nth(index)).click();
-  }
-
-  async openConflictStepConfig(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.nodeButton(this.conflictStepNodes.nth(index)).click();
-  }
-
-  async openAddConflictDialog(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.addConflictButtons.nth(index).click();
-  }
-
-  async addConflictStep(stepType, index = 0) {
-    await this.openAddConflictDialog(index);
-    await this.addDialogOption(`step:${stepType}`).click();
-    await this.confirmAddButton.click();
-  }
-
-  async openMergedTriggerConfig(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.nodeButton(this.mergedTriggerNodes.nth(index)).click();
-  }
-
-  async openMergedStepConfig(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.nodeButton(this.mergedStepNodes.nth(index)).click();
-  }
-
-  async openAddMergedDialog(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.addMergedButtons.nth(index).click();
-  }
-
-  async addMergedStep(stepType, index = 0) {
-    await this.openAddMergedDialog(index);
-    await this.addDialogOption(`step:${stepType}`).click();
-    await this.confirmAddButton.click();
-  }
-
-  async openActionFailureTriggerConfig(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.nodeButton(this.actionFailureTriggerNodes.nth(index)).click();
-  }
-
-  async openActionFailureStepConfig(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.nodeButton(this.actionFailureStepNodes.nth(index)).click();
-  }
-
-  async openAddActionFailureDialog(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.addActionFailureButtons.nth(index).click();
-  }
-
-  async addActionFailureStep(stepType, index = 0) {
-    await this.openAddActionFailureDialog(index);
-    await this.addDialogOption(`step:${stepType}`).click();
-    await this.confirmAddButton.click();
-  }
-
-  async openAddReviewDialog(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.addReviewButtons.nth(index).click();
-  }
-
-  async openAddManualDialog(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.addManualButtons.nth(index).click();
-  }
-
-  async openAddFailureDialog(index = 0) {
-    await this.waitForCanvasSettled();
-    await this.addFailureButtons.nth(index).click();
-  }
-
   async confirmAddOption(optionId) {
     await this.addDialogOption(optionId).click();
     await this.confirmAddButton.click();
   }
 
-  async addStep(stepTypeOrLabel) {
+  async addStep(stepTypeOrLabel, { event = "completed", mode = null } = {}) {
     const stepType = resolveStepType(stepTypeOrLabel);
-    await this.openAddMainDialog();
-    await this.confirmAddOption(`step:${stepType}`);
+    const stepCount = await this.stepNodes.count();
+    if (stepCount === 0) {
+      await this.openAddStartDialog();
+    } else {
+      await this.openAddStepDialog(stepCount - 1);
+    }
+    await this.addDialogEvent(event).click();
+    await this.addDialogOption(`step:${stepType}`).click();
+    if (mode) {
+      await this.addBranchMode(mode).click();
+    }
+    await this.confirmAddButton.click();
   }
 
-  async attachToStep(stepIndex, attachmentOptionId) {
+  async addBranchFromStep(
+    stepIndex,
+    {
+      event = "completed",
+      stepType = null,
+      endLabel = null,
+      existingNodeKey = null,
+      mode = "parallel",
+    } = {},
+  ) {
     await this.openAddStepDialog(stepIndex);
-    await this.confirmAddOption(attachmentOptionId);
-  }
-
-  async addSubWorkflowStep(stepType, index = 0) {
-    await this.openAddReviewDialog(index);
-    await this.confirmAddOption(`step:${stepType}`);
-  }
-
-  async addFailureSubWorkflowStep(stepType, index = 0) {
-    await this.openAddFailureDialog(index);
-    await this.confirmAddOption(`step:${stepType}`);
+    await this.addDialogEvent(event).click();
+    if (stepType) {
+      await this.addDialogOption(`step:${stepType}`).click();
+      if (mode) {
+        const modeBtn = this.addBranchMode(mode);
+        if ((await modeBtn.count()) > 0) {
+          await modeBtn.click();
+        }
+      }
+    } else if (existingNodeKey) {
+      await this.addDialogOption(`existing:${existingNodeKey}`).click();
+    } else {
+      await this.addDialogOption("end").click();
+      if (endLabel !== null) {
+        await this.addDialog.getByTestId("add-end-label-input").fill(endLabel);
+      }
+    }
+    await this.confirmAddButton.click();
   }
 
   async selectWorkflow(namePattern) {

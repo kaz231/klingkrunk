@@ -14,7 +14,6 @@ function isValid(step: WorkflowStepAny): boolean {
 
 export const githubMcpStep: StepDefinition = Object.freeze({
   stepType: WORKFLOW_STEP_TYPE.GITHUB_MCP,
-  allowInReviewSubWorkflow: true,
   catalog: Object.freeze({
     label: "GitHub MCP",
     description: "Call a GitHub MCP tool with issue or PR parameters.",

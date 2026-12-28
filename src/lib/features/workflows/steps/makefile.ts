@@ -17,7 +17,6 @@ function isValid(step: WorkflowStepAny): boolean {
 
 export const makefileStep: StepDefinition = Object.freeze({
   stepType: WORKFLOW_STEP_TYPE.MAKEFILE,
-  allowInReviewSubWorkflow: true,
   isGo: true,
   addDescription: "Run a Makefile target in the worktree.",
   badgeVariant: BADGE_VARIANT.INFO,

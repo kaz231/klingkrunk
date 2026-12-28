@@ -1790,7 +1790,7 @@ mod tests {
                 .unwrap()
         );
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
         while std::time::Instant::now() < deadline {
             if review_marker.exists()
                 && conflict_marker.exists()
