@@ -1,6 +1,6 @@
 use super::tasks::{
-    build_workflow_execution_steps, create_task_core, ensure_tasks_worktrees_clean,
-    persist_created_task_tx, remove_task_worktree_if_present,
+    create_task_core, ensure_tasks_worktrees_clean, persist_created_task_tx,
+    remove_task_worktree_if_present, workflow_has_executable_nodes,
 };
 use crate::app;
 use klingkrunk_core::db::DbState;
@@ -13,6 +13,7 @@ use klingkrunk_core::domains::pull_requests as pr_poller;
 use klingkrunk_core::domains::tasks::{self, NewTask, Task};
 use klingkrunk_core::domains::workflows;
 use klingkrunk_core::http::HttpClientState;
+#[cfg(test)]
 use klingkrunk_core::workflow_runner;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
@@ -201,7 +202,7 @@ pub(crate) fn on_task_workflow_sequence_finished(
 
 struct PreparedSubtaskSpawn {
     task: Task,
-    exec_steps: Vec<workflow_runner::WorkflowExecutionStep>,
+    workflow: workflows::Workflow,
     orchestrator: Orchestrator,
 }
 
@@ -442,10 +443,9 @@ where
         }
     };
 
-    let exec_steps = build_workflow_execution_steps(workflow);
     SpawnSubtaskPrepOutcome::Spawned(Box::new(PreparedSubtaskSpawn {
         task,
-        exec_steps,
+        workflow,
         orchestrator: updated_orch,
     }))
 }
@@ -583,7 +583,7 @@ async fn spawn_claimed_subtask(app: tauri::AppHandle, guard: InFlightSubtaskGuar
 
     let PreparedSubtaskSpawn {
         task,
-        exec_steps,
+        workflow,
         orchestrator: updated_orch,
     } = match outcome {
         SpawnSubtaskPrepOutcome::NothingPending => return false,
@@ -602,7 +602,7 @@ async fn spawn_claimed_subtask(app: tauri::AppHandle, guard: InFlightSubtaskGuar
     let _ = app.emit("task-created", &task);
     emit_orchestrator_updated(&app, &updated_orch);
 
-    if exec_steps.is_empty() {
+    if !workflow_has_executable_nodes(&workflow) {
         if let Some(updated) = pause_subtask_on_spawn_error(
             db_state.inner(),
             "spawn_next_orchestrator_subtask::empty_steps",
@@ -618,7 +618,7 @@ async fn spawn_claimed_subtask(app: tauri::AppHandle, guard: InFlightSubtaskGuar
     }
 
     if let Err(err) =
-        app::adapters::start_workflow_steps(app.clone(), task.id, task.worktree_path, exec_steps)
+        app::adapters::start_workflow_graph(app.clone(), task.id, task.worktree_path, workflow)
         && let Some(updated) = pause_subtask_on_spawn_error(
             db_state.inner(),
             "spawn_next_orchestrator_subtask::start_err",

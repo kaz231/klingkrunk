@@ -4182,3 +4182,296 @@ fn orchestrator_parallel_stacked_prs_5_limit_pr_advancement_and_failure_isolatio
         );
     }
 }
+
+#[test]
+fn runtime_workflow_graph_execution_covers_events_fan_out_loop_groups_and_multiple_ends() {
+    use klingkrunk_core::domains::workflows::{
+        AiAgentConfig, STEP_TYPE_AI_AGENT, WorkflowEdgeInput, WorkflowGraphInput,
+        WorkflowLoopGroupInput, WorkflowNodeEvent, WorkflowNodeInput, create_workflow,
+        get_workflow,
+    };
+    use klingkrunk_core::workflow_runner::WorkflowGraphNodeEvent;
+    use std::os::unix::fs::PermissionsExt;
+
+    enable_hermetic_git_for_process();
+    let tmp = tempdir().unwrap();
+    let repo_dir = tmp.path().join("graph-runtime-repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    git_hermetic(&repo_dir, &["init", "-b", "main"]);
+    git_hermetic(&repo_dir, &["config", "user.name", "Tester"]);
+    git_hermetic(&repo_dir, &["config", "user.email", "tester@example.com"]);
+    fs::write(repo_dir.join("README.md"), "# Graph Runtime Test\n").unwrap();
+    git_hermetic(&repo_dir, &["add", "."]);
+    git_hermetic(&repo_dir, &["commit", "-m", "init"]);
+
+    let fake_claude = tmp.path().join("fake_claude");
+    let mode_file = tmp.path().join("mode.txt");
+    fs::write(
+        &fake_claude,
+        format!(
+            "#!/bin/sh\n\
+             MODE=$(cat '{}')\n\
+             if [ \"$MODE\" = \"modify\" ]; then\n\
+               echo 'agent edit' >> README.md\n\
+             fi\n\
+             printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Done\\n<EXIT_ENVELOPE>{{\\\"requires_approval\\\":\\\"no\\\",\\\"approval_request\\\":\\\"\\\",\\\"summary\\\":\\\"Done\\\",\\\"code_was_modified\\\":\\\"yes\\\"}}</EXIT_ENVELOPE>\"}}'\n",
+            mode_file.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
+
+    struct GraphHooks {
+        bin: PathBuf,
+    }
+    impl ClaudeHooksPreparer for GraphHooks {
+        fn prepare_claude_hooks(&self, _t: i64, _s: &str) -> (u16, Option<PathBuf>) {
+            (0, None)
+        }
+        fn collect_worktree_transcripts(
+            &self,
+            _t: i64,
+            _s: &str,
+            _w: &str,
+            _since: std::time::SystemTime,
+        ) -> Vec<klingkrunk_core::domains::telemetry::CollectedWorktreeTranscript> {
+            Vec::new()
+        }
+        fn resolve_agent_binary(&self, agent: &str) -> Option<PathBuf> {
+            (agent == "claude").then(|| self.bin.clone())
+        }
+    }
+
+    struct GraphSink {
+        events: Mutex<Vec<WorkflowGraphNodeEvent>>,
+        finished: mpsc::Sender<bool>,
+    }
+    impl WorkflowEventSink for GraphSink {
+        fn emit_step_updated(&self, _e: TaskStepUpdatedEvent) {}
+        fn emit_step_log(&self, _e: TaskStepLogEvent) {}
+        fn emit_telemetry_updated(&self, _t: StepTelemetry) {}
+        fn emit_task_pr_updated(&self, _e: TaskPrUpdatedEvent) {}
+        fn emit_agent_terminal(&self, _e: TaskAgentTerminalEvent) {}
+        fn on_graph_node_event(&self, event: WorkflowGraphNodeEvent) {
+            self.events.lock().unwrap().push(event);
+        }
+        fn on_workflow_sequence_finished(&self, _task_id: i64, succeeded: bool) {
+            let _ = self.finished.send(succeeded);
+        }
+    }
+
+    let conn = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
+    {
+        let g = conn.lock().unwrap();
+        init_schema(&g).unwrap();
+    }
+
+    let attempts_file = repo_dir.join("loop_attempts.txt");
+    let fanout_a = repo_dir.join("fanout_a.txt");
+    let fanout_b = repo_dir.join("fanout_b.txt");
+    let unchanged_marker = repo_dir.join("unchanged_done.txt");
+
+    let mut test_node = WorkflowNodeInput::script(
+        "test",
+        Some("Run Tests"),
+        format!(
+            "echo try >> '{}'; if [ \"$(wc -l < '{}')\" -lt 2 ]; then exit 1; fi",
+            attempts_file.display(),
+            attempts_file.display()
+        ),
+    );
+    test_node.loop_group_key = Some("repair_loop".to_string());
+    let mut fix_node = WorkflowNodeInput::script("fix", Some("Auto Fix"), "echo fixed");
+    fix_node.loop_group_key = Some("repair_loop".to_string());
+
+    let graph_input = WorkflowGraphInput {
+        nodes: vec![
+            WorkflowNodeInput::start("start"),
+            WorkflowNodeInput {
+                node_key: "agent".to_string(),
+                node_type: STEP_TYPE_AI_AGENT.to_string(),
+                label: Some("Implement".to_string()),
+                config: Some(AiAgentConfig {
+                    agent: "claude".to_string(),
+                    model: None,
+                    effort: None,
+                    permission_mode: "default".to_string(),
+                    sandbox: false,
+                    interactive: false,
+                    prompt: "Implement {task.key}".to_string(),
+                }),
+                ..WorkflowNodeInput::default()
+            },
+            test_node,
+            fix_node,
+            WorkflowNodeInput::script(
+                "fan_a",
+                Some("Fanout A"),
+                format!("echo a > '{}'", fanout_a.display()),
+            ),
+            WorkflowNodeInput::script(
+                "fan_b",
+                Some("Fanout B"),
+                format!("echo b > '{}'", fanout_b.display()),
+            ),
+            WorkflowNodeInput::script(
+                "unchanged",
+                Some("No Changes"),
+                format!("echo noop > '{}'", unchanged_marker.display()),
+            ),
+            WorkflowNodeInput::end("end_a", Some("End A")),
+            WorkflowNodeInput::end("end_b", Some("End B")),
+            WorkflowNodeInput::end("end_unchanged", Some("End Unchanged")),
+        ],
+        edges: vec![
+            WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "agent"),
+            WorkflowEdgeInput::new("agent", WorkflowNodeEvent::CodeModified, "test"),
+            WorkflowEdgeInput::new("agent", WorkflowNodeEvent::NotModified, "unchanged"),
+            WorkflowEdgeInput::new("test", WorkflowNodeEvent::Completed, "fan_a"),
+            WorkflowEdgeInput::new("test", WorkflowNodeEvent::Completed, "fan_b"),
+            WorkflowEdgeInput::new("test", WorkflowNodeEvent::Failed, "fix"),
+            WorkflowEdgeInput::new("fix", WorkflowNodeEvent::Completed, "test"),
+            WorkflowEdgeInput::new("fan_a", WorkflowNodeEvent::Completed, "end_a"),
+            WorkflowEdgeInput::new("fan_b", WorkflowNodeEvent::Completed, "end_b"),
+            WorkflowEdgeInput::new("unchanged", WorkflowNodeEvent::Completed, "end_unchanged"),
+        ],
+        loop_groups: vec![WorkflowLoopGroupInput {
+            group_key: "repair_loop".to_string(),
+            label: Some("Repair Loop".to_string()),
+            iteration_limit: 3,
+            entry_node_key: "test".to_string(),
+        }],
+    };
+
+    let (proj, wf, task_modified, task_unchanged) = {
+        let g = conn.lock().unwrap();
+        let proj = add_project(&g, repo_dir.to_str().unwrap()).unwrap();
+        let created_wf = create_workflow(
+            &g,
+            proj.id,
+            "Graph E2E",
+            true,
+            "feat/{key}",
+            Some("main"),
+            &graph_input,
+        )
+        .unwrap();
+        let loaded_wf = get_workflow(&g, created_wf.id).unwrap().unwrap();
+        let t1 = create_task(
+            &g,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#304-A",
+                issue_summary: "Modified branch + loop + fanout",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "wt-304-a",
+                worktree_path: repo_dir.to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        let t2 = create_task(
+            &g,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#304-B",
+                issue_summary: "Not modified branch",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "wt-304-b",
+                worktree_path: repo_dir.to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        (proj, loaded_wf, t1, t2)
+    };
+    let _ = proj;
+
+    let (fin_tx, fin_rx) = mpsc::channel();
+    let sink = Arc::new(GraphSink {
+        events: Mutex::new(Vec::new()),
+        finished: fin_tx,
+    });
+    let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
+    let flusher = Arc::new(StepLogFlusher::new(Arc::clone(&repo)));
+    let runner = WorkflowRunner {
+        repo,
+        events: Arc::clone(&sink) as Arc<dyn WorkflowEventSink>,
+        log_flusher: Some(Arc::clone(&flusher)),
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::new(NoopLlmCompleter),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::new(FailingSlackMcpBridge::new()),
+        hooks: Arc::new(GraphHooks { bin: fake_claude }),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
+    };
+
+    // Run 1: CodeModified -> Repair Loop (2 iterations) -> Fanout to fan_a + fan_b -> end_a + end_b.
+    fs::write(&mode_file, "modify").unwrap();
+    runner
+        .start_workflow_graph(
+            task_modified.id,
+            repo_dir.to_str().unwrap().to_string(),
+            wf.to_graph_input(),
+        )
+        .unwrap();
+    assert!(fin_rx.recv_timeout(Duration::from_secs(10)).unwrap());
+    flusher
+        .flush_task_and_run(task_modified.id, || Ok(()))
+        .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(&attempts_file).unwrap().lines().count(),
+        2
+    );
+    assert!(fanout_a.exists());
+    assert!(fanout_b.exists());
+    assert!(!unchanged_marker.exists());
+
+    // Run 2: NotModified -> routes to unchanged -> end_unchanged.
+    fs::write(&mode_file, "noop").unwrap();
+    runner
+        .start_workflow_graph(
+            task_unchanged.id,
+            repo_dir.to_str().unwrap().to_string(),
+            wf.to_graph_input(),
+        )
+        .unwrap();
+    assert!(fin_rx.recv_timeout(Duration::from_secs(10)).unwrap());
+    flusher.shutdown();
+
+    assert!(unchanged_marker.exists());
+    let events = sink.events.lock().unwrap();
+    assert!(events.iter().any(|e| {
+        e.task_id == task_modified.id
+            && e.source_key == "agent"
+            && e.event == WorkflowNodeEvent::CodeModified
+    }));
+    assert!(events.iter().any(|e| {
+        e.task_id == task_modified.id
+            && e.is_loop_group
+            && e.source_key == "repair_loop"
+            && e.event == WorkflowNodeEvent::Completed
+    }));
+    assert!(events.iter().any(|e| {
+        e.task_id == task_unchanged.id
+            && e.source_key == "agent"
+            && e.event == WorkflowNodeEvent::NotModified
+    }));
+}

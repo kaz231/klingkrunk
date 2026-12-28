@@ -724,6 +724,20 @@ pub fn start_project_setup(
     build_tauri_workflow_runner(app).start_project_setup(task_id, worktree_path)
 }
 
+pub fn start_workflow_graph(
+    app: AppHandle,
+    task_id: i64,
+    worktree_path: String,
+    workflow: klingkrunk_core::domains::workflows::Workflow,
+) -> Result<Vec<tasks::TaskStep>, String> {
+    build_tauri_workflow_runner(app).start_workflow_graph(
+        task_id,
+        worktree_path,
+        workflow.to_graph_input(),
+    )
+}
+
+#[allow(dead_code)]
 pub fn start_workflow_steps(
     app: AppHandle,
     task_id: i64,

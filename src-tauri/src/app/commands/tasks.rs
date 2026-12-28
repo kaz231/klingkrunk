@@ -116,90 +116,11 @@ where
     }
 }
 
-pub(crate) fn build_workflow_execution_steps(
-    wf: Workflow,
-) -> Vec<workflow_runner::WorkflowExecutionStep> {
-    use std::collections::{HashMap, HashSet, VecDeque};
-    let mut node_map: HashMap<String, workflows::WorkflowNode> = wf
-        .nodes
-        .into_iter()
-        .map(|n| (n.node_key.clone(), n))
-        .collect();
-    let mut completed_targets: HashMap<String, Vec<String>> = HashMap::new();
-    for edge in wf.edges {
-        if edge.event == workflows::WorkflowNodeEvent::Completed {
-            completed_targets
-                .entry(edge.source_node_key)
-                .or_default()
-                .push(edge.target_node_key);
-        }
-    }
-    let Some(start_key) = node_map
-        .values()
-        .find(|n| n.node_type == workflows::WorkflowNodeType::Start)
-        .map(|n| n.node_key.clone())
-    else {
-        return Vec::new();
-    };
-
-    let mut ordered_nodes = Vec::new();
-    let mut visited = HashSet::new();
-    let mut queue = VecDeque::new();
-    visited.insert(start_key.clone());
-    queue.push_back(start_key);
-    while let Some(curr) = queue.pop_front() {
-        if let Some(targets) = completed_targets.get(&curr) {
-            for tgt in targets {
-                if visited.insert(tgt.clone()) {
-                    queue.push_back(tgt.clone());
-                }
-            }
-        }
-        if let Some(node) = node_map.remove(&curr)
-            && !node.node_type.is_start()
-            && !node.node_type.is_end()
-        {
-            ordered_nodes.push(node);
-        }
-    }
-
-    ordered_nodes
-        .into_iter()
-        .enumerate()
-        .map(|(idx, node)| {
-            let title = node
-                .label
-                .clone()
-                .filter(|l| !l.trim().is_empty())
-                .unwrap_or_else(|| node.command.clone());
-            let agent_config = if node.node_type == workflows::WorkflowNodeType::AiAgent {
-                node.config
-            } else {
-                None
-            };
-            workflow_runner::WorkflowExecutionStep {
-                step_key: format!("{}{}", workflow_runner::STEP_WORKFLOW_PREFIX, idx + 1),
-                step_type: node.node_type.as_str().to_string(),
-                title,
-                command: node.command,
-                agent_config,
-                github_config: node.github_config,
-                commit_push_config: node.commit_push_config,
-                create_pr_config: node.create_pr_config,
-                update_pr_description_config: node.update_pr_description_config,
-                js_script_config: node.js_script_config,
-                js_install_config: node.js_install_config,
-                makefile_config: node.makefile_config,
-                mergeability_check_config: None,
-                slack_notification: node.slack_notification,
-                issue_update: node.issue_update,
-                retry_limit: node
-                    .retry_limit
-                    .unwrap_or(workflows::DEFAULT_SCRIPT_RETRY_LIMIT),
-                failure_sub_workflow: Vec::new(),
-            }
-        })
-        .collect()
+/// Returns `true` when `wf` contains at least one executable (non-start, non-end) node.
+pub(crate) fn workflow_has_executable_nodes(wf: &Workflow) -> bool {
+    wf.nodes
+        .iter()
+        .any(|node| !node.node_type.is_start() && !node.node_type.is_end())
 }
 
 /// Creates a task worktree, persists the task + initial step atomically, and starts any selected workflow.
@@ -278,16 +199,10 @@ pub async fn create_task(
     )
     .await?;
 
-    if let Some(wf) = workflow {
-        let exec_steps = build_workflow_execution_steps(wf);
-        if !exec_steps.is_empty() {
-            let _ = app::adapters::start_workflow_steps(
-                app,
-                task.id,
-                task.worktree_path.clone(),
-                exec_steps,
-            );
-        }
+    if let Some(wf) = workflow
+        && workflow_has_executable_nodes(&wf)
+    {
+        let _ = app::adapters::start_workflow_graph(app, task.id, task.worktree_path.clone(), wf);
     }
 
     Ok(task)
