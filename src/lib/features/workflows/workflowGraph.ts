@@ -13,6 +13,7 @@ import {
   EndNodeHandler,
   endNodeHandler,
   getGraphNodeDisplayTitle,
+  getWorkflowEdgeHandler,
   getWorkflowNodeHandler,
   loopGroupCanvasId,
   LoopGroupNodeHandler,
@@ -42,6 +43,15 @@ import {
   type WorkflowNodeHandler,
   type WorkflowNodeType,
 } from "./nodes/index.js";
+import {
+  EventEdgeHandler,
+  eventEdgeHandler,
+  type EdgePatch,
+  type EdgeRemovalPlan,
+  type WorkflowEdgeHandler,
+  type WorkflowEventEdgeData,
+  type WorkflowEventEdgeRecord,
+} from "./edges/index.js";
 import {
   allocLocalKey,
   createWorkflowStep,
@@ -80,8 +90,11 @@ export {
   edgeCanvasId,
   EndNodeHandler,
   endNodeHandler,
+  EventEdgeHandler,
+  eventEdgeHandler,
   getEligibleLoopGroupCandidateKeys,
   getGraphNodeDisplayTitle,
+  getWorkflowEdgeHandler,
   getWorkflowNodeHandler,
   isNodeEligibleForLoopGroup,
   isProjectGithubHosting,
@@ -106,6 +119,8 @@ export {
   workflowGraphRegistry,
 };
 export type {
+  EdgePatch,
+  EdgeRemovalPlan,
   EndNodeData,
   LoopGroupNodeData,
   LoopGroupPatch,
@@ -114,7 +129,10 @@ export type {
   StartNodePatch,
   StepNodeData,
   StepPatch,
+  WorkflowEdgeHandler,
   WorkflowEdgeType,
+  WorkflowEventEdgeData,
+  WorkflowEventEdgeRecord,
   WorkflowGraphLayout,
   WorkflowHandle,
   WorkflowNodeHandler,
@@ -143,31 +161,6 @@ export const ADD_OPTION_KIND = Object.freeze({
 
 export type AddOptionKind =
   (typeof ADD_OPTION_KIND)[keyof typeof ADD_OPTION_KIND];
-
-export type WorkflowEventEdgeData = {
-  localKey: number;
-  sourceNodeKey: string;
-  targetNodeKey: string;
-  event: WorkflowNodeEvent;
-  eventLabel: string;
-  isLoopBack: boolean;
-  isExit: boolean;
-  isValid: boolean;
-  parallelIndex: number;
-  parallelCount: number;
-  sourceSlotIndex: number;
-  sourceSlotCount: number;
-  sourceOffset: number;
-  targetSlotIndex: number;
-  targetSlotCount: number;
-  targetOffset: number;
-  stepPosition: number;
-  labelOffsetX: number;
-  labelOffsetY: number;
-  loopBackClearance: number;
-  loopBackLaneIndex: number;
-  loopSkipArcHeight: number;
-};
 
 export type WorkflowGraphNode =
   | (Node<StartNodeData, typeof WORKFLOW_NODE_TYPE.START> & {
@@ -1072,13 +1065,13 @@ export function buildWorkflowGraph({
       targetHandle: plan.targetHandle,
       type: WORKFLOW_EDGE_TYPE.EVENT,
       markerEnd: { ...WORKFLOW_EDGE_MARKER },
-      class: `workflow-edge workflow-edge--${edge.event}${plan.isLoopBack ? " workflow-edge--loop-back" : ""}${plan.isExit ? " workflow-edge--exit" : ""}${!plan.isValid ? " workflow-edge--invalid" : ""}`,
-      data: {
-        localKey: edge.localKey,
-        sourceNodeKey: edge.sourceNodeKey,
-        targetNodeKey: edge.targetNodeKey,
+      class: eventEdgeHandler.getCanvasClass({
         event: edge.event,
-        eventLabel: getWorkflowEventLabel(edge.event),
+        isLoopBack: plan.isLoopBack,
+        isExit: plan.isExit,
+        isValid: plan.isValid,
+      }),
+      data: eventEdgeHandler.buildCanvasData(edge, {
         isLoopBack: plan.isLoopBack,
         isExit: plan.isExit,
         isValid: plan.isValid,
@@ -1096,7 +1089,7 @@ export function buildWorkflowGraph({
         loopBackClearance,
         loopBackLaneIndex: plan.loopBackLaneIndex,
         loopSkipArcHeight,
-      },
+      }),
     });
   }
 
@@ -1580,7 +1573,10 @@ export function getSelectedNodeTitle(
         stepContext: context,
       });
     case SELECTED_NODE_KIND.EDGE:
-      return `Edge · ${getWorkflowEventLabel(selected.edge.event)}`;
+      return eventEdgeHandler.getDrawerTitle(selected.edge, {
+        project,
+        stepContext: context,
+      });
     default:
       return "Configure Node";
   }
@@ -1637,34 +1633,15 @@ export function addEdgeToForm(
   event: WorkflowNodeEvent,
   targetNodeKey: string,
 ): WorkflowGraphEdgeDraft[] {
-  const exists = form.edges.some(
-    (e) =>
-      e.sourceNodeKey === sourceNodeKey &&
-      e.event === event &&
-      e.targetNodeKey === targetNodeKey,
-  );
-  if (exists) return form.edges;
-  return [
-    ...form.edges,
-    {
-      localKey: allocLocalKey(),
-      sourceNodeKey,
-      event,
-      targetNodeKey,
-    },
-  ];
+  return eventEdgeHandler.addToForm(form, sourceNodeKey, event, targetNodeKey);
 }
 
 export function updateEdgeInForm(
   form: WorkflowFormState,
   edgeLocalKey: number,
-  patch: Partial<
-    Pick<WorkflowGraphEdgeDraft, "sourceNodeKey" | "event" | "targetNodeKey">
-  >,
+  patch: EdgePatch,
 ): WorkflowGraphEdgeDraft[] {
-  return form.edges.map((e) =>
-    e.localKey === edgeLocalKey ? { ...e, ...patch } : e,
-  );
+  return eventEdgeHandler.updateInForm(form, edgeLocalKey, patch);
 }
 
 export function buildNodeEventMenuItems(
@@ -1679,47 +1656,6 @@ export function buildNodeEventMenuItems(
   }));
 }
 
-export interface EdgeRemovalPlan {
-  edge: WorkflowGraphEdgeDraft | null;
-  removedNodes: WorkflowGraphNodeDraft[];
-  nodes: WorkflowGraphNodeDraft[];
-  edges: WorkflowGraphEdgeDraft[];
-  loopGroups: WorkflowLoopGroupDraft[];
-}
-
-function collectReachableNodeKeys(
-  startKeys: readonly string[],
-  edges: readonly WorkflowGraphEdgeDraft[],
-): Set<string> {
-  const adj = new Map<string, string[]>();
-  for (const edge of edges) {
-    const targets = adj.get(edge.sourceNodeKey);
-    if (targets) {
-      targets.push(edge.targetNodeKey);
-    } else {
-      adj.set(edge.sourceNodeKey, [edge.targetNodeKey]);
-    }
-  }
-  const visited = new Set<string>();
-  const queue: string[] = [];
-  for (const key of startKeys) {
-    if (!visited.has(key)) {
-      visited.add(key);
-      queue.push(key);
-    }
-  }
-  for (let head = 0; head < queue.length; head += 1) {
-    const current = queue[head];
-    for (const next of adj.get(current) ?? []) {
-      if (!visited.has(next)) {
-        visited.add(next);
-        queue.push(next);
-      }
-    }
-  }
-  return visited;
-}
-
 /**
  * Computes the effect of deleting `edgeLocalKey`, including any unshared
  * downstream nodes that become unreachable after the edge is removed while
@@ -1729,124 +1665,14 @@ export function planEdgeRemoval(
   form: WorkflowFormLike,
   edgeLocalKey: number,
 ): EdgeRemovalPlan {
-  const nodes: readonly WorkflowGraphNodeDraft[] = Array.isArray(form?.nodes)
-    ? form.nodes
-    : [];
-  const edges: readonly WorkflowGraphEdgeDraft[] = Array.isArray(form?.edges)
-    ? form.edges
-    : [];
-  const loopGroups: readonly WorkflowLoopGroupDraft[] = Array.isArray(
-    form?.loopGroups,
-  )
-    ? form.loopGroups
-    : [];
-
-  const targetEdge = edges.find((e) => e.localKey === edgeLocalKey) ?? null;
-  if (!targetEdge) {
-    return {
-      edge: null,
-      removedNodes: [],
-      nodes: [...nodes],
-      edges: [...edges],
-      loopGroups: [...loopGroups],
-    };
-  }
-
-  const edgesWithoutTarget = edges.filter((e) => e.localKey !== edgeLocalKey);
-  const nodeKeySet = new Set(nodes.map((n) => n.nodeKey));
-  const downstreamKeys = nodeKeySet.has(targetEdge.targetNodeKey)
-    ? collectReachableNodeKeys([targetEdge.targetNodeKey], edgesWithoutTarget)
-    : new Set<string>();
-
-  const startKeys = nodes
-    .filter((n) => n.nodeType === WORKFLOW_GRAPH_NODE_TYPE.START)
-    .map((n) => n.nodeKey);
-
-  const removedNodeKeys = new Set<string>();
-  if (startKeys.length > 0) {
-    const reachableFromStart = collectReachableNodeKeys(
-      startKeys,
-      edgesWithoutTarget,
-    );
-    for (const node of nodes) {
-      if (
-        node.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.START &&
-        downstreamKeys.has(node.nodeKey) &&
-        !reachableFromStart.has(node.nodeKey)
-      ) {
-        removedNodeKeys.add(node.nodeKey);
-      }
-    }
-  } else {
-    let changed = true;
-    while (changed) {
-      changed = false;
-      const incomingCounts = new Map<string, number>();
-      for (const edge of edgesWithoutTarget) {
-        if (
-          removedNodeKeys.has(edge.sourceNodeKey) ||
-          removedNodeKeys.has(edge.targetNodeKey) ||
-          edge.sourceNodeKey === edge.targetNodeKey
-        ) {
-          continue;
-        }
-        incomingCounts.set(
-          edge.targetNodeKey,
-          (incomingCounts.get(edge.targetNodeKey) ?? 0) + 1,
-        );
-      }
-      for (const key of downstreamKeys) {
-        if (!removedNodeKeys.has(key) && (incomingCounts.get(key) ?? 0) === 0) {
-          removedNodeKeys.add(key);
-          changed = true;
-        }
-      }
-    }
-  }
-
-  const removedNodes = nodes.filter((n) => removedNodeKeys.has(n.nodeKey));
-  const nextNodes = nodes.filter((n) => !removedNodeKeys.has(n.nodeKey));
-  const nextEdges = edgesWithoutTarget.filter(
-    (e) =>
-      !removedNodeKeys.has(e.sourceNodeKey) &&
-      !removedNodeKeys.has(e.targetNodeKey),
-  );
-  const nextLoopGroups: WorkflowLoopGroupDraft[] = [];
-  for (const group of loopGroups) {
-    const lostMember = removedNodes.some(
-      (n) => n.loopGroupKey === group.groupKey,
-    );
-    const remainingMembers = nextNodes.filter(
-      (n) => n.loopGroupKey === group.groupKey,
-    );
-    if (lostMember && remainingMembers.length === 0) {
-      continue;
-    }
-    if (removedNodeKeys.has(group.entryNodeKey)) {
-      nextLoopGroups.push({
-        ...group,
-        entryNodeKey: remainingMembers[0]?.nodeKey ?? "",
-      });
-    } else {
-      nextLoopGroups.push(group);
-    }
-  }
-
-  return {
-    edge: targetEdge,
-    removedNodes,
-    nodes: nextNodes,
-    edges: nextEdges,
-    loopGroups: nextLoopGroups,
-  };
+  return eventEdgeHandler.planRemovalFromForm(form, edgeLocalKey);
 }
 
 export function removeEdgeFromForm(
   form: WorkflowFormState,
   edgeLocalKey: number,
 ): Pick<WorkflowFormState, "nodes" | "edges" | "loopGroups"> {
-  const { nodes, edges, loopGroups } = planEdgeRemoval(form, edgeLocalKey);
-  return { nodes, edges, loopGroups };
+  return eventEdgeHandler.removeFromForm(form, edgeLocalKey);
 }
 
 export function createLoopGroupFromNodeInForm(

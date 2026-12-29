@@ -6,6 +6,7 @@ export {
 } from "./loopGroupNodeHandler.js";
 export {
   createWorkflowGraphRegistry,
+  getWorkflowEdgeHandler,
   getWorkflowNodeHandler,
   resolveHandlerTypeForSelectedKind,
   resolveWorkflowNodeHandlerType,

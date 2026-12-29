@@ -1,8 +1,5 @@
-import {
-  createGraphRegistry,
-  type GraphEdgeHandler,
-  type GraphRegistry,
-} from "$lib/shared/graph";
+import { createGraphRegistry, type GraphRegistry } from "$lib/shared/graph";
+import { eventEdgeHandler, type WorkflowEdgeHandler } from "../edges/index.js";
 import {
   WORKFLOW_GRAPH_NODE_TYPE,
   type WorkflowGraphNodeType,
@@ -11,8 +8,10 @@ import { endNodeHandler } from "./endNodeHandler.js";
 import { loopGroupNodeHandler } from "./loopGroupNodeHandler.js";
 import {
   SELECTED_NODE_KIND,
+  WORKFLOW_EDGE_TYPE,
   WORKFLOW_NODE_TYPE,
   type SelectedNodeKind,
+  type WorkflowEdgeType,
   type WorkflowNodeHandler,
   type WorkflowNodeType,
 } from "./shared.js";
@@ -21,21 +20,23 @@ import { stepNodeHandler } from "./stepNodeHandler.js";
 
 export type WorkflowGraphRegistry = GraphRegistry<
   WorkflowNodeHandler,
-  GraphEdgeHandler
+  WorkflowEdgeHandler
 >;
 
 /**
  * Creates a fresh {@link GraphRegistry} pre-populated with all four workflow
- * node handlers (`workflow_start`, `workflow_step`, `workflow_end`, `workflow_loop_group`).
+ * node handlers (`workflow_start`, `workflow_step`, `workflow_end`,
+ * `workflow_loop_group`) and the `workflow_event` edge handler.
  */
 export function createWorkflowGraphRegistry(): WorkflowGraphRegistry {
-  return createGraphRegistry<WorkflowNodeHandler, GraphEdgeHandler>({
+  return createGraphRegistry<WorkflowNodeHandler, WorkflowEdgeHandler>({
     nodes: [
       startNodeHandler,
       stepNodeHandler,
       endNodeHandler,
       loopGroupNodeHandler,
     ],
+    edges: [eventEdgeHandler],
   });
 }
 
@@ -91,4 +92,14 @@ export function getWorkflowNodeHandler(
   return workflowGraphRegistry.getNodeHandler(
     resolveWorkflowNodeHandlerType(nodeType),
   );
+}
+
+/**
+ * Resolves the registered {@link WorkflowEdgeHandler} for a workflow edge type,
+ * defaulting to {@link WORKFLOW_EDGE_TYPE.EVENT}.
+ */
+export function getWorkflowEdgeHandler(
+  edgeType: WorkflowEdgeType | string = WORKFLOW_EDGE_TYPE.EVENT,
+): WorkflowEdgeHandler {
+  return workflowGraphRegistry.getEdgeHandler(edgeType);
 }

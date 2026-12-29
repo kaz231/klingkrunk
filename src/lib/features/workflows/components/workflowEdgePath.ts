@@ -1,5 +1,5 @@
 import { getSmoothStepPath, Position } from "@xyflow/svelte";
-import type { WorkflowEventEdgeData } from "../workflowGraph.js";
+import type { WorkflowEventEdgeData } from "../edges/shared.js";
 
 export interface WorkflowEdgePathParams {
   sourceX: number;

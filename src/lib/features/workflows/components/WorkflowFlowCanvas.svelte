@@ -28,14 +28,10 @@
     WORKFLOW_NODE_TYPE,
     type WorkflowGraph,
   } from "../workflowGraph.js";
-  import { resolveWorkflowEdgeHighlight } from "./workflowEdgeHighlight.js";
-  import WorkflowEventEdge from "./WorkflowEventEdge.svelte";
 
   const NODE_TYPES: NodeTypes = workflowGraphRegistry.getNodeTypes();
 
-  const EDGE_TYPES: EdgeTypes = {
-    [WORKFLOW_EDGE_TYPE.EVENT]: WorkflowEventEdge,
-  } as unknown as EdgeTypes;
+  const EDGE_TYPES: EdgeTypes = workflowGraphRegistry.getEdgeTypes();
 
   const FIT_VIEW_OPTIONS = {
     padding: 0.2,
@@ -74,6 +70,9 @@
     },
     get hoveredEdgeIds() {
       return hoverState.hoveredEdgeIds;
+    },
+    get edgeHandler() {
+      return workflowGraphRegistry.getEdgeHandler(WORKFLOW_EDGE_TYPE.EVENT);
     },
     onSelectNode(nodeId) {
       parentCtx?.onSelectNode?.(nodeId);
@@ -115,14 +114,21 @@
     const hoveredNodeIds = hoverState.hoveredNodeIds;
     const hoveredEdgeIds = hoverState.hoveredEdgeIds;
     flowEdges = graph.edges.map((edge) => {
-      const { isHighlighted } = resolveWorkflowEdgeHighlight({
-        edgeId: edge.id,
-        sourceId: edge.source,
-        targetId: edge.target,
-        selectedNodeId,
-        hoveredNodeIds,
-        hoveredEdgeIds,
-      });
+      const edgeHandler = workflowGraphRegistry.getEdgeHandler(
+        edge.type ?? WORKFLOW_EDGE_TYPE.EVENT,
+      );
+      const { isHighlighted } = edgeHandler.getHighlightState(
+        {
+          edgeId: edge.id,
+          sourceId: edge.source,
+          targetId: edge.target,
+          selectedId: selectedNodeId,
+          hoveredNodeIds,
+          hoveredEdgeIds,
+          data: edge.data,
+        },
+        {},
+      );
       if (!isHighlighted) return edge;
       return {
         ...edge,
