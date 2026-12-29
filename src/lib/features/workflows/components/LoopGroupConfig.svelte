@@ -12,6 +12,7 @@
   } from "$lib/ui";
   import {
     getAllowedEventsForNodeType,
+    getWorkflowEventLabel,
     validateLoopIterationLimit,
   } from "../stepSchema.js";
   import {
@@ -309,8 +310,8 @@
       >
         <span class="min-w-0 truncate">
           {srcNode ? getGraphNodeDisplayTitle(srcNode) : edge.sourceNodeKey}
-          <span class="mx-ui-1 font-ui-mono text-accent-secondary-text">
-            --{edge.event}→
+          <span class="mx-ui-1 font-medium text-accent-secondary-text">
+            --{getWorkflowEventLabel(edge.event)}→
           </span>
           Entry
         </span>
@@ -345,10 +346,10 @@
             aria-label="Loop-back event"
             data-testid="loop-back-event-select"
             bind:value={loopBackEvent}
-            class="rounded-ui-md border border-border-default bg-surface-canvas px-ui-2 py-ui-1 font-ui-mono text-ui-xs text-text-primary"
+            class="rounded-ui-md border border-border-default bg-surface-canvas px-ui-2 py-ui-1 text-ui-xs text-text-primary"
           >
             {#each loopBackAllowedEvents as ev (ev)}
-              <option value={ev}>{ev}</option>
+              <option value={ev}>{getWorkflowEventLabel(ev)}</option>
             {/each}
           </select>
         </div>
@@ -379,8 +380,8 @@
       >
         <span class="min-w-0 truncate">
           {srcNode ? getGraphNodeDisplayTitle(srcNode) : edge.sourceNodeKey}
-          <span class="mx-ui-1 font-ui-mono text-accent-hover">
-            --{edge.event}→
+          <span class="mx-ui-1 font-medium text-accent-hover">
+            --{getWorkflowEventLabel(edge.event)}→
           </span>
           {tgtNode ? getGraphNodeDisplayTitle(tgtNode) : edge.targetNodeKey}
         </span>
@@ -415,10 +416,10 @@
             aria-label="Exit event"
             data-testid="loop-exit-event-select"
             bind:value={exitEvent}
-            class="rounded-ui-md border border-border-default bg-surface-canvas px-ui-2 py-ui-1 font-ui-mono text-ui-xs text-text-primary"
+            class="rounded-ui-md border border-border-default bg-surface-canvas px-ui-2 py-ui-1 text-ui-xs text-text-primary"
           >
             {#each exitAllowedEvents as ev (ev)}
-              <option value={ev}>{ev}</option>
+              <option value={ev}>{getWorkflowEventLabel(ev)}</option>
             {/each}
           </select>
           <select

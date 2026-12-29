@@ -1908,9 +1908,9 @@ test.describe("Tier 3 — Unified Graph Branches, Loop Groups & Validation", () 
     await expect(app.workflows.saveChangesButton).toBeDisabled();
 
     // Fix invalid edge event -> validation clears
-    await app.workflows.openEdgeConfig(1);
+    await app.workflows.openStepConfig(0);
     await app.workflows.drawer
-      .getByTestId("edge-event-select")
+      .getByLabel("Edge event")
       .selectOption("completed");
     await expect(app.workflows.validationError).toHaveCount(0);
     await expect(app.workflows.saveChangesButton).toBeEnabled();
@@ -1934,5 +1934,234 @@ test.describe("Tier 3 — Unified Graph Branches, Loop Groups & Validation", () 
     await expect(app.workflows.validationError).toBeVisible();
     await expect(app.workflows.validationError).toContainText(/loop group/i);
     await expect(app.workflows.saveChangesButton).toBeDisabled();
+  });
+
+  test("T3.4 Hover/focus + event menus, friendly event labels, and defaultEvent preselection with raw persisted keys", async ({
+    app,
+  }) => {
+    await app.boot(
+      createEmptySeed({
+        projects: [
+          createProject({
+            id: 1,
+            name: "klingkrunk",
+            github_connector_id: "gh-1",
+          }),
+        ],
+        codingAgents: createCodingAgents(),
+      }),
+    );
+
+    await openProjectWorkflows(app);
+    await app.workflows.nameInput.fill("Friendly Menu Flow");
+
+    // '+' button on start node is hidden until hover, keyboard focus, or open menu
+    await expect(app.workflows.addStartButton).toHaveCSS("opacity", "0");
+    await app.workflows.startNode.hover();
+    await expect(app.workflows.addStartButton).toHaveCSS("opacity", "1");
+
+    // Moving pointer away hides '+' again
+    await app.workflows.heading("klingkrunk").hover();
+    await expect(app.workflows.addStartButton).toHaveCSS("opacity", "0");
+
+    // Keyboard focus reveals '+'
+    await app.workflows.nodeButton(app.workflows.startNode).focus();
+    await expect(app.workflows.addStartButton).toHaveCSS("opacity", "1");
+    await app.page.keyboard.press("Tab");
+    await expect(app.workflows.addStartButton).toBeFocused();
+    await expect(app.workflows.addStartButton).toHaveCSS("opacity", "1");
+
+    // Clicking '+' opens event menu with only allowed start events and keeps '+' visible while open
+    await app.workflows.addStartButton.click();
+    await expect(app.workflows.nodeEventMenu).toBeVisible();
+    await app.workflows.heading("klingkrunk").hover();
+    await expect(app.workflows.addStartButton).toHaveCSS("opacity", "1");
+    await expect(app.workflows.nodeEventMenu.getByRole("menuitem")).toHaveCount(
+      1,
+    );
+    await expect(
+      app.workflows.nodeEventMenu.getByRole("menuitem", { name: "Completed" }),
+    ).toBeVisible();
+
+    // Selecting Completed opens AddWorkflowNodeDialog with 'completed' preselected
+    await app.workflows.nodeEventMenuItem("completed").click();
+    await expect(app.workflows.addDialog).toBeVisible();
+    await expect(app.workflows.addDialogEvent("completed")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(app.workflows.addDialogEvent("completed")).toContainText(
+      "Completed",
+    );
+    await app.workflows.confirmAddOption("step:create_pull_request");
+    await expect(app.workflows.stepNodes).toHaveCount(1);
+
+    // StartNodeConfig shows friendly event label
+    await app.workflows.openStartConfig();
+    await expect(
+      app.workflows.drawer.getByTestId("start-outgoing-edges-section"),
+    ).toContainText("Completed");
+    await app.workflows.closeDrawer();
+
+    // Step node '+' is hidden when unhovered and revealed on hover
+    await app.workflows.heading("klingkrunk").hover();
+    await expect(app.workflows.addStepButtons.first()).toHaveCSS(
+      "opacity",
+      "0",
+    );
+    await app.workflows.openAddStepMenu(0);
+    await expect(app.workflows.nodeEventMenu).toBeVisible();
+    await expect(app.workflows.nodeEventMenu.getByRole("menuitem")).toHaveCount(
+      6,
+    );
+    await expect(
+      app.workflows.nodeEventMenu.getByRole("menuitem", { name: "PR Merged" }),
+    ).toBeVisible();
+    await expect(
+      app.workflows.nodeEventMenu.getByRole("menuitem", {
+        name: "Code Modified",
+      }),
+    ).toHaveCount(0);
+
+    // Clicking 'PR Merged' preselects 'merged' in AddWorkflowNodeDialog
+    await app.workflows.nodeEventMenuItem("merged").click();
+    await expect(app.workflows.addDialog).toBeVisible();
+    await expect(app.workflows.addDialogEvent("merged")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(app.workflows.addDialog).toContainText("PR Merged");
+    await app.workflows.confirmAddOption("step:script");
+    await app.workflows.drawer.getByLabel("Command").fill("echo merged");
+
+    // Edge pills and WorkflowStepConfig display friendly labels while keeping raw option values
+    await expect(app.workflows.edgeLabelByEvent("merged")).toContainText(
+      "PR Merged",
+    );
+    await app.workflows.openStepConfig(0);
+    await expect(
+      app.workflows.drawer.getByTestId("node-outgoing-edges-section"),
+    ).toContainText("PR Merged");
+
+    // Persisted IPC payload keeps raw event keys unchanged
+    await app.workflows.createWorkflow();
+    await expect(app.workflows.savedBanner).toBeVisible();
+    const createCall = (await app.getCalls("create_project_workflow")).at(-1);
+    expect(createCall.args.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ event: "completed" }),
+        expect.objectContaining({ event: "merged" }),
+      ]),
+    );
+  });
+
+  test("T3.5 Edge context menu confirms cascading edge removal while retaining shared downstream nodes", async ({
+    app,
+  }) => {
+    await app.boot(
+      createEmptySeed({
+        projects: [
+          createProject({
+            id: 1,
+            name: "klingkrunk",
+            slack_connector_id: "slack-1",
+          }),
+        ],
+        codingAgents: createCodingAgents(),
+      }),
+    );
+
+    await openProjectWorkflows(app);
+    await app.workflows.nameInput.fill("Cascade Edge Removal");
+
+    // start -> AI Agent (step 0) -> end
+    await app.workflows.addStep("ai_agent");
+    await app.workflows.drawer.getByLabel(/Label/).fill("Implement");
+    await app.workflows.drawer.getByLabel("Prompt").fill("Implement task");
+
+    // step 0 --completed--> Shared Check (step 1) -> end
+    await app.workflows.addBranchFromStep(0, {
+      event: "completed",
+      stepType: "script",
+      mode: "insert",
+    });
+    await app.workflows.drawer.getByLabel(/Label/).fill("Shared Check");
+    await app.workflows.drawer.getByLabel("Command").fill("pnpm check");
+
+    // step 0 --failed--> Unshared Fix (step 2)
+    await app.workflows.addBranchFromStep(0, {
+      event: "failed",
+      stepType: "script",
+      mode: "parallel",
+    });
+    await app.workflows.drawer.getByLabel(/Label/).fill("Unshared Fix");
+    await app.workflows.drawer.getByLabel("Command").fill("pnpm lint --fix");
+
+    // step 2 --completed--> Unshared Notify (step 3)
+    await app.workflows.addBranchFromStep(2, {
+      event: "completed",
+      stepType: "slack_notification",
+      mode: "parallel",
+    });
+    await app.workflows.drawer.getByLabel("Channel ID").fill("C-FAIL");
+
+    // Also connect step 2 --failed--> existing Shared Check (step_2) so Shared Check has 2 incoming paths
+    await app.workflows.addBranchFromStep(2, {
+      event: "failed",
+      existingNodeKey: "step_2",
+    });
+    await app.workflows.closeDrawer();
+
+    await expect(app.workflows.stepNodes).toHaveCount(4);
+
+    // Click the 'failed' edge from Implement -> Unshared Fix
+    const failedEdgePill = app.workflows.edgeLabels
+      .filter({ hasText: "Failed" })
+      .first();
+    await failedEdgePill.click();
+
+    // Context menu has only a Delete action
+    await expect(app.workflows.edgeContextMenu).toBeVisible();
+    await expect(
+      app.workflows.edgeContextMenu.getByRole("menuitem"),
+    ).toHaveCount(1);
+    await expect(app.workflows.edgeDeleteAction).toHaveText("Delete");
+
+    // Clicking Delete opens confirmation Dialog.svelte listing unshared downstream nodes
+    await app.workflows.edgeDeleteAction.click();
+    await expect(app.workflows.deleteEdgeDialog).toBeVisible();
+    await expect(app.workflows.deleteEdgeRemovedNodes).toContainText(
+      "Unshared Fix",
+    );
+    await expect(app.workflows.deleteEdgeRemovedNodes).toContainText(
+      "Slack Notification",
+    );
+    await expect(app.workflows.deleteEdgeRemovedNodes).not.toContainText(
+      "Shared Check",
+    );
+
+    // Cancelling leaves graph completely unchanged
+    await app.workflows.cancelDeleteEdgeButton.click();
+    await expect(app.workflows.deleteEdgeDialog).toBeHidden();
+    await expect(app.workflows.stepNodes).toHaveCount(4);
+
+    // Confirming deletes the edge and unshared nodes while keeping Shared Check
+    await failedEdgePill.click();
+    await app.workflows.edgeDeleteAction.click();
+    await app.workflows.confirmDeleteEdgeButton.click();
+
+    await expect(app.workflows.deleteEdgeDialog).toBeHidden();
+    await expect(app.workflows.stepNodes).toHaveCount(2);
+    await expect(app.workflows.stepNodes.nth(0)).toContainText("Implement");
+    await expect(app.workflows.stepNodes.nth(1)).toContainText("Shared Check");
+
+    await app.workflows.createWorkflow();
+    await expect(app.workflows.savedBanner).toBeVisible();
+    const createCall = (await app.getCalls("create_project_workflow")).at(-1);
+    expect(
+      createCall.args.nodes
+        .filter((n) => n.node_type !== "start" && n.node_type !== "end")
+        .map((n) => n.label),
+    ).toEqual(["Implement", "Shared Check"]);
   });
 });

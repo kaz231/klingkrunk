@@ -10,6 +10,7 @@
   } from "$lib/ui";
   import goIconUrl from "../../../../assets/go.svg";
   import javascriptIconUrl from "../../../../assets/javascript.svg";
+  import { getWorkflowEventLabel } from "../stepSchema.js";
   import {
     WORKFLOW_GRAPH_NODE_TYPE,
     WORKFLOW_NODE_EVENT,
@@ -174,7 +175,7 @@
                 ? 'border-accent-primary bg-accent-subtle text-text-strong ring-1 ring-accent-primary/40'
                 : 'border-border-subtle bg-surface-subtle text-text-secondary hover:border-border-default hover:bg-surface-elevated/60'}"
             >
-              <span class="font-ui-mono">{ev.event}</span>
+              <span>{ev.label || getWorkflowEventLabel(ev.event)}</span>
               {#if ev.existingEdgeCount > 0}
                 <Badge variant={BADGE_VARIANT.NEUTRAL} size={BADGE_SIZE.XS}>
                   {ev.existingEdgeCount}
@@ -196,7 +197,8 @@
         <h3
           class="text-caption font-semibold tracking-wide text-text-subtle uppercase"
         >
-          Placement on {selectedEvent}
+          Placement on {selectedEventInfo?.label ||
+            getWorkflowEventLabel(selectedEvent)}
         </h3>
         <div class="grid grid-cols-2 gap-ui-2">
           <button
@@ -363,7 +365,7 @@
                 </p>
                 <p class="mt-0.5 font-ui-mono text-2xs text-text-muted">
                   {alreadyConnected
-                    ? `Already connected on ${selectedEvent}`
+                    ? `Already connected on ${selectedEventInfo?.label || getWorkflowEventLabel(selectedEvent)}`
                     : nodeOpt.nodeType}
                 </p>
               </div>

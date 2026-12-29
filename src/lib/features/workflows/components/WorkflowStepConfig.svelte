@@ -10,6 +10,7 @@
   import type { BlackboardTreeNode } from "../blackboardContext.js";
   import {
     getAllowedEventsForNodeType,
+    getWorkflowEventLabel,
     supportsNodeEvent,
   } from "../stepSchema.js";
   import {
@@ -228,13 +229,15 @@
                   onUpdateEdge?.(edge.localKey, {
                     event: e.currentTarget.value as WorkflowNodeEvent,
                   })}
-                class="rounded-ui-md border border-border-default bg-surface-subtle px-ui-2 py-ui-1 font-ui-mono text-ui-xs text-text-primary"
+                class="rounded-ui-md border border-border-default bg-surface-subtle px-ui-2 py-ui-1 text-ui-xs text-text-primary"
               >
                 {#if !eventValid}
-                  <option value={edge.event}>{edge.event} (invalid)</option>
+                  <option value={edge.event}>
+                    {getWorkflowEventLabel(edge.event)} (invalid)
+                  </option>
                 {/if}
                 {#each allowedEvents as ev (ev)}
-                  <option value={ev}>{ev}</option>
+                  <option value={ev}>{getWorkflowEventLabel(ev)}</option>
                 {/each}
               </select>
 

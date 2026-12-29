@@ -9,6 +9,7 @@
   } from "$lib/ui";
   import {
     getAllowedEventsForNodeType,
+    getWorkflowEventLabel,
     supportsNodeEvent,
   } from "../stepSchema.js";
   import {
@@ -84,15 +85,17 @@
       value={edge.event}
       onchange={(e) =>
         onUpdateEdge?.({ event: e.currentTarget.value as WorkflowNodeEvent })}
-      class="mt-ui-1-5 w-full rounded-ui-lg border bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-sm text-text-primary focus:ring-1 focus:outline-none {eventValid
+      class="mt-ui-1-5 w-full rounded-ui-lg border bg-surface-canvas px-ui-3 py-ui-2 text-ui-sm text-text-primary focus:ring-1 focus:outline-none {eventValid
         ? 'border-border-default focus:border-accent-primary focus:ring-focus-ring'
         : 'border-status-danger-border focus:border-status-danger-border focus:ring-status-danger-border'}"
     >
       {#if !eventValid}
-        <option value={edge.event}>{edge.event} (unsupported)</option>
+        <option value={edge.event}>
+          {getWorkflowEventLabel(edge.event)} (unsupported)
+        </option>
       {/if}
       {#each allowedEvents as ev (ev)}
-        <option value={ev}>{ev}</option>
+        <option value={ev}>{getWorkflowEventLabel(ev)}</option>
       {/each}
     </select>
   </div>

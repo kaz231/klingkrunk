@@ -7,6 +7,7 @@
     BUTTON_VARIANT,
     Button,
   } from "$lib/ui";
+  import { getWorkflowEventLabel } from "../stepSchema.js";
   import type {
     WorkflowGraphEdgeDraft,
     WorkflowGraphNodeDraft,
@@ -91,7 +92,9 @@
                 : edge.sourceNodeKey}
             </span>
             <span class="mx-ui-1 text-text-subtle">--</span>
-            <span class="font-ui-mono text-accent-hover">{edge.event}</span>
+            <span class="font-medium text-accent-hover">
+              {getWorkflowEventLabel(edge.event)}
+            </span>
             <span class="mx-ui-1 text-text-subtle">→</span>
             <span class="text-text-secondary">End</span>
           </div>

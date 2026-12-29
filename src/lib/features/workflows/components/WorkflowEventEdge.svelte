@@ -1,5 +1,12 @@
 <script lang="ts">
   import { BaseEdge, EdgeLabel, type EdgeProps } from "@xyflow/svelte";
+  import {
+    ACTION_MENU_ALIGN,
+    ACTION_MENU_ITEM_VARIANT,
+    ActionMenu,
+    type ActionMenuEntry,
+  } from "$lib/ui";
+  import { getWorkflowEventLabel } from "../stepSchema.js";
   import { WORKFLOW_NODE_EVENT } from "../types.js";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
   import type { WorkflowEventEdgeData } from "../workflowGraph.js";
@@ -35,6 +42,30 @@
   let labelX = $derived(routed.labelX);
   let labelY = $derived(routed.labelY);
 
+  let eventLabel = $derived(
+    data ? data.eventLabel || getWorkflowEventLabel(data.event) : "",
+  );
+  let displayLabel = $derived.by(() => {
+    if (!data) return "";
+    if (data.isLoopBack) return `↺ ${eventLabel}`;
+    if (data.isExit) return `↪ ${eventLabel}`;
+    return eventLabel;
+  });
+
+  let menuItems = $derived<ActionMenuEntry[]>(
+    data
+      ? [
+          {
+            id: "delete-edge",
+            label: "Delete",
+            variant: ACTION_MENU_ITEM_VARIANT.DANGER,
+            testId: "workflow-edge-delete-action",
+            onSelect: () => ctx?.onRequestRemoveEdge?.(data.localKey),
+          },
+        ]
+      : [],
+  );
+
   let pillClass = $derived.by(() => {
     if (isSelected) {
       return "border-accent-primary bg-accent-subtle text-text-strong ring-1 ring-accent-primary/40";
@@ -67,24 +98,30 @@
 
 {#if data}
   <EdgeLabel x={labelX} y={labelY} transparent>
-    <button
-      type="button"
-      data-testid="workflow-edge-label"
+    <span
+      class="inline-flex"
       data-edge-source={data.sourceNodeKey}
       data-edge-event={data.event}
       data-edge-target={data.targetNodeKey}
       data-loop-back={data.isLoopBack ? "true" : undefined}
       data-exit-edge={data.isExit ? "true" : undefined}
-      onclick={() => ctx?.onSelectNode?.(id)}
-      class="cursor-pointer rounded-ui-full border px-ui-2 py-0.5 font-ui-mono text-2xs font-semibold shadow-sm transition hover:border-accent-hover hover:text-text-strong focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {pillClass}"
     >
-      {#if data.isLoopBack}
-        ↺ {data.event}
-      {:else if data.isExit}
-        ↪ {data.event}
-      {:else}
-        {data.event}
-      {/if}
-    </button>
+      <ActionMenu
+        items={menuItems}
+        label="Actions for {eventLabel} edge"
+        triggerTitle="{eventLabel} edge actions"
+        align={ACTION_MENU_ALIGN.LEFT}
+        floating={true}
+        triggerBare={true}
+        stopPropagation={true}
+        triggerTestId="workflow-edge-label"
+        menuTestId="workflow-edge-context-menu"
+        triggerClass="rounded-ui-full border px-ui-2 py-0.5 text-2xs font-semibold shadow-sm hover:border-accent-hover hover:text-text-strong aria-expanded:border-accent-primary aria-expanded:bg-accent-subtle aria-expanded:text-text-strong aria-expanded:ring-1 aria-expanded:ring-accent-primary/40 {pillClass}"
+      >
+        {#snippet triggerContent()}
+          {displayLabel}
+        {/snippet}
+      </ActionMenu>
+    </span>
   </EdgeLabel>
 {/if}
