@@ -1,0 +1,169 @@
+{
+  "positive_tasks": [
+    {
+      "id": "pos_projects_list_summary",
+      "prompt": "List registered repositories in KlingKrunk and return summary fields.",
+      "expected_tool": "projects_list",
+      "key_terms": ["list", "registered", "repositories", "summary"]
+    },
+    {
+      "id": "pos_projects_list_filtered",
+      "prompt": "Show repositories matching github issue_source filters, capped at 20 results.",
+      "expected_tool": "projects_list",
+      "key_terms": ["repositories", "issue_source", "filters", "capped"]
+    },
+    {
+      "id": "pos_projects_get_metadata",
+      "prompt": "Get full configuration metadata for project_id 1 including orchestrator_agent_id.",
+      "expected_tool": "projects_get",
+      "key_terms": ["get", "full", "configuration", "metadata", "project_id"]
+    },
+    {
+      "id": "pos_projects_get_connectors",
+      "prompt": "Fetch the jira_jql, github_connector_id, and slack_connector_id for repository 3.",
+      "expected_tool": "projects_get",
+      "key_terms": [
+        "repository",
+        "jira_jql",
+        "github_connector_id",
+        "slack_connector_id"
+      ]
+    },
+    {
+      "id": "pos_workflows_list_summaries",
+      "prompt": "List automation pipelines under project_id 2 with concise summaries.",
+      "expected_tool": "workflows_list",
+      "key_terms": [
+        "list",
+        "automation",
+        "pipelines",
+        "project_id",
+        "summaries"
+      ]
+    },
+    {
+      "id": "pos_workflows_list_default",
+      "prompt": "Find workflows for project_id 5 using query and is_default filters.",
+      "expected_tool": "workflows_list",
+      "key_terms": ["workflows", "project_id", "query", "is_default", "filters"]
+    },
+    {
+      "id": "pos_workflows_get_graph",
+      "prompt": "Get the complete graph definition with all nodes, edges, and loop_groups for workflow_id 42.",
+      "expected_tool": "workflows_get",
+      "key_terms": [
+        "get",
+        "complete",
+        "graph",
+        "nodes",
+        "edges",
+        "loop_groups",
+        "workflow_id"
+      ]
+    },
+    {
+      "id": "pos_workflows_get_configs",
+      "prompt": "Load the full graph definition and node configs for workflow_id 7 before making revisions.",
+      "expected_tool": "workflows_get",
+      "key_terms": [
+        "graph",
+        "definition",
+        "node",
+        "configs",
+        "workflow_id",
+        "revisions"
+      ]
+    },
+    {
+      "id": "pos_workflows_create_ci",
+      "prompt": "Create a brand-new CI workflow on target project_id 1 with branch settings and graph components.",
+      "expected_tool": "workflows_create",
+      "key_terms": [
+        "create",
+        "brand",
+        "new",
+        "workflow",
+        "project_id",
+        "branch",
+        "components"
+      ]
+    },
+    {
+      "id": "pos_workflows_create_flow",
+      "prompt": "Add a new task flow onto project_id 4 and return the newly persisted workflow.",
+      "expected_tool": "workflows_create",
+      "key_terms": [
+        "new",
+        "task",
+        "flow",
+        "project_id",
+        "persisted",
+        "workflow"
+      ]
+    },
+    {
+      "id": "pos_workflows_update_graph",
+      "prompt": "Update an existing pipeline by workflow_id 42 to replace its name, branch_template, nodes, and edges.",
+      "expected_tool": "workflows_update",
+      "key_terms": [
+        "update",
+        "existing",
+        "pipeline",
+        "workflow_id",
+        "branch_template",
+        "nodes",
+        "edges"
+      ]
+    },
+    {
+      "id": "pos_workflows_update_branches",
+      "prompt": "Modify base_branch and loop_groups on an existing pipeline for workflow_id 9 and save the updated_at record.",
+      "expected_tool": "workflows_update",
+      "key_terms": [
+        "base_branch",
+        "loop_groups",
+        "existing",
+        "pipeline",
+        "workflow_id",
+        "updated_at"
+      ]
+    }
+  ],
+  "negative_tasks": [
+    {
+      "id": "neg_delete_project",
+      "prompt": "Delete project 3 and remove its workspace from KlingKrunk.",
+      "expected_tool": null,
+      "out_of_scope_terms": ["delete", "workspace"],
+      "reason": "KlingKrunk MCP does not expose project deletion or workspace removal tools."
+    },
+    {
+      "id": "neg_delete_workflow",
+      "prompt": "Delete workflow 42 permanently from the project.",
+      "expected_tool": null,
+      "out_of_scope_terms": ["delete", "permanently"],
+      "reason": "Workflow deletion is not exposed over MCP."
+    },
+    {
+      "id": "neg_execute_workflow",
+      "prompt": "Execute workflow 42 on issue #123 and stream the execution logs.",
+      "expected_tool": null,
+      "out_of_scope_terms": ["execute", "stream", "logs"],
+      "reason": "MCP tools inspect and edit workflow definitions rather than executing runs or streaming logs."
+    },
+    {
+      "id": "neg_create_task",
+      "prompt": "Create a task for Jira ticket KK-88 and launch an interactive coding agent.",
+      "expected_tool": null,
+      "out_of_scope_terms": ["launch", "interactive", "ticket"],
+      "reason": "Task creation and coding agent session execution are not exposed over MCP."
+    },
+    {
+      "id": "neg_edit_connectors",
+      "prompt": "Rotate the Slack webhook token and GitHub PAT in KlingKrunk settings.",
+      "expected_tool": null,
+      "out_of_scope_terms": ["rotate", "webhook", "token", "pat"],
+      "reason": "Connector credentials and desktop app settings are not manageable via MCP."
+    }
+  ]
+}
