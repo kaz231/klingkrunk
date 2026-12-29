@@ -475,6 +475,11 @@
     --xy-edge-stroke-width: 2.5;
   }
 
+  [data-testid="timeline-flow-canvas"] :global(.svelte-flow__edge-labels) {
+    z-index: 10;
+    pointer-events: none;
+  }
+
   [data-testid="timeline-flow-canvas"] :global(.svelte-flow__node-loop_group) {
     pointer-events: none;
   }

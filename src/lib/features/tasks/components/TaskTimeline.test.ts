@@ -1,3 +1,5 @@
+import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
+import { compile, preprocess } from "svelte/compiler";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   cleanup,
@@ -7,6 +9,7 @@ import {
   within,
 } from "@testing-library/svelte";
 import TaskTimeline from "./TaskTimeline.svelte";
+import taskTimelineSource from "./TaskTimeline.svelte?raw";
 import type { Task } from "../types.js";
 
 beforeAll(() => {
@@ -1099,5 +1102,95 @@ describe("TaskTimeline", () => {
     }
 
     expect(onSelectStep).toHaveBeenCalledTimes(nodeSelectors.length * 2);
+  });
+
+  it("renders .svelte-flow__edge-labels above all timeline nodes and edge lines without blocking canvas pointer events", async () => {
+    const { container } = render(TaskTimeline, {
+      props: {
+        task: makeTask({
+          id: 50,
+          pr_url: "https://github.com/acme/web/pull/50",
+        }),
+        steps: [
+          {
+            step_key: "workflow_step_1",
+            step_type: "create_pull_request",
+            title: "Create Pull Request",
+            status: "completed",
+            subtitle: "https://github.com/acme/web/pull/50",
+          },
+          {
+            step_key: "review_50_step_0",
+            step_type: "pr_review",
+            title: "PR Review · @alice",
+            status: "completed",
+            config_json: JSON.stringify({
+              parent_step_key: "workflow_step_1",
+              github_review_id: 50,
+              review_type: "comments",
+              reviewer_login: "alice",
+              comment_count: 1,
+            }),
+          },
+        ],
+      },
+    });
+
+    const canvas = container.querySelector(
+      '[data-testid="timeline-flow-canvas"]',
+    ) as HTMLElement;
+    expect(canvas).toBeTruthy();
+
+    const edgeLabelsLayer = canvas.querySelector(
+      ".svelte-flow__edge-labels",
+    ) as HTMLElement;
+    expect(edgeLabelsLayer).toBeTruthy();
+
+    const scopeClass = Array.from(canvas.classList).find((c) =>
+      c.startsWith("svelte-"),
+    );
+    const preprocessed = await preprocess(
+      taskTimelineSource,
+      vitePreprocess(),
+      {
+        filename: "TaskTimeline.svelte",
+      },
+    );
+    const compiled = compile(preprocessed.code, {
+      filename: "TaskTimeline.svelte",
+      cssHash: scopeClass ? () => scopeClass : undefined,
+    });
+    expect(compiled.css?.code).toBeTruthy();
+
+    const styleEl = document.createElement("style");
+    styleEl.textContent = compiled.css?.code ?? "";
+    document.head.appendChild(styleEl);
+
+    try {
+      const edgeLabelsStyle = getComputedStyle(edgeLabelsLayer);
+      const edgeLabelsZIndex = Number.parseInt(edgeLabelsStyle.zIndex, 10);
+      expect(Number.isFinite(edgeLabelsZIndex)).toBe(true);
+      expect(edgeLabelsZIndex).toBeGreaterThan(2);
+      expect(edgeLabelsStyle.pointerEvents).toBe("none");
+
+      const nodeElements = Array.from(
+        canvas.querySelectorAll<HTMLElement>(".svelte-flow__node"),
+      );
+      expect(nodeElements.length).toBeGreaterThan(0);
+      for (const nodeEl of nodeElements) {
+        const parsedNodeZ = Number.parseInt(nodeEl.style.zIndex || "0", 10);
+        expect(edgeLabelsZIndex).toBeGreaterThan(parsedNodeZ);
+      }
+
+      const edgeWrappers = Array.from(
+        canvas.querySelectorAll<HTMLElement>(".svelte-flow__edge-wrapper"),
+      );
+      for (const edgeEl of edgeWrappers) {
+        const parsedEdgeZ = Number.parseInt(edgeEl.style.zIndex || "0", 10);
+        expect(edgeLabelsZIndex).toBeGreaterThan(parsedEdgeZ);
+      }
+    } finally {
+      styleEl.remove();
+    }
   });
 });
