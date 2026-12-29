@@ -69,6 +69,7 @@ export class ProjectWorkflowsView {
     this.stepNodes = page.getByTestId("workflow-step-node");
     this.endNodes = page.getByTestId("workflow-end-node");
     this.loopGroupNodes = page.getByTestId("workflow-loop-group-node");
+    this.edgePaths = page.getByTestId("workflow-edge-path");
     this.edgeLabels = page.getByTestId("workflow-edge-label");
     this.addStartButton = page.getByTestId("workflow-add-node-start");
     this.addStepButtons = page.getByTestId("workflow-add-node-step");
@@ -195,6 +196,24 @@ export class ProjectWorkflowsView {
   async openEdgeConfig(index = 0) {
     await this.waitForCanvasSettled();
     await this.edgeLabels.nth(index).click();
+  }
+
+  edgeLabelFor(sourceNodeKey, targetNodeKey) {
+    return this.canvas.locator(
+      `[data-testid="workflow-edge-label"][data-edge-source="${sourceNodeKey}"][data-edge-target="${targetNodeKey}"]`,
+    );
+  }
+
+  highlightedEdgeLabels() {
+    return this.canvas.locator(
+      '[data-testid="workflow-edge-label"][data-edge-highlighted="true"]',
+    );
+  }
+
+  highlightedEdgePaths() {
+    return this.canvas.locator(
+      '[data-testid="workflow-edge-path"][data-edge-highlighted="true"]',
+    );
   }
 
   async closeDrawer() {
