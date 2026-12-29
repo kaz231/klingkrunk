@@ -73,6 +73,17 @@ export class ProjectWorkflowsView {
     this.edgeLabels = page.getByTestId("workflow-edge-label");
     this.addStartButton = page.getByTestId("workflow-add-node-start");
     this.addStepButtons = page.getByTestId("workflow-add-node-step");
+    this.nodeEventMenu = page.getByTestId("workflow-node-event-menu");
+    this.edgeContextMenu = page.getByTestId("workflow-edge-context-menu");
+    this.edgeDeleteAction = page.getByTestId("workflow-edge-delete-action");
+    this.deleteEdgeDialog = page.getByTestId("delete-workflow-edge-dialog");
+    this.deleteEdgeRemovedNodes = page.getByTestId("delete-edge-removed-nodes");
+    this.confirmDeleteEdgeButton = page.getByTestId(
+      "confirm-delete-workflow-edge",
+    );
+    this.cancelDeleteEdgeButton = page.getByTestId(
+      "cancel-delete-workflow-edge",
+    );
     this.newLoopGroupButton = page.getByTestId("canvas-new-loop-group-button");
     this.drawer = page.getByTestId("workflow-config-drawer");
     this.closeDrawerButton = page.getByRole("button", {
@@ -193,9 +204,31 @@ export class ProjectWorkflowsView {
       .click();
   }
 
-  async openEdgeConfig(index = 0) {
+  async openEdgeContextMenu(index = 0) {
     await this.waitForCanvasSettled();
     await this.edgeLabels.nth(index).click();
+  }
+
+  edgeLabelByEvent(event) {
+    return this.canvas.locator(
+      `[data-testid="workflow-edge-label"][data-edge-event="${event}"]`,
+    );
+  }
+
+  nodeEventMenuItem(event) {
+    return this.nodeEventMenu.getByTestId(`workflow-event-menu-item-${event}`);
+  }
+
+  async openAddStartMenu() {
+    await this.waitForCanvasSettled();
+    await this.startNode.hover();
+    await this.addStartButton.click();
+  }
+
+  async openAddStepMenu(stepIndex = 0) {
+    await this.waitForCanvasSettled();
+    await this.stepNodes.nth(stepIndex).hover();
+    await this.addStepButtons.nth(stepIndex).click();
   }
 
   edgeLabelFor(sourceNodeKey, targetNodeKey) {
@@ -232,14 +265,14 @@ export class ProjectWorkflowsView {
     return this.addDialog.getByTestId(`add-branch-mode-${mode}`);
   }
 
-  async openAddStartDialog() {
-    await this.waitForCanvasSettled();
-    await this.addStartButton.click();
+  async openAddStartDialog(event = "completed") {
+    await this.openAddStartMenu();
+    await this.nodeEventMenuItem(event).click();
   }
 
-  async openAddStepDialog(stepIndex = 0) {
-    await this.waitForCanvasSettled();
-    await this.addStepButtons.nth(stepIndex).click();
+  async openAddStepDialog(stepIndex = 0, event = "completed") {
+    await this.openAddStepMenu(stepIndex);
+    await this.nodeEventMenuItem(event).click();
   }
 
   async confirmAddOption(optionId) {
@@ -251,9 +284,9 @@ export class ProjectWorkflowsView {
     const stepType = resolveStepType(stepTypeOrLabel);
     const stepCount = await this.stepNodes.count();
     if (stepCount === 0) {
-      await this.openAddStartDialog();
+      await this.openAddStartDialog(event);
     } else {
-      await this.openAddStepDialog(stepCount - 1);
+      await this.openAddStepDialog(stepCount - 1, event);
     }
     await this.addDialogEvent(event).click();
     await this.addDialogOption(`step:${stepType}`).click();
@@ -273,7 +306,7 @@ export class ProjectWorkflowsView {
       mode = "parallel",
     } = {},
   ) {
-    await this.openAddStepDialog(stepIndex);
+    await this.openAddStepDialog(stepIndex, event);
     await this.addDialogEvent(event).click();
     if (stepType) {
       await this.addDialogOption(`step:${stepType}`).click();

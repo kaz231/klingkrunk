@@ -75,11 +75,13 @@
     menuTestId?: string | undefined;
     triggerBare?: boolean;
     triggerClass?: string;
+    triggerAttributes?: Record<string, string | undefined>;
     menuClass?: string;
     triggerTitle?: string | undefined;
     triggerContent?: Snippet<[{ open: boolean }]> | undefined;
     stopPropagation?: boolean;
     class?: string;
+    onTriggerClick?: ((event?: MouseEvent) => void) | undefined;
     onSelect?: ((item: ActionMenuActionItem) => void) | undefined;
   }
 
@@ -94,11 +96,13 @@
     menuTestId = undefined,
     triggerBare = false,
     triggerClass = "",
+    triggerAttributes = {},
     menuClass = "",
     triggerTitle = undefined,
     triggerContent = undefined,
     stopPropagation = false,
     class: className = "",
+    onTriggerClick = undefined,
     onSelect = undefined,
   }: Props = $props();
 
@@ -120,6 +124,7 @@
       SUBMENU_ALIGN_CLASSES[ACTION_MENU_ALIGN.RIGHT],
   );
   let triggerAttrs = $derived({
+    ...triggerAttributes,
     "data-testid": triggerTestId,
     "aria-label": label,
     title: triggerTitle ?? label,
@@ -243,6 +248,7 @@
       event?.stopPropagation();
     }
     if (disabled) return;
+    onTriggerClick?.(event);
     if (open) {
       closeMenu(false);
     } else {

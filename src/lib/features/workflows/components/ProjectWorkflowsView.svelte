@@ -33,9 +33,11 @@
     getAddableOptionsForTarget,
     getSelectedNodeTitle,
     loopGroupCanvasId,
+    planEdgeRemoval,
     resolveSelectedNode,
   } from "../workflowGraph.js";
   import AddWorkflowNodeDialog from "./AddWorkflowNodeDialog.svelte";
+  import DeleteWorkflowEdgeDialog from "./DeleteWorkflowEdgeDialog.svelte";
   import WorkflowEditorHeader from "./WorkflowEditorHeader.svelte";
   import WorkflowFlowCanvas from "./WorkflowFlowCanvas.svelte";
   import { createWorkflowGraphActions } from "./workflowGraphActions.js";
@@ -74,6 +76,7 @@
   let form = $state<WorkflowFormState>(schema.createFormState(null, 0));
   let selectedNodeId = $state<string | null>(null);
   let addDialogTarget = $state<WorkflowAddTarget | null>(null);
+  let pendingRemoveEdgeKey = $state<number | null>(null);
 
   const reqSeq = { wf: 0, ctx: 0, mut: 0 };
   let disposed = false;
@@ -117,6 +120,25 @@
       context: stepContext,
     }),
   );
+  let edgeRemovalPlan = $derived(
+    pendingRemoveEdgeKey !== null
+      ? planEdgeRemoval(form, pendingRemoveEdgeKey)
+      : null,
+  );
+  let pendingEdgeSourceNode = $derived(
+    edgeRemovalPlan?.edge
+      ? (form.nodes.find(
+          (n) => n.nodeKey === edgeRemovalPlan.edge?.sourceNodeKey,
+        ) ?? null)
+      : null,
+  );
+  let pendingEdgeTargetNode = $derived(
+    edgeRemovalPlan?.edge
+      ? (form.nodes.find(
+          (n) => n.nodeKey === edgeRemovalPlan.edge?.targetNodeKey,
+        ) ?? null)
+      : null,
+  );
 
   let graph = $derived(
     buildWorkflowGraph({
@@ -135,6 +157,9 @@
     },
     onOpenAddDialog(target) {
       addDialogTarget = target;
+    },
+    onRequestRemoveEdge(edgeLocalKey) {
+      pendingRemoveEdgeKey = edgeLocalKey;
     },
   });
 
@@ -157,6 +182,7 @@
       form = next.form;
       selectedNodeId = null;
       addDialogTarget = null;
+      pendingRemoveEdgeKey = null;
       return true;
     } catch (err) {
       if (!disposed && project?.id === pid && seq === reqSeq.wf) {
@@ -164,6 +190,7 @@
         selectedId = null;
         selectedNodeId = null;
         addDialogTarget = null;
+        pendingRemoveEdgeKey = null;
         errorMsg = String(err);
       }
       return false;
@@ -207,6 +234,7 @@
       selectedId = null;
       selectedNodeId = null;
       addDialogTarget = null;
+      pendingRemoveEdgeKey = null;
       form = schema.createFormState(null, 0);
       savedBanner = "";
       errorMsg = "";
@@ -243,6 +271,7 @@
     selectedId = id;
     selectedNodeId = null;
     addDialogTarget = null;
+    pendingRemoveEdgeKey = null;
     form = schema.createFormState(wf, workflows.length, stepContext);
   }
 
@@ -482,7 +511,7 @@
           onRemoveLoopGroup={graphActions.removeLoopGroup}
           onAddEdge={graphActions.addEdge}
           onUpdateEdge={graphActions.updateEdge}
-          onRemoveEdge={graphActions.removeEdge}
+          onRemoveEdge={(edgeKey) => (pendingRemoveEdgeKey = edgeKey)}
         />
       </WorkflowNodeConfigDrawer>
     </div>
@@ -494,4 +523,21 @@
   optionsData={addDialogOptions}
   onClose={() => (addDialogTarget = null)}
   onConfirm={graphActions.confirmAddNode}
+/>
+
+<DeleteWorkflowEdgeDialog
+  open={Boolean(edgeRemovalPlan?.edge)}
+  edge={edgeRemovalPlan?.edge ?? null}
+  sourceNode={pendingEdgeSourceNode}
+  targetNode={pendingEdgeTargetNode}
+  removedNodes={edgeRemovalPlan?.removedNodes ?? []}
+  {project}
+  context={stepContext}
+  onClose={() => (pendingRemoveEdgeKey = null)}
+  onConfirm={() => {
+    if (pendingRemoveEdgeKey !== null) {
+      graphActions.removeEdge(pendingRemoveEdgeKey);
+      pendingRemoveEdgeKey = null;
+    }
+  }}
 />

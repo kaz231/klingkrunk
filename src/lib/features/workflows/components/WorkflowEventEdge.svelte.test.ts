@@ -125,7 +125,7 @@ describe("WorkflowEventEdge", () => {
     expect(svgPath).toBeTruthy();
     expect(pathGroup.getAttribute("data-edge-highlighted")).toBeNull();
     expect(labelBtn.getAttribute("data-edge-highlighted")).toBeNull();
-    expect(labelBtn.className).not.toContain("border-accent-primary");
+    expect(labelBtn.classList.contains("border-accent-primary")).toBe(false);
 
     // Selecting target step node highlights both edge path and label
     reactiveSelectedNodeId = "node:step_1";
@@ -134,8 +134,8 @@ describe("WorkflowEventEdge", () => {
     expect(pathGroup.getAttribute("data-edge-highlighted")).toBe("true");
     expect(pathGroup.getAttribute("data-edge-incoming")).toBe("true");
     expect(labelBtn.getAttribute("data-edge-highlighted")).toBe("true");
-    expect(labelBtn.className).toContain("border-accent-primary");
-    expect(labelBtn.className).toContain("bg-accent-subtle");
+    expect(labelBtn.classList.contains("border-accent-primary")).toBe(true);
+    expect(labelBtn.classList.contains("bg-accent-subtle")).toBe(true);
 
     // Selecting another node clears the highlight
     reactiveSelectedNodeId = "node:step_2";
@@ -143,7 +143,7 @@ describe("WorkflowEventEdge", () => {
 
     expect(pathGroup.getAttribute("data-edge-highlighted")).toBeNull();
     expect(labelBtn.getAttribute("data-edge-highlighted")).toBeNull();
-    expect(labelBtn.className).not.toContain("border-accent-primary");
+    expect(labelBtn.classList.contains("border-accent-primary")).toBe(false);
 
     // Selecting the edge directly highlights both path and label
     await fireEvent.click(labelBtn);
@@ -153,7 +153,7 @@ describe("WorkflowEventEdge", () => {
     expect(pathGroup.getAttribute("data-edge-highlighted")).toBe("true");
     expect(pathGroup.getAttribute("data-edge-selected")).toBe("true");
     expect(labelBtn.getAttribute("data-edge-highlighted")).toBe("true");
-    expect(labelBtn.className).toContain("border-accent-primary");
+    expect(labelBtn.classList.contains("border-accent-primary")).toBe(true);
 
     // Clearing selection resets the highlight
     reactiveSelectedNodeId = null;
@@ -194,13 +194,13 @@ describe("WorkflowEventEdge", () => {
     reactiveSelectedNodeId = "node:step_1";
     await tick();
     expect(loopBackLabel.getAttribute("data-edge-highlighted")).toBe("true");
-    expect(loopBackLabel.textContent?.trim()).toBe("↺ completed");
+    expect(loopBackLabel.textContent?.trim()).toBe("↺ Completed");
     expect(exitLabel.getAttribute("data-edge-highlighted")).toBeNull();
 
     reactiveSelectedNodeId = "node:end";
     await tick();
     expect(loopBackLabel.getAttribute("data-edge-highlighted")).toBeNull();
     expect(exitLabel.getAttribute("data-edge-highlighted")).toBe("true");
-    expect(exitLabel.textContent?.trim()).toBe("↪ completed");
+    expect(exitLabel.textContent?.trim()).toBe("↪ Completed");
   });
 });

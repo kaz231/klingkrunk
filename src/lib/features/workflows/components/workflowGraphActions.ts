@@ -207,11 +207,21 @@ export function createWorkflowGraphActions(
     removeEdge(edgeLocalKey) {
       const selected = deps.getSelectedNode();
       const form = deps.getForm();
-      form.edges = removeEdgeFromForm(form, edgeLocalKey);
-      if (
-        selected?.kind === SELECTED_NODE_KIND.EDGE &&
-        selected.edge.localKey === edgeLocalKey
-      ) {
+      const next = removeEdgeFromForm(form, edgeLocalKey);
+      form.nodes = next.nodes;
+      form.edges = next.edges;
+      form.loopGroups = next.loopGroups;
+      if (!selected) return;
+      const selectionRemoved =
+        (selected.kind === SELECTED_NODE_KIND.EDGE &&
+          !next.edges.some((e) => e.localKey === selected.edge.localKey)) ||
+        ((selected.kind === SELECTED_NODE_KIND.START ||
+          selected.kind === SELECTED_NODE_KIND.STEP ||
+          selected.kind === SELECTED_NODE_KIND.END) &&
+          !next.nodes.some((n) => n.nodeKey === selected.node.nodeKey)) ||
+        (selected.kind === SELECTED_NODE_KIND.LOOP_GROUP &&
+          !next.loopGroups.some((g) => g.groupKey === selected.group.groupKey));
+      if (selectionRemoved) {
         deps.setSelectedNodeId(null);
       }
     },

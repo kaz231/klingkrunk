@@ -41,17 +41,13 @@ vi.mock("../api.js", () => ({
   listProjectBlackboardExamples: apiMocks.listProjectBlackboardExamples,
 }));
 
-vi.mock("$lib/features/projects", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("$lib/features/projects")>();
-  return {
-    ...actual,
-    listProjectPrTemplates: apiMocks.listProjectPrTemplates,
-    listProjectGithubWorkflows: apiMocks.listProjectGithubWorkflows,
-    listProjectRemoteBranches: apiMocks.listProjectRemoteBranches,
-    detectProjectTechnologies: apiMocks.detectProjectTechnologies,
-  };
-});
+vi.mock("$lib/features/projects", () => ({
+  listProjectPrTemplates: apiMocks.listProjectPrTemplates,
+  listProjectGithubWorkflows: apiMocks.listProjectGithubWorkflows,
+  listProjectRemoteBranches: apiMocks.listProjectRemoteBranches,
+  detectProjectTechnologies: apiMocks.detectProjectTechnologies,
+  listProjectIssueStatuses: vi.fn().mockResolvedValue([]),
+}));
 
 vi.mock("$lib/features/connectors", async (importOriginal) => {
   const actual =
@@ -74,6 +70,7 @@ import type {
   WorkflowNode,
   WorkflowNodeInput,
 } from "../types.js";
+import EdgeConfig from "./EdgeConfig.svelte";
 import ProjectWorkflowsView from "./ProjectWorkflowsView.svelte";
 import WorkflowListSidebar from "./WorkflowListSidebar.svelte";
 
@@ -108,10 +105,23 @@ async function openStepDrawer(index: number) {
   await clickNode(nodes[index]);
 }
 
-async function addStepFromStart(stepType: string, event = "completed") {
+async function openStartEventMenu() {
   await fireEvent.click(screen.getByTestId("workflow-add-node-start"));
   await flushUi();
-  await fireEvent.click(screen.getByTestId(`add-dialog-event-${event}`));
+}
+
+async function openStepEventMenu(stepIndex: number) {
+  const addBtns = screen.getAllByTestId("workflow-add-node-step");
+  await fireEvent.click(addBtns[stepIndex]);
+  await flushUi();
+}
+
+async function addStepFromStart(stepType: string, event = "completed") {
+  await openStartEventMenu();
+  await fireEvent.click(
+    screen.getByTestId(`workflow-event-menu-item-${event}`),
+  );
+  await flushUi();
   await fireEvent.click(screen.getByTestId(`add-node-option-step:${stepType}`));
   await fireEvent.click(screen.getByTestId("confirm-add-workflow-node"));
   await flushUi();
@@ -123,10 +133,11 @@ async function addBranchFromStep(
   event = "completed",
   mode: "parallel" | "insert" | null = null,
 ) {
-  const addBtns = screen.getAllByTestId("workflow-add-node-step");
-  await fireEvent.click(addBtns[stepIndex]);
+  await openStepEventMenu(stepIndex);
+  await fireEvent.click(
+    screen.getByTestId(`workflow-event-menu-item-${event}`),
+  );
   await flushUi();
-  await fireEvent.click(screen.getByTestId(`add-dialog-event-${event}`));
   await fireEvent.click(screen.getByTestId(`add-node-option-step:${stepType}`));
   if (mode) {
     const modeBtn = screen.queryByTestId(`add-branch-mode-${mode}`);
@@ -465,7 +476,10 @@ describe("ProjectWorkflowsView", () => {
       (screen.getByLabelText("Workflow Name") as HTMLInputElement).value,
     ).toBe("CI Pipeline");
     expect(screen.queryByText(/no cli|no llm|no tmpl|no tech/)).toBeNull();
-    await fireEvent.click(screen.getByTestId("workflow-add-node-start"));
+    await openStartEventMenu();
+    await fireEvent.click(
+      screen.getByTestId("workflow-event-menu-item-completed"),
+    );
     await flushUi();
     expect(screen.queryByTestId("add-node-option-step:js_install")).toBeNull();
     expect(warnSpy).toHaveBeenCalled();
@@ -575,10 +589,17 @@ describe("ProjectWorkflowsView", () => {
       target: { value: "Implement {task.key}" },
     });
 
-    // 2. From AI Agent, select 'not_modified' event and add a new named End node ("No Changes")
-    await fireEvent.click(screen.getAllByTestId("workflow-add-node-step")[0]);
+    // 2. From AI Agent, select 'not_modified' event from context menu and add a new named End node ("No Changes")
+    await openStepEventMenu(0);
+    await fireEvent.click(
+      screen.getByTestId("workflow-event-menu-item-not_modified"),
+    );
     await flushUi();
-    await fireEvent.click(screen.getByTestId("add-dialog-event-not_modified"));
+    expect(
+      screen
+        .getByTestId("add-dialog-event-not_modified")
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
     await fireEvent.click(screen.getByTestId("add-node-option-end"));
     await fireEvent.input(screen.getByTestId("add-end-label-input"), {
       target: { value: "No Changes" },
@@ -950,5 +971,177 @@ describe("ProjectWorkflowsView", () => {
       },
     });
     expect(screen.getByText("New Workflow")).toBeTruthy();
+  });
+
+  it("renders friendly event labels across menus, edge pills, dialogs, and config views, and confirms cascading edge deletion", async () => {
+    apiMocks.listProjectWorkflows.mockResolvedValue([]);
+
+    render(ProjectWorkflowsView, {
+      props: { project: baseProject, gitInfo: null, onBack: vi.fn() },
+    });
+    await flushUi();
+
+    // Start node menu only lists Completed
+    await openStartEventMenu();
+    const startMenu = screen.getByTestId("workflow-node-event-menu");
+    expect(startMenu.textContent).toContain("Completed");
+    expect(screen.queryByTestId("workflow-event-menu-item-failed")).toBeNull();
+    await fireEvent.click(
+      screen.getByTestId("workflow-event-menu-item-completed"),
+    );
+    await flushUi();
+
+    // Add Create Pull Request step
+    await fireEvent.click(
+      screen.getByTestId("add-node-option-step:create_pull_request"),
+    );
+    await fireEvent.click(screen.getByTestId("confirm-add-workflow-node"));
+    await flushUi();
+
+    // StartNodeConfig shows friendly event label "Completed"
+    await openStartDrawer();
+    expect(
+      screen.getByTestId("start-outgoing-edges-section").textContent,
+    ).toContain("Completed");
+
+    // Step node menu for create_pull_request lists allowed events with friendly labels
+    await openStepEventMenu(0);
+    const prMenu = screen.getByTestId("workflow-node-event-menu");
+    expect(prMenu.textContent).toContain("PR Merged");
+    expect(prMenu.textContent).toContain("PR Conflict");
+    expect(prMenu.textContent).toContain("PR Review Assigned");
+    expect(prMenu.textContent).toContain("PR Action Failed");
+    expect(
+      screen.queryByTestId("workflow-event-menu-item-code_modified"),
+    ).toBeNull();
+
+    // Selecting "PR Merged" opens AddWorkflowNodeDialog with "merged" preselected
+    await fireEvent.click(
+      screen.getByTestId("workflow-event-menu-item-merged"),
+    );
+    await flushUi();
+    const dialog = screen.getByTestId("add-workflow-node-dialog");
+    expect(
+      screen
+        .getByTestId("add-dialog-event-merged")
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(dialog.textContent).toContain("PR Merged");
+
+    // Add an unshared script step on PR Merged
+    await fireEvent.click(screen.getByTestId("add-node-option-step:script"));
+    await fireEvent.click(screen.getByTestId("confirm-add-workflow-node"));
+    await flushUi();
+
+    // Add an unshared dedicated End node off that script step so we have a multi-node unshared branch
+    await addBranchFromStep(1, "slack_notification", "completed", "parallel");
+    expect(screen.getAllByTestId("workflow-step-node")).toHaveLength(3);
+
+    // WorkflowStepConfig shows friendly event labels in edge dropdown while keeping raw option values
+    await openStepDrawer(0);
+    const stepEdgesSection = screen.getByTestId("node-outgoing-edges-section");
+    expect(stepEdgesSection.textContent).toContain("PR Merged");
+    const eventSelect = stepEdgesSection.querySelector(
+      'select[aria-label="Edge event"]',
+    ) as HTMLSelectElement;
+    expect(eventSelect.value).toBe("completed");
+    const mergedOption = [...eventSelect.options].find(
+      (opt) => opt.value === "merged",
+    );
+    expect(mergedOption?.textContent).toBe("PR Merged");
+
+    // Triggering Remove Edge on the PR Merged edge opens confirmation Dialog.svelte
+    const removeButtons = stepEdgesSection.querySelectorAll("button");
+    const removeMergedButton = [...removeButtons].find(
+      (btn) => btn.textContent?.trim() === "Remove Edge",
+    );
+    // The second outgoing edge on step_1 is the PR Merged edge (first is Completed -> end)
+    const edgeRows = [
+      ...stepEdgesSection.querySelectorAll(".rounded-ui-lg.border"),
+    ];
+    const mergedRow = edgeRows.find(
+      (row) =>
+        (
+          row.querySelector(
+            'select[aria-label="Edge event"]',
+          ) as HTMLSelectElement | null
+        )?.value === "merged",
+    );
+    expect(mergedRow).toBeTruthy();
+    const mergedRemoveBtn = [...mergedRow!.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "Remove Edge",
+    )!;
+    expect(removeMergedButton).toBeTruthy();
+    await fireEvent.click(mergedRemoveBtn);
+    await flushUi();
+
+    const confirmDialog = screen.getByTestId("delete-workflow-edge-dialog");
+    expect(confirmDialog.textContent).toContain("PR Merged");
+    expect(
+      screen.getByTestId("delete-edge-removed-nodes").textContent,
+    ).toContain("Script");
+
+    // Cancelling keeps the workflow graph unchanged
+    await fireEvent.click(screen.getByTestId("cancel-delete-workflow-edge"));
+    await flushUi();
+    expect(screen.getAllByTestId("workflow-step-node")).toHaveLength(3);
+
+    // Re-open Remove Edge -> Confirm removes the edge and both unshared downstream nodes
+    await fireEvent.click(mergedRemoveBtn);
+    await flushUi();
+    await fireEvent.click(screen.getByTestId("confirm-delete-workflow-edge"));
+    await flushUi();
+
+    expect(screen.getAllByTestId("workflow-step-node")).toHaveLength(1);
+    expect(
+      screen
+        .getByTestId("node-outgoing-edges-section")
+        .querySelectorAll('select[aria-label="Edge event"]'),
+    ).toHaveLength(1);
+
+    // EdgeConfig renders friendly event labels while preserving raw option values
+    cleanup();
+    const onUpdateEdge = vi.fn();
+    render(EdgeConfig, {
+      props: {
+        edge: {
+          localKey: 1,
+          sourceNodeKey: "step_1",
+          event: "merged",
+          targetNodeKey: "end",
+        },
+        nodes: [
+          {
+            localKey: 10,
+            nodeKey: "step_1",
+            nodeType: "create_pull_request",
+            label: "Create PR",
+            loopGroupKey: null,
+            step: null,
+          },
+          {
+            localKey: 11,
+            nodeKey: "end",
+            nodeType: "end",
+            label: "Done",
+            loopGroupKey: null,
+            step: null,
+          },
+        ],
+        onUpdateEdge,
+      },
+    });
+    const edgeConfigSelect = screen.getByTestId(
+      "edge-event-select",
+    ) as HTMLSelectElement;
+    expect(edgeConfigSelect.value).toBe("merged");
+    expect(
+      [...edgeConfigSelect.options].find((o) => o.value === "merged")
+        ?.textContent,
+    ).toBe("PR Merged");
+    await fireEvent.change(edgeConfigSelect, {
+      target: { value: "pr_conflict" },
+    });
+    expect(onUpdateEdge).toHaveBeenCalledWith({ event: "pr_conflict" });
   });
 });

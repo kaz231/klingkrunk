@@ -7,6 +7,7 @@ export interface WorkflowFlowContext {
   readonly selectedNodeId: string | null;
   onSelectNode?: (nodeId: string | null) => void;
   onOpenAddDialog?: (target: WorkflowAddTarget) => void;
+  onRequestRemoveEdge?: (edgeLocalKey: number) => void;
 }
 
 export function setWorkflowFlowContext(

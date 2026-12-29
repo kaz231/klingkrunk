@@ -165,7 +165,9 @@
             class="flex items-center justify-between gap-ui-2 rounded-ui-lg border border-border-subtle bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs"
           >
             <span class="min-w-0 truncate">
-              <span class="font-ui-mono text-accent-hover">{edge.event}</span>
+              <span class="font-medium text-accent-hover">
+                {schema.getWorkflowEventLabel(edge.event)}
+              </span>
               <span class="mx-ui-1 text-text-subtle">→</span>
               <span class="text-text-primary">
                 {targetNode

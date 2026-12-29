@@ -1,8 +1,10 @@
 <script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
+  import { WORKFLOW_GRAPH_NODE_TYPE } from "../types.js";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
   import { WORKFLOW_HANDLE, type StartNodeData } from "../workflowGraph.js";
+  import WorkflowAddNodeMenu from "./WorkflowAddNodeMenu.svelte";
 
   interface Props {
     id: string;
@@ -67,19 +69,12 @@
       </div>
       <div class="flex shrink-0 items-center gap-ui-1-5">
         <Badge variant={BADGE_VARIANT.ACCENT} size={BADGE_SIZE.XS}>Start</Badge>
-        <button
-          type="button"
-          data-testid="workflow-add-node-start"
-          aria-label="Add outgoing branch from {title}"
-          title="Add outgoing branch"
-          onclick={(e) => {
-            e.stopPropagation();
-            ctx?.onOpenAddDialog?.({ sourceNodeKey: data.nodeKey });
-          }}
-          class="flex size-ui-6 cursor-pointer items-center justify-center rounded-ui-full border border-dashed border-accent-border bg-surface-canvas text-ui-xs font-semibold text-accent-hover transition hover:border-accent-hover hover:bg-accent-subtle hover:text-text-strong focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
-        >
-          +
-        </button>
+        <WorkflowAddNodeMenu
+          nodeKey={data.nodeKey}
+          nodeType={WORKFLOW_GRAPH_NODE_TYPE.START}
+          nodeTitle={title}
+          triggerTestId="workflow-add-node-start"
+        />
       </div>
     </div>
 

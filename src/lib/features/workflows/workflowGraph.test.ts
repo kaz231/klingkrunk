@@ -19,6 +19,7 @@ import {
   ADD_BRANCH_MODE,
   addEdgeToForm,
   applyAddOption,
+  buildNodeEventMenuItems,
   buildWorkflowGraph,
   createLoopGroupFromNodeInForm,
   edgeCanvasId,
@@ -26,6 +27,7 @@ import {
   getSelectedNodeTitle,
   loopGroupCanvasId,
   nodeCanvasId,
+  planEdgeRemoval,
   removeEdgeFromForm,
   removeLoopGroupFromForm,
   removeNodeFromForm,
@@ -778,7 +780,10 @@ describe("workflowGraph", () => {
     expect(
       form.edges.find((e) => e.localKey === addedEdge.localKey)?.targetNodeKey,
     ).toBe("end");
-    form.edges = removeEdgeFromForm(form, addedEdge.localKey);
+    form = {
+      ...form,
+      ...removeEdgeFromForm(form, addedEdge.localKey),
+    };
 
     // Selection resolution & titles
     const selLoop = resolveSelectedNode(form, loopGroupCanvasId(gk));
@@ -884,5 +889,278 @@ describe("workflowGraph", () => {
         }),
       ]),
     );
+  });
+
+  it("removes an edge and its unshared downstream chain while retaining shared downstream nodes", () => {
+    const form = createFormState(null, 0, baseContext);
+    const makeStep = (localKey: number, label: string) =>
+      makeScriptStep(label, `echo ${label}`, { localKey });
+
+    form.nodes = [
+      {
+        localKey: 1,
+        nodeKey: "start",
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.START,
+        label: "",
+        loopGroupKey: null,
+        step: null,
+      },
+      {
+        localKey: 2,
+        nodeKey: "step_root",
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+        label: "Root",
+        loopGroupKey: null,
+        step: makeStep(2, "Root"),
+      },
+      {
+        localKey: 3,
+        nodeKey: "step_unshared_1",
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+        label: "Unshared 1",
+        loopGroupKey: null,
+        step: makeStep(3, "Unshared 1"),
+      },
+      {
+        localKey: 4,
+        nodeKey: "step_unshared_2",
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+        label: "Unshared 2",
+        loopGroupKey: null,
+        step: makeStep(4, "Unshared 2"),
+      },
+      {
+        localKey: 5,
+        nodeKey: "step_shared",
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+        label: "Shared",
+        loopGroupKey: null,
+        step: makeStep(5, "Shared"),
+      },
+      {
+        localKey: 6,
+        nodeKey: "end_shared",
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.END,
+        label: "Done",
+        loopGroupKey: null,
+        step: null,
+      },
+      {
+        localKey: 7,
+        nodeKey: "end_unshared",
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.END,
+        label: "Aborted",
+        loopGroupKey: null,
+        step: null,
+      },
+    ];
+    form.edges = [
+      {
+        localKey: 10,
+        sourceNodeKey: "start",
+        event: WORKFLOW_NODE_EVENT.COMPLETED,
+        targetNodeKey: "step_root",
+      },
+      {
+        localKey: 11,
+        sourceNodeKey: "step_root",
+        event: WORKFLOW_NODE_EVENT.COMPLETED,
+        targetNodeKey: "step_shared",
+      },
+      {
+        localKey: 12,
+        sourceNodeKey: "step_root",
+        event: WORKFLOW_NODE_EVENT.FAILED,
+        targetNodeKey: "step_unshared_1",
+      },
+      {
+        localKey: 13,
+        sourceNodeKey: "step_unshared_1",
+        event: WORKFLOW_NODE_EVENT.COMPLETED,
+        targetNodeKey: "step_unshared_2",
+      },
+      {
+        localKey: 14,
+        sourceNodeKey: "step_unshared_2",
+        event: WORKFLOW_NODE_EVENT.COMPLETED,
+        targetNodeKey: "step_shared",
+      },
+      {
+        localKey: 15,
+        sourceNodeKey: "step_unshared_1",
+        event: WORKFLOW_NODE_EVENT.FAILED,
+        targetNodeKey: "end_unshared",
+      },
+      {
+        localKey: 16,
+        sourceNodeKey: "step_shared",
+        event: WORKFLOW_NODE_EVENT.COMPLETED,
+        targetNodeKey: "end_shared",
+      },
+    ];
+
+    const plan = planEdgeRemoval(form, 12);
+    expect(plan.edge?.localKey).toBe(12);
+    expect(plan.removedNodes.map((n) => n.nodeKey)).toEqual([
+      "step_unshared_1",
+      "step_unshared_2",
+      "end_unshared",
+    ]);
+
+    const next = removeEdgeFromForm(form, 12);
+    expect(next.nodes.map((n) => n.nodeKey)).toEqual([
+      "start",
+      "step_root",
+      "step_shared",
+      "end_shared",
+    ]);
+    expect(next.edges.map((e) => e.localKey)).toEqual([10, 11, 16]);
+  });
+
+  it("removes disconnected downstream cycles and empty loop groups while retaining nodes reachable by remaining paths", () => {
+    const form = createFormState(null, 0, baseContext);
+    form.nodes = [
+      {
+        localKey: 1,
+        nodeKey: "start",
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.START,
+        label: "",
+        loopGroupKey: null,
+        step: null,
+      },
+      {
+        localKey: 2,
+        nodeKey: "step_entry",
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+        label: "Entry",
+        loopGroupKey: null,
+        step: makeScriptStep("Entry", "echo 1", { localKey: 2 }),
+      },
+      {
+        localKey: 3,
+        nodeKey: "step_loop_a",
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+        label: "Loop A",
+        loopGroupKey: "loop_1",
+        step: makeScriptStep("Loop A", "echo a", { localKey: 3 }),
+      },
+      {
+        localKey: 4,
+        nodeKey: "step_loop_b",
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+        label: "Loop B",
+        loopGroupKey: "loop_1",
+        step: makeScriptStep("Loop B", "echo b", { localKey: 4 }),
+      },
+      {
+        localKey: 5,
+        nodeKey: "end",
+        nodeType: WORKFLOW_GRAPH_NODE_TYPE.END,
+        label: "Done",
+        loopGroupKey: null,
+        step: null,
+      },
+    ];
+    form.edges = [
+      {
+        localKey: 10,
+        sourceNodeKey: "start",
+        event: WORKFLOW_NODE_EVENT.COMPLETED,
+        targetNodeKey: "step_entry",
+      },
+      {
+        localKey: 11,
+        sourceNodeKey: "step_entry",
+        event: WORKFLOW_NODE_EVENT.COMPLETED,
+        targetNodeKey: "end",
+      },
+      {
+        localKey: 12,
+        sourceNodeKey: "step_entry",
+        event: WORKFLOW_NODE_EVENT.FAILED,
+        targetNodeKey: "step_loop_a",
+      },
+      {
+        localKey: 13,
+        sourceNodeKey: "step_loop_a",
+        event: WORKFLOW_NODE_EVENT.FAILED,
+        targetNodeKey: "step_loop_b",
+      },
+      {
+        localKey: 14,
+        sourceNodeKey: "step_loop_b",
+        event: WORKFLOW_NODE_EVENT.COMPLETED,
+        targetNodeKey: "step_loop_a",
+      },
+      {
+        localKey: 15,
+        sourceNodeKey: "step_loop_a",
+        event: WORKFLOW_NODE_EVENT.COMPLETED,
+        targetNodeKey: "end",
+      },
+    ];
+    form.loopGroups = [
+      {
+        localKey: 20,
+        groupKey: "loop_1",
+        label: "Retry Loop",
+        iterationLimit: 3,
+        entryNodeKey: "step_loop_a",
+      },
+    ];
+
+    // Deleting the loop-back edge keeps both loop nodes because they are still reachable from start
+    const afterLoopBackRemoval = removeEdgeFromForm(form, 14);
+    expect(afterLoopBackRemoval.nodes.map((n) => n.nodeKey)).toEqual([
+      "start",
+      "step_entry",
+      "step_loop_a",
+      "step_loop_b",
+      "end",
+    ]);
+    expect(afterLoopBackRemoval.edges.map((e) => e.localKey)).toEqual([
+      10, 11, 12, 13, 15,
+    ]);
+    expect(afterLoopBackRemoval.loopGroups).toHaveLength(1);
+
+    // Deleting the entry edge to the loop removes the unreachable cycle & empty loop group while keeping shared end
+    const afterBranchRemoval = removeEdgeFromForm(form, 12);
+    expect(afterBranchRemoval.nodes.map((n) => n.nodeKey)).toEqual([
+      "start",
+      "step_entry",
+      "end",
+    ]);
+    expect(afterBranchRemoval.edges.map((e) => e.localKey)).toEqual([10, 11]);
+    expect(afterBranchRemoval.loopGroups).toEqual([]);
+  });
+
+  it("builds friendly event menu items filtered by allowed outgoing events for each node type", () => {
+    const selected: string[] = [];
+    const startItems = buildNodeEventMenuItems(
+      WORKFLOW_GRAPH_NODE_TYPE.START,
+      (ev) => selected.push(ev),
+    );
+    expect(startItems.map((i) => ("label" in i ? i.label : ""))).toEqual([
+      "Completed",
+    ]);
+
+    const prItems = buildNodeEventMenuItems(
+      WORKFLOW_GRAPH_NODE_TYPE.CREATE_PULL_REQUEST,
+      (ev) => selected.push(ev),
+    );
+    expect(prItems.map((i) => ("label" in i ? i.label : ""))).toEqual([
+      "Completed",
+      "Failed",
+      "PR Review Assigned",
+      "PR Merged",
+      "PR Conflict",
+      "PR Action Failed",
+    ]);
+    const mergedItem = prItems.find((i) => i.id === WORKFLOW_NODE_EVENT.MERGED);
+    expect(mergedItem && "onSelect" in mergedItem).toBe(true);
+    if (mergedItem && "onSelect" in mergedItem) {
+      mergedItem.onSelect?.(mergedItem);
+    }
+    expect(selected).toEqual([WORKFLOW_NODE_EVENT.MERGED]);
   });
 });
