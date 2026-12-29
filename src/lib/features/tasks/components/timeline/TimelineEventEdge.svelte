@@ -1,11 +1,10 @@
 <script lang="ts">
+  import { BaseEdge, EdgeLabel, type EdgeProps } from "@xyflow/svelte";
+  import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import {
-    BaseEdge,
-    EdgeLabel,
-    getSmoothStepPath,
-    type EdgeProps,
-  } from "@xyflow/svelte";
-  import { BADGE_SIZE, BADGE_VARIANT, Badge, isFlowEdgeHovered } from "$lib/ui";
+    timelineEventEdgeHandler,
+    type TimelineEventEdgeData,
+  } from "../../graph/index.js";
   import { GRAPH_EVENT, type TimelineStepLike } from "../../timeline.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
 
@@ -40,14 +39,15 @@
 
   const ctx = getTimelineFlowContext();
 
-  let [path, labelX, labelY] = $derived(
-    getSmoothStepPath({
+  let { path, labelX, labelY } = $derived(
+    timelineEventEdgeHandler.routePath({
       sourceX,
       sourceY,
       targetX,
       targetY,
       sourcePosition,
       targetPosition,
+      data: data as TimelineEventEdgeData | undefined,
     }),
   );
 
@@ -66,21 +66,25 @@
     (data?.prEventStep as TimelineStepLike | null | undefined) ?? null,
   );
 
-  let isHovered = $derived(
-    isFlowEdgeHovered({
-      edgeId: id,
-      sourceId: source,
-      targetId: target,
-      hoveredNodeIds: ctx.hoveredNodeIds,
-      hoveredEdgeIds: ctx.hoveredEdgeIds,
-    }),
+  let highlightState = $derived(
+    ctx.edgeHighlights?.get(id) ??
+      timelineEventEdgeHandler.getHighlightState({
+        edgeId: id,
+        sourceId: source,
+        targetId: target,
+        hoveredNodeIds: ctx.hoveredNodeIds,
+        hoveredEdgeIds: ctx.hoveredEdgeIds,
+        data: data as TimelineEventEdgeData | undefined,
+      }),
   );
-  let isLabelVisible = $derived(Boolean(eventLabel) && isHovered);
+  let isHovered = $derived(highlightState.isHovered);
+  let isHighlighted = $derived(highlightState.isHighlighted);
+  let isLabelVisible = $derived(Boolean(eventLabel) && isHighlighted);
   let resolvedBadgeVariant = $derived(
-    isHovered ? BADGE_VARIANT.ACCENT : badgeVariant,
+    isHighlighted ? BADGE_VARIANT.ACCENT : badgeVariant,
   );
   let badgeClass = $derived(
-    isHovered
+    isHighlighted
       ? "border border-accent-primary shadow-sm ring-1 ring-accent-primary/40"
       : "border border-border-default/80 bg-surface-base shadow-sm",
   );
@@ -92,7 +96,7 @@
   data-edge-source={source}
   data-edge-target={target}
   data-edge-event={eventName || undefined}
-  data-edge-highlighted={isHovered ? "true" : undefined}
+  data-edge-highlighted={isHighlighted ? "true" : undefined}
   data-edge-hovered={isHovered ? "true" : undefined}
 >
   <BaseEdge {id} {path} {markerStart} {markerEnd} {interactionWidth} {style} />
@@ -114,7 +118,7 @@
           data-edge-event={eventName}
           data-edge-source={source}
           data-edge-target={target}
-          data-edge-highlighted={isHovered ? "true" : undefined}
+          data-edge-highlighted={isHighlighted ? "true" : undefined}
           data-edge-hovered={isHovered ? "true" : undefined}
           onclick={(e: MouseEvent) => {
             e.stopPropagation();
@@ -137,7 +141,7 @@
           data-edge-event={eventName}
           data-edge-source={source}
           data-edge-target={target}
-          data-edge-highlighted={isHovered ? "true" : undefined}
+          data-edge-highlighted={isHighlighted ? "true" : undefined}
           data-edge-hovered={isHovered ? "true" : undefined}
           variant={resolvedBadgeVariant}
           size={BADGE_SIZE.XS}

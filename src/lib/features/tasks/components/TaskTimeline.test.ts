@@ -1100,4 +1100,117 @@ describe("TaskTimeline", () => {
 
     expect(onSelectStep).toHaveBeenCalledTimes(nodeSelectors.length * 2);
   });
+
+  it("renders loop group containers with explicit container height and all node types via the graph service", () => {
+    const graphStep = {
+      step_key: "workflow_graph",
+      step_type: "workflow_graph",
+      title: "Workflow Graph",
+      status: "completed",
+      config_json: JSON.stringify({
+        graph: {
+          nodes: [
+            { node_key: "start", node_type: "start" },
+            {
+              node_key: "test",
+              node_type: "script",
+              label: "Run tests",
+              loop_group_key: "verify_loop",
+            },
+            { node_key: "end_ok", node_type: "end", label: "Finished" },
+          ],
+          edges: [
+            {
+              source_node_key: "start",
+              event: "completed",
+              target_node_key: "test",
+            },
+            {
+              source_node_key: "test",
+              event: "completed",
+              target_node_key: "end_ok",
+            },
+          ],
+          loop_groups: [
+            {
+              group_key: "verify_loop",
+              label: "Verify Loop",
+              iteration_limit: 2,
+              entry_node_key: "test",
+            },
+          ],
+        },
+        node_step_keys: { test: "workflow_step_1" },
+        step_node_keys: { workflow_step_1: "test" },
+      }),
+    };
+
+    const { container } = render(TaskTimeline, {
+      props: {
+        task: makeTask({ archived_at: "2026-12-01T12:00:00Z" }),
+        steps: [
+          graphStep,
+          {
+            step_key: "loop_group_verify_loop",
+            step_type: "loop_group",
+            title: "Verify Loop",
+            status: "completed",
+          },
+          {
+            step_key: "workflow_step_1",
+            step_type: "script",
+            title: "Run tests",
+            status: "completed",
+          },
+          {
+            step_key: "workflow_step_1_notify",
+            step_type: "slack_notification",
+            title: "Notify #eng",
+            status: "completed",
+          },
+          {
+            step_key: "workflow_step_1_issue_update",
+            step_type: "issue_update",
+            title: "Move issue",
+            status: "completed",
+            config_json: JSON.stringify({ parent_step_key: "workflow_step_1" }),
+          },
+        ],
+      },
+    });
+
+    expect(
+      container.querySelector('[data-testid="timeline-start-node"]'),
+    ).toBeTruthy();
+    expect(
+      container.querySelector(
+        '[data-testid="timeline-step"][data-step-key="workflow_step_1"]',
+      ),
+    ).toBeTruthy();
+    expect(
+      container.querySelector('[data-testid="timeline-slack-node"]'),
+    ).toBeTruthy();
+    expect(
+      container.querySelector('[data-testid="timeline-issue-update-node"]'),
+    ).toBeTruthy();
+
+    const loopGroupEl = container.querySelector(
+      '[data-testid="timeline-loop-group"]',
+    ) as HTMLElement | null;
+    expect(loopGroupEl).toBeTruthy();
+    const loopFlowNode = loopGroupEl?.closest(
+      ".svelte-flow__node-loop_group",
+    ) as HTMLElement | null;
+    expect(loopFlowNode).toBeTruthy();
+    expect(loopFlowNode?.style.height).toMatch(/^\d+px$/);
+
+    expect(
+      container.querySelector(
+        '[data-testid="timeline-end-node"][data-node-key="end_ok"]',
+      ),
+    ).toBeTruthy();
+    expect(
+      container.querySelector('[data-testid="timeline-archive-step"]'),
+    ).toBeTruthy();
+  });
 });
