@@ -76,7 +76,7 @@
 
   let pillClass = $derived.by(() => {
     if (highlight.isHighlighted) {
-      return "border-accent-primary bg-accent-subtle text-text-strong ring-1 ring-accent-primary/40";
+      return "border-accent-primary bg-surface-elevated text-text-strong ring-1 ring-accent-primary/40";
     }
     if (data && !data.isValid) {
       return "border-status-danger-border bg-status-danger-subtle text-status-danger-text";
@@ -137,7 +137,7 @@
           "data-edge-incoming": highlight.isIncoming ? "true" : undefined,
         }}
         onTriggerClick={() => ctx?.onSelectNode?.(id)}
-        triggerClass="rounded-ui-full border px-ui-2 py-0.5 font-ui-mono text-2xs font-semibold shadow-sm hover:border-accent-hover hover:text-text-strong aria-expanded:border-accent-primary aria-expanded:bg-accent-subtle aria-expanded:text-text-strong aria-expanded:ring-1 aria-expanded:ring-accent-primary/40 {pillClass}"
+        triggerClass="rounded-ui-full border px-ui-2 py-0.5 font-ui-mono text-2xs font-semibold shadow-sm hover:border-accent-hover hover:text-text-strong aria-expanded:border-accent-primary aria-expanded:bg-surface-elevated aria-expanded:text-text-strong aria-expanded:ring-1 aria-expanded:ring-accent-primary/40 {pillClass}"
       >
         {#snippet triggerContent()}
           {displayLabel}
