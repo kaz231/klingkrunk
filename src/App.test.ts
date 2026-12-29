@@ -1875,4 +1875,105 @@ describe("App.svelte performance & timer guards", () => {
       expect(listeners.get(evt)?.size ?? 0).toBe(0);
     }
   });
+
+  it("propagates tasksStore.tasks to ProjectIssuesList and opens an active workflow task via Open Workflow while keeping Run Workflow for unmatched issues", async () => {
+    const project = {
+      id: 10,
+      name: "KlingKrunk",
+      path: "/tmp/klingkrunk",
+      issue_source: "github",
+      github_connector_id: "gh-1",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+    const runningTask = makeTask({
+      id: 322,
+      project_id: 10,
+      project_name: "KlingKrunk",
+      issue_provider: "github",
+      issue_repo: "acme/klingkrunk",
+      issue_key: "#42",
+      issue_summary: "Active running workflow issue",
+      has_in_progress_step: true,
+      archived_at: null,
+    });
+    setupDefaultInvoke({
+      tasks: [runningTask],
+      projects: [project],
+      stepsByTask: {
+        322: [makeStep({ task_id: 322, status: "in_progress" })],
+      },
+    });
+
+    const baseImpl = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd === "list_github_accounts") {
+        return [{ id: "gh-1", status: "connected", account_name: "octocat" }];
+      }
+      if (cmd === "detect_project_github_repo") {
+        return ["acme", "klingkrunk"];
+      }
+      if (cmd === "search_github_issues") {
+        return [
+          {
+            key: "#42",
+            number: 42,
+            repo: "acme/klingkrunk",
+            summary: "Active running workflow issue",
+            status: "In progress",
+            assignee: "octocat",
+            labels: [],
+            url: "https://github.com/acme/klingkrunk/issues/42",
+          },
+          {
+            key: "#43",
+            number: 43,
+            repo: "acme/klingkrunk",
+            summary: "Unstarted issue",
+            status: "open",
+            assignee: null,
+            labels: [],
+            url: "https://github.com/acme/klingkrunk/issues/43",
+          },
+        ];
+      }
+      return baseImpl?.(cmd, args);
+    });
+
+    render(App);
+
+    const projectBtn = await screen.findByRole("button", {
+      name: "KlingKrunk",
+    });
+    await fireEvent.click(projectBtn);
+
+    const projectPage = await screen.findByTestId("project-page");
+    await fireEvent.click(
+      within(projectPage).getByRole("tab", { name: "Issues" }),
+    );
+
+    const rows =
+      await within(projectPage).findAllByTestId("project-issue-item");
+    expect(rows).toHaveLength(2);
+
+    const openBtn = within(rows[0]).getByRole("button", {
+      name: "Open Workflow",
+    });
+    expect(openBtn).toBeTruthy();
+    expect(
+      within(rows[0]).queryByRole("button", { name: "Run Workflow" }),
+    ).toBeNull();
+    expect(
+      within(rows[1]).getByRole("button", { name: "Run Workflow" }),
+    ).toBeTruthy();
+
+    await fireEvent.click(openBtn);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", {
+          level: 1,
+          name: "Active running workflow issue",
+        }),
+      ).toBeTruthy();
+    });
+  });
 });

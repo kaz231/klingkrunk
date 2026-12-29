@@ -1004,6 +1004,11 @@ describe("GitHub issues filtering, task matching, and formatting", () => {
     expect(normalizeGithubIssueKey("#42")).toBe("#42");
     expect(normalizeGithubIssueKey("42")).toBe("#42");
     expect(normalizeGithubIssueKey(42)).toBe("#42");
+    expect(normalizeGithubIssueKey("GH-42")).toBe("#42");
+    expect(normalizeGithubIssueKey("acme/web#42")).toBe("#42");
+    expect(
+      normalizeGithubIssueKey("https://github.com/acme/web/issues/42"),
+    ).toBe("#42");
     expect(normalizeGithubIssueKey("")).toBe("");
 
     expect(isOpenGithubIssue({ status: "open" })).toBe(true);
@@ -1136,6 +1141,120 @@ describe("GitHub issues filtering, task matching, and formatting", () => {
         repo: "acme/web",
       }),
     ).toBeNull();
+  });
+
+  it("matches GitHub tasks across provider casing, key formats, repo URL formats, empty key fallback, and prefers running workflows", () => {
+    expect(
+      findTaskForGithubIssue(
+        [
+          {
+            id: 101,
+            project_id: 10,
+            issue_provider: " GitHub ",
+            issue_repo: "https://github.com/acme/web.git",
+            issue_key: "GH-42",
+            archived_at: "   ",
+            has_in_progress_step: false,
+            updated_at: "2026-11-29T12:00:00Z",
+          },
+          {
+            id: 102,
+            project_id: 10,
+            issue_provider: "github",
+            issue_repo: null,
+            issue_key: "acme/web#42",
+            archived_at: null,
+            has_in_progress_step: true,
+            updated_at: "2026-11-28T12:00:00Z",
+          },
+          {
+            id: 103,
+            project_id: 10,
+            issue_provider: "github",
+            issue_repo: null,
+            issue_key: "other/repo#42",
+            archived_at: null,
+            has_in_progress_step: true,
+            updated_at: "2026-11-30T12:00:00Z",
+          },
+        ],
+        10,
+        {
+          key: "",
+          number: 42,
+          repo: "acme/web",
+        },
+      )?.id,
+    ).toBe(102);
+
+    expect(
+      findTaskForGithubIssue(
+        [
+          {
+            id: 104,
+            project_id: 10,
+            issue_provider: "GITHUB",
+            issue_repo: "acme/web/",
+            issue_key: "https://github.com/acme/web/issues/55",
+            archived_at: null,
+            has_in_progress_step: true,
+          },
+        ],
+        10,
+        {
+          key: "—",
+          number: 55,
+          url: "https://github.com/acme/web/issues/55",
+        },
+      )?.id,
+    ).toBe(104);
+
+    expect(
+      findTaskForGithubIssue(
+        [
+          {
+            id: 105,
+            project_id: 10,
+            issue_provider: "github",
+            issue_repo: null,
+            issue_key: "other/repo#42",
+            archived_at: null,
+          },
+        ],
+        10,
+        {
+          key: "#42",
+          number: 42,
+          repo: "acme/web",
+        },
+      ),
+    ).toBeNull();
+
+    const formattedGithub = formatProjectGithubIssueItem(
+      {
+        key: "#42",
+        number: 42,
+        repo: "acme/web",
+        summary: "Active task with whitespace archived_at",
+        status: "open",
+      },
+      {
+        projectId: 10,
+        tasks: [
+          {
+            id: 106,
+            project_id: 10,
+            issue_provider: "github",
+            issue_repo: "acme/web",
+            issue_key: "#42",
+            archived_at: "   ",
+            has_in_progress_step: true,
+          },
+        ],
+      },
+    );
+    expect(formattedGithub.taskId).toBe(106);
+    expect(formattedGithub.taskArchived).toBe(false);
   });
 
   it("prepares open GitHub issues, filters Assigned to me, sanitizes unsafe URLs, and attaches task links", () => {
@@ -1359,6 +1478,9 @@ describe("Jira project JQL composition and issue formatting helpers", () => {
 
   it("normalizes Jira issue keys, matches active/archived tasks, and formats Jira issues with safe fallbacks", () => {
     expect(normalizeJiraIssueKey(" sf-42 ")).toBe("SF-42");
+    expect(
+      normalizeJiraIssueKey("https://acme.atlassian.net/browse/sf-42"),
+    ).toBe("SF-42");
     expect(normalizeJiraIssueKey(null)).toBe("");
 
     const tasks = [
@@ -1387,6 +1509,14 @@ describe("Jira project JQL composition and issue formatting helpers", () => {
         updated_at: "2026-11-30T10:00:00Z",
       },
       {
+        id: 14,
+        project_id: 1,
+        issue_provider: "GitHub",
+        issue_key: "SF-77",
+        archived_at: null,
+        updated_at: "2026-11-30T10:00:00Z",
+      },
+      {
         id: 13,
         project_id: 2,
         issue_provider: "jira",
@@ -1397,7 +1527,54 @@ describe("Jira project JQL composition and issue formatting helpers", () => {
     ];
 
     expect(findTaskForJiraIssue(tasks, 1, { key: "SF-1" })?.id).toBe(11);
+    expect(findTaskForJiraIssue(tasks, 1, { key: "SF-77" })).toBeNull();
     expect(findTaskForJiraIssue(tasks, 1, { key: "SF-99" })).toBeNull();
+
+    expect(
+      findTaskForJiraIssue(
+        [
+          {
+            id: 21,
+            project_id: 1,
+            issue_provider: " JIRA ",
+            issue_key: "sf-88",
+            archived_at: null,
+            has_in_progress_step: false,
+            updated_at: "2026-11-30T12:00:00Z",
+          },
+          {
+            id: 22,
+            project_id: 1,
+            issue_provider: "jira",
+            issue_key: "https://acme.atlassian.net/browse/sf-88",
+            archived_at: "  ",
+            has_in_progress_step: true,
+            updated_at: "2026-11-28T12:00:00Z",
+          },
+        ],
+        1,
+        { key: "SF-88" },
+      )?.id,
+    ).toBe(22);
+
+    const formattedWhitespaceArchivedJira = prepareProjectJiraIssues(
+      [{ key: "SF-88", summary: "Active Jira task", status: "In Progress" }],
+      {
+        projectId: 1,
+        tasks: [
+          {
+            id: 22,
+            project_id: 1,
+            issue_provider: "jira",
+            issue_key: "SF-88",
+            archived_at: "  ",
+            has_in_progress_step: true,
+          },
+        ],
+      },
+    );
+    expect(formattedWhitespaceArchivedJira[0]?.taskId).toBe(22);
+    expect(formattedWhitespaceArchivedJira[0]?.taskArchived).toBe(false);
 
     const formatted = prepareProjectJiraIssues(
       [

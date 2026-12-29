@@ -1881,4 +1881,202 @@ describe("ProjectIssuesTab.svelte", () => {
     await Promise.resolve();
     expect(onCreatedIssuesIndexed).not.toHaveBeenCalled();
   });
+
+  it("updates Run Workflow to Open Workflow when tasks hydrate after GitHub issues and sub-tasks load and opens the active workflow task", async () => {
+    const onOpenTask = vi.fn();
+    const onRunWorkflow = vi.fn();
+    const detectGithubRepo = vi.fn(
+      async (): Promise<[string, string] | null> => ["acme", "klingkrunk"],
+    );
+    const loadGithubIssues = vi.fn(async (): Promise<GithubIssueSummary[]> => [
+      makeGithubIssue({
+        key: "#42",
+        number: 42,
+        repo: "acme/klingkrunk",
+        summary: "Parent with running workflow",
+        status: "open",
+        url: "https://github.com/acme/klingkrunk/issues/42",
+        sub_issues_summary: { total: 1, completed: 0, percent_completed: 0 },
+      }),
+      makeGithubIssue({
+        key: "#43",
+        number: 43,
+        repo: "acme/klingkrunk",
+        summary: "Issue without workflow",
+        status: "open",
+        url: "https://github.com/acme/klingkrunk/issues/43",
+      }),
+    ]);
+    const loadGithubIssueSubtasks = vi.fn(
+      async (): Promise<GithubIssueSummary[]> => [
+        makeGithubIssue({
+          key: "#44",
+          number: 44,
+          repo: "acme/klingkrunk",
+          summary: "Subtask with running workflow",
+          status: "open",
+          url: "https://github.com/acme/klingkrunk/issues/44",
+          parent_key: "#42",
+          parent_number: 42,
+        }),
+      ],
+    );
+
+    const { rerender } = render(ProjectIssuesTab, {
+      props: {
+        project: sampleProject,
+        tasks: [],
+        resolvedGithubAccount: sampleAccount,
+        detectGithubRepo,
+        loadGithubIssues,
+        loadGithubIssueSubtasks,
+        onOpenTask,
+        onRunWorkflow,
+      },
+    });
+
+    const rows = await screen.findAllByTestId("project-issue-item");
+    expect(rows).toHaveLength(2);
+    expect(
+      within(rows[0]).getByRole("button", { name: "Run Workflow" }),
+    ).toBeTruthy();
+    expect(
+      within(rows[1]).getByRole("button", { name: "Run Workflow" }),
+    ).toBeTruthy();
+
+    // Expand sub-task while tasks are still empty
+    await fireEvent.click(within(rows[0]).getByTestId("project-issue-expand"));
+    const subtasksList = await screen.findByTestId("project-issue-subtasks");
+    const subtaskRow = within(subtasksList).getByTestId("project-issue-item");
+    expect(
+      within(subtaskRow).getByRole("button", { name: "Run Workflow" }),
+    ).toBeTruthy();
+
+    // Hydrate tasks (with variant provider/key/repo formats) -> matching rows switch to Open Workflow
+    await rerender({
+      project: sampleProject,
+      tasks: [
+        {
+          id: 401,
+          project_id: 1,
+          issue_provider: "GitHub",
+          issue_repo: "https://github.com/acme/klingkrunk.git",
+          issue_key: "GH-42",
+          archived_at: null,
+          has_in_progress_step: true,
+        },
+        {
+          id: 402,
+          project_id: 1,
+          issue_provider: "github",
+          issue_repo: null,
+          issue_key: "acme/klingkrunk#44",
+          archived_at: null,
+          has_in_progress_step: true,
+        },
+      ],
+      resolvedGithubAccount: sampleAccount,
+      detectGithubRepo,
+      loadGithubIssues,
+      loadGithubIssueSubtasks,
+      onOpenTask,
+      onRunWorkflow,
+    });
+
+    await waitFor(() => {
+      expect(
+        within(rows[0]).getByRole("button", { name: "Open Workflow" }),
+      ).toBeTruthy();
+      expect(
+        within(subtaskRow).getByRole("button", { name: "Open Workflow" }),
+      ).toBeTruthy();
+    });
+    expect(
+      within(rows[0]).queryByRole("button", { name: "Run Workflow" }),
+    ).toBeNull();
+    expect(
+      within(rows[1]).getByRole("button", { name: "Run Workflow" }),
+    ).toBeTruthy();
+
+    await fireEvent.click(
+      within(rows[0]).getByRole("button", { name: "Open Workflow" }),
+    );
+    expect(onOpenTask).toHaveBeenCalledWith(401);
+
+    await fireEvent.click(
+      within(subtaskRow).getByRole("button", { name: "Open Workflow" }),
+    );
+    expect(onOpenTask).toHaveBeenCalledWith(402);
+  });
+
+  it("updates Run Workflow to Open Workflow when Jira tasks hydrate after Jira issues load and keeps Run Workflow for unmatched issues", async () => {
+    const onOpenTask = vi.fn();
+    const onRunWorkflow = vi.fn();
+    const loadJiraIssues = vi.fn(async (): Promise<JiraIssueSummary[]> => [
+      makeJiraIssue({
+        key: "SF-101",
+        summary: "Jira issue with running workflow",
+        status: "In Progress",
+        url: "https://acme.atlassian.net/browse/SF-101",
+      }),
+      makeJiraIssue({
+        key: "SF-102",
+        summary: "Jira issue without workflow",
+        status: "To Do",
+        url: "https://acme.atlassian.net/browse/SF-102",
+      }),
+    ]);
+
+    const { rerender } = render(ProjectIssuesTab, {
+      props: {
+        project: { ...sampleProject, issue_source: "jira" },
+        tasks: [],
+        connectorStatus: { status: "connected", tenant_id: "cloud-1" },
+        loadJiraIssues,
+        onOpenTask,
+        onRunWorkflow,
+      },
+    });
+
+    const rows = await screen.findAllByTestId("project-issue-item");
+    expect(rows).toHaveLength(2);
+    expect(
+      within(rows[0]).getByRole("button", { name: "Run Workflow" }),
+    ).toBeTruthy();
+    expect(
+      within(rows[1]).getByRole("button", { name: "Run Workflow" }),
+    ).toBeTruthy();
+
+    await rerender({
+      project: { ...sampleProject, issue_source: "jira" },
+      tasks: [
+        {
+          id: 511,
+          project_id: 1,
+          issue_provider: "JIRA",
+          issue_key: "sf-101",
+          archived_at: null,
+          has_in_progress_step: true,
+        },
+      ],
+      connectorStatus: { status: "connected", tenant_id: "cloud-1" },
+      loadJiraIssues,
+      onOpenTask,
+      onRunWorkflow,
+    });
+
+    await waitFor(() => {
+      expect(
+        within(rows[0]).getByRole("button", { name: "Open Workflow" }),
+      ).toBeTruthy();
+    });
+    expect(
+      within(rows[1]).getByRole("button", { name: "Run Workflow" }),
+    ).toBeTruthy();
+
+    await fireEvent.click(
+      within(rows[0]).getByRole("button", { name: "Open Workflow" }),
+    );
+    expect(onOpenTask).toHaveBeenCalledWith(511);
+  });
 });

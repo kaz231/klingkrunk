@@ -1010,18 +1010,108 @@ export function extractGithubLoginFromAccountName(
   return normalizeGithubLogin(trimmed);
 }
 
+interface GithubIssueRef {
+  key: string;
+  repo: string;
+}
+
+function formatNormalizedGithubRepo(ownerRepo: GithubOwnerRepo | null): string {
+  return ownerRepo ? `${ownerRepo.owner}/${ownerRepo.repo}`.toLowerCase() : "";
+}
+
+function parseGithubIssueUrlRef(rawUrl: string | null | undefined): {
+  ownerRepo: GithubOwnerRepo | null;
+  issueNumber: number | null;
+} {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    return { ownerRepo: null, issueNumber: null };
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return { ownerRepo: null, issueNumber: null };
+    }
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    if (
+      segments.length >= 4 &&
+      segments[2] === "issues" &&
+      /^\d+$/.test(segments[3])
+    ) {
+      return {
+        ownerRepo: parseGithubRepoPair([segments[0], segments[1]]),
+        issueNumber: GithubIssue.parseIssueNumber(segments[3]),
+      };
+    }
+    if (
+      segments.length >= 5 &&
+      segments[0] === "repos" &&
+      segments[3] === "issues" &&
+      /^\d+$/.test(segments[4])
+    ) {
+      return {
+        ownerRepo: parseGithubRepoPair([segments[1], segments[2]]),
+        issueNumber: GithubIssue.parseIssueNumber(segments[4]),
+      };
+    }
+  } catch {
+    return { ownerRepo: null, issueNumber: null };
+  }
+  return { ownerRepo: null, issueNumber: null };
+}
+
+function parseGithubIssueRef(
+  value: string | number | null | undefined,
+): GithubIssueRef {
+  const directNumber = GithubIssue.parseIssueNumber(value);
+  if (directNumber !== null) {
+    return { key: `#${directNumber}`, repo: "" };
+  }
+  if (typeof value !== "string") {
+    return { key: "", repo: "" };
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { key: "", repo: "" };
+  }
+
+  const ghPrefixedMatch = /^gh-(\d+)$/i.exec(trimmed);
+  if (ghPrefixedMatch) {
+    const num = GithubIssue.parseIssueNumber(ghPrefixedMatch[1]);
+    if (num !== null) {
+      return { key: `#${num}`, repo: "" };
+    }
+  }
+
+  const hashIdx = trimmed.lastIndexOf("#");
+  if (hashIdx > 0) {
+    const ownerRepo = parseGithubOwnerRepo(trimmed.slice(0, hashIdx));
+    const num = GithubIssue.parseIssueNumber(trimmed.slice(hashIdx + 1));
+    if (ownerRepo && num !== null) {
+      return {
+        key: `#${num}`,
+        repo: formatNormalizedGithubRepo(ownerRepo),
+      };
+    }
+  }
+
+  const urlRef = parseGithubIssueUrlRef(trimmed);
+  if (urlRef.issueNumber !== null) {
+    return {
+      key: `#${urlRef.issueNumber}`,
+      repo: formatNormalizedGithubRepo(urlRef.ownerRepo),
+    };
+  }
+
+  return { key: trimmed.toLowerCase(), repo: "" };
+}
+
 /**
- * Normalizes a GitHub issue key (`"#42"` or `"42"`) to `"#42"`.
+ * Normalizes a GitHub issue key (`"#42"`, `"42"`, `"GH-42"`, `"owner/repo#42"`, or issue URL) to `"#42"`.
  */
 export function normalizeGithubIssueKey(
   value: string | number | null | undefined,
 ): string {
-  const parsedNumber = GithubIssue.parseIssueNumber(value);
-  if (parsedNumber !== null) {
-    return `#${parsedNumber}`;
-  }
-  const trimmed = typeof value === "string" ? value.trim() : "";
-  return trimmed ? trimmed.toLowerCase() : "";
+  return parseGithubIssueRef(value).key;
 }
 
 const CLOSED_GITHUB_ISSUE_STATUSES = new Set<string>([
@@ -1278,6 +1368,42 @@ interface MatchableTask {
   archived_at?: string | null;
   updated_at?: string | null;
   created_at?: string | null;
+  has_in_progress_step?: boolean | null;
+}
+
+function normalizeTaskIssueProvider(
+  provider: string | null | undefined,
+): string {
+  return typeof provider === "string" ? provider.trim().toLowerCase() : "";
+}
+
+function normalizeGithubRepoSlug(rawRepo: string | null | undefined): string {
+  if (typeof rawRepo !== "string") return "";
+  const trimmed = rawRepo.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const cleanPath = parsed.pathname
+        .replace(/^\/+|\/+$/g, "")
+        .replace(/\.git$/i, "");
+      const ownerRepo = parseGithubOwnerRepo(cleanPath);
+      return formatNormalizedGithubRepo(ownerRepo);
+    } catch {
+      return "";
+    }
+  }
+
+  const stripped = trimmed.replace(/\.git$/i, "");
+  const ownerRepo = parseGithubOwnerRepo(stripped);
+  return formatNormalizedGithubRepo(ownerRepo) || stripped.toLowerCase();
+}
+
+function isTaskArchived(task: { archived_at?: string | null }): boolean {
+  return (
+    typeof task.archived_at === "string" && task.archived_at.trim().length > 0
+  );
 }
 
 function pickBestMatchingTask<
@@ -1286,14 +1412,20 @@ function pickBestMatchingTask<
     archived_at?: string | null;
     updated_at?: string | null;
     created_at?: string | null;
+    has_in_progress_step?: boolean | null;
   },
 >(matches: readonly T[]): T | null {
   if (!Array.isArray(matches) || matches.length === 0) return null;
   const sorted = [...matches].sort((a, b) => {
-    const aArchived = Boolean(a.archived_at);
-    const bArchived = Boolean(b.archived_at);
+    const aArchived = isTaskArchived(a);
+    const bArchived = isTaskArchived(b);
     if (aArchived !== bArchived) {
       return aArchived ? 1 : -1;
+    }
+    const aRunning = Boolean(a.has_in_progress_step);
+    const bRunning = Boolean(b.has_in_progress_step);
+    if (aRunning !== bRunning) {
+      return bRunning ? 1 : -1;
     }
     const aMs =
       parseTimestampMs(a.updated_at) ?? parseTimestampMs(a.created_at) ?? 0;
@@ -1307,33 +1439,55 @@ function pickBestMatchingTask<
 
 /**
  * Finds the best matching workflow execution (`Task`) for a GitHub issue within a project,
- * preferring active (non-archived) tasks and most recently updated records.
+ * preferring active (non-archived) and currently running tasks, then most recently updated records.
  */
 export function findTaskForGithubIssue<T extends MatchableTask>(
   tasks: readonly T[] | null | undefined,
   projectId: number | null | undefined,
   issue:
-    | { key?: string | null; number?: number | null; repo?: string | null }
+    | {
+        key?: string | null;
+        number?: number | null;
+        repo?: string | null;
+        url?: string | null;
+      }
     | null
     | undefined,
 ): T | null {
   if (!Array.isArray(tasks) || projectId == null || !issue) return null;
-  const issueKey = normalizeGithubIssueKey(
-    issue.key ?? (typeof issue.number === "number" ? `#${issue.number}` : ""),
+  const rawIssueKey =
+    typeof issue.key === "string" &&
+    issue.key.trim() !== "" &&
+    issue.key.trim() !== GITHUB_ISSUE_FALLBACK.KEY
+      ? issue.key
+      : null;
+  const issueRef = parseGithubIssueRef(
+    rawIssueKey ?? (typeof issue.number === "number" ? issue.number : null),
   );
+  const issueKey =
+    issueRef.key ||
+    (typeof issue.number === "number"
+      ? normalizeGithubIssueKey(issue.number)
+      : "");
   if (!issueKey) return null;
+
+  const urlRepo = parseGithubRepoFromIssueUrl(issue.url);
   const issueRepo =
-    typeof issue.repo === "string" ? issue.repo.trim().toLowerCase() : "";
+    normalizeGithubRepoSlug(issue.repo) ||
+    issueRef.repo ||
+    formatNormalizedGithubRepo(urlRepo);
 
   const matches = tasks.filter((task) => {
     if (!task || typeof task !== "object") return false;
     if (task.project_id !== projectId) return false;
-    if (!isGithubHosting(task.issue_provider)) return false;
-    if (normalizeGithubIssueKey(task.issue_key) !== issueKey) return false;
-    const taskRepo =
-      typeof task.issue_repo === "string"
-        ? task.issue_repo.trim().toLowerCase()
-        : "";
+    if (
+      normalizeTaskIssueProvider(task.issue_provider) !== ISSUE_HOSTING.GITHUB
+    ) {
+      return false;
+    }
+    const taskRef = parseGithubIssueRef(task.issue_key);
+    if (taskRef.key !== issueKey) return false;
+    const taskRepo = normalizeGithubRepoSlug(task.issue_repo) || taskRef.repo;
     if (issueRepo && taskRepo && taskRepo !== issueRepo) return false;
     return true;
   });
@@ -1342,17 +1496,34 @@ export function findTaskForGithubIssue<T extends MatchableTask>(
 }
 
 /**
- * Normalizes a Jira issue key (e.g. `" sf-42 "`) to uppercase `"SF-42"`.
+ * Normalizes a Jira issue key (e.g. `" sf-42 "` or Jira browse URL) to uppercase `"SF-42"`.
  */
 export function normalizeJiraIssueKey(
   value: string | null | undefined,
 ): string {
-  return typeof value === "string" ? value.trim().toUpperCase() : "";
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const segments = parsed.pathname.split("/").filter(Boolean);
+      const browseIdx = segments.findIndex(
+        (seg) => seg.toLowerCase() === "browse",
+      );
+      if (browseIdx >= 0 && segments[browseIdx + 1]) {
+        return segments[browseIdx + 1].trim().toUpperCase();
+      }
+    } catch {
+      return trimmed.toUpperCase();
+    }
+  }
+  return trimmed.toUpperCase();
 }
 
 /**
  * Finds the best matching workflow execution (`Task`) for a Jira issue within a project,
- * preferring active (non-archived) tasks and most recently updated records.
+ * preferring active (non-archived) and currently running tasks, then most recently updated records.
  */
 export function findTaskForJiraIssue<
   T extends Omit<MatchableTask, "issue_repo">,
@@ -1368,7 +1539,8 @@ export function findTaskForJiraIssue<
   const matches = tasks.filter((task) => {
     if (!task || typeof task !== "object") return false;
     if (task.project_id !== projectId) return false;
-    if (!isJiraHosting(normalizeIssueSource(task.issue_provider))) return false;
+    const provider = normalizeTaskIssueProvider(task.issue_provider);
+    if (provider !== ISSUE_HOSTING.JIRA && provider !== "") return false;
     return normalizeJiraIssueKey(task.issue_key) === issueKey;
   });
 
@@ -1447,6 +1619,7 @@ export function formatProjectGithubIssueItem(
     key,
     number,
     repo,
+    url,
   });
 
   const hasResolvedKey = Boolean(rawKey || number !== null);
@@ -1494,7 +1667,7 @@ export function formatProjectGithubIssueItem(
     isSubtask,
     subIssuesCount,
     taskId: matchedTask?.id ?? null,
-    taskArchived: Boolean(matchedTask?.archived_at),
+    taskArchived: matchedTask ? isTaskArchived(matchedTask) : false,
     issue: normalizedIssue,
   };
 }
@@ -1611,7 +1784,7 @@ export function formatProjectJiraIssueItem(
     parentKey,
     isSubtask,
     taskId: matchedTask?.id ?? null,
-    taskArchived: Boolean(matchedTask?.archived_at),
+    taskArchived: matchedTask ? isTaskArchived(matchedTask) : false,
     issue: normalizedIssue,
   };
 }
@@ -2000,32 +2173,7 @@ export function mergeCachedGithubSubtasks<T extends FormattedProjectIssueItem>(
 function parseGithubRepoFromIssueUrl(
   rawUrl: string | null | undefined,
 ): GithubOwnerRepo | null {
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      return null;
-    }
-    const segments = parsed.pathname.split("/").filter(Boolean);
-    if (
-      segments.length >= 4 &&
-      segments[2] === "issues" &&
-      /^\d+$/.test(segments[3])
-    ) {
-      return parseGithubRepoPair([segments[0], segments[1]]);
-    }
-    if (
-      segments.length >= 5 &&
-      segments[0] === "repos" &&
-      segments[3] === "issues" &&
-      /^\d+$/.test(segments[4])
-    ) {
-      return parseGithubRepoPair([segments[1], segments[2]]);
-    }
-  } catch {
-    return null;
-  }
-  return null;
+  return parseGithubIssueUrlRef(rawUrl).ownerRepo;
 }
 
 /**
