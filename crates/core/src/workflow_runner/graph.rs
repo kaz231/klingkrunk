@@ -1834,4 +1834,64 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn graph_step_terminated_branch_succeeds_without_reaching_end_node() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let work_dir = tmp.path().join("step-term-work");
+        fs::create_dir_all(&work_dir).unwrap();
+
+        let mut harness = build_test_runner_harness();
+        let recording_sink = Arc::new(RecordingGraphEventSink::new());
+        harness.runner.events = Arc::clone(&recording_sink) as _;
+
+        let task = {
+            let conn = harness.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, work_dir.to_str().unwrap())
+        };
+
+        let fix_marker = work_dir.join("fix_ran.txt");
+        let commit_marker = work_dir.join("commit_ran.txt");
+
+        let graph = WorkflowGraphInput {
+            nodes: vec![
+                WorkflowNodeInput::start("start"),
+                WorkflowNodeInput::script("check", Some("Check"), "exit 1"),
+                WorkflowNodeInput::script(
+                    "review_fix",
+                    Some("Review Fix"),
+                    format!("echo fixed > '{}'", fix_marker.display()),
+                ),
+                WorkflowNodeInput::script(
+                    "commit_fix",
+                    Some("Commit Fix"),
+                    format!("echo committed > '{}'", commit_marker.display()),
+                ),
+                WorkflowNodeInput::end("end_ok", Some("Done")),
+            ],
+            edges: vec![
+                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "check"),
+                WorkflowEdgeInput::new("check", WorkflowNodeEvent::Completed, "end_ok"),
+                WorkflowEdgeInput::new("check", WorkflowNodeEvent::Failed, "review_fix"),
+                WorkflowEdgeInput::new("review_fix", WorkflowNodeEvent::Completed, "commit_fix"),
+            ],
+            loop_groups: Vec::new(),
+        };
+
+        let summary = harness
+            .runner
+            .execute_workflow_graph(task.id, work_dir.to_str().unwrap(), &graph)
+            .unwrap();
+        assert!(summary.succeeded);
+        assert!(summary.reached_end_nodes.is_empty());
+        assert_eq!(summary.executed_step_keys.len(), 3);
+        assert!(fix_marker.exists());
+        assert!(commit_marker.exists());
+        assert!(
+            summary
+                .emitted_events
+                .iter()
+                .any(|e| e.source_key == "commit_fix" && e.event == WorkflowNodeEvent::Completed)
+        );
+    }
 }

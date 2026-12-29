@@ -203,8 +203,12 @@
     </div>
 
     {#if outgoingEdges.length === 0}
-      <p class="text-caption text-status-warning-text">
-        No outgoing edges. Add a branch to reach an end node or next step.
+      <p
+        class="text-caption text-text-muted"
+        data-testid="step-terminates-branch-note"
+      >
+        No outgoing edges. This step terminates its branch unless you add an
+        outgoing branch.
       </p>
     {:else}
       <div class="space-y-ui-2">

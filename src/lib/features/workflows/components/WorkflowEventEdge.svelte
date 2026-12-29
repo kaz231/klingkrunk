@@ -1,13 +1,9 @@
 <script lang="ts">
-  import {
-    BaseEdge,
-    EdgeLabel,
-    getSmoothStepPath,
-    type EdgeProps,
-  } from "@xyflow/svelte";
+  import { BaseEdge, EdgeLabel, type EdgeProps } from "@xyflow/svelte";
   import { WORKFLOW_NODE_EVENT } from "../types.js";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
   import type { WorkflowEventEdgeData } from "../workflowGraph.js";
+  import { computeWorkflowEdgePath } from "./workflowEdgePath.js";
 
   let {
     id,
@@ -24,28 +20,20 @@
   const ctx = getWorkflowFlowContext();
   let isSelected = $derived(ctx?.selectedNodeId === id);
 
-  let [path, labelX, labelY] = $derived.by(() => {
-    if (data?.isLoopBack) {
-      const rightX = Math.max(sourceX, targetX) + 42;
-      const loopPath = `M ${sourceX} ${sourceY} L ${rightX - 12} ${sourceY} Q ${rightX} ${sourceY} ${rightX} ${sourceY - 12} L ${rightX} ${targetY + 12} Q ${rightX} ${targetY} ${rightX - 12} ${targetY} L ${targetX} ${targetY}`;
-      return [loopPath, rightX, (sourceY + targetY) / 2] as const;
-    }
-
-    const parallelCount = data?.parallelCount ?? 1;
-    const parallelIndex = data?.parallelIndex ?? 0;
-    const offsetX =
-      parallelCount > 1 ? (parallelIndex - (parallelCount - 1) / 2) * 32 : 0;
-    const [p, lx, ly] = getSmoothStepPath({
-      sourceX: sourceX + offsetX * 0.25,
+  let routed = $derived(
+    computeWorkflowEdgePath({
+      sourceX,
       sourceY,
-      sourcePosition,
-      targetX: targetX + offsetX * 0.25,
+      targetX,
       targetY,
+      sourcePosition,
       targetPosition,
-      borderRadius: 12,
-    });
-    return [p, lx + offsetX, ly] as const;
-  });
+      data,
+    }),
+  );
+  let path = $derived(routed.path);
+  let labelX = $derived(routed.labelX);
+  let labelY = $derived(routed.labelY);
 
   let pillClass = $derived.by(() => {
     if (isSelected) {

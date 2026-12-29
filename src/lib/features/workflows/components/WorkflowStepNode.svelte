@@ -43,6 +43,20 @@
   />
   <Handle
     type="target"
+    position={Position.Left}
+    id={WORKFLOW_HANDLE.LEFT}
+    isConnectable={false}
+    class="pointer-events-none size-ui-2 border-accent-secondary-border bg-surface-canvas"
+  />
+  <Handle
+    type="source"
+    position={Position.Left}
+    id={WORKFLOW_HANDLE.LEFT}
+    isConnectable={false}
+    class="pointer-events-none size-ui-2 border-accent-secondary-border bg-surface-canvas"
+  />
+  <Handle
+    type="target"
     position={Position.Right}
     id={WORKFLOW_HANDLE.RIGHT}
     isConnectable={false}

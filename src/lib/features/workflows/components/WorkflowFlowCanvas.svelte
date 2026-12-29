@@ -123,7 +123,7 @@
         edgeTypes={EDGE_TYPES}
         fitView
         fitViewOptions={FIT_VIEW_OPTIONS}
-        minZoom={0.35}
+        minZoom={0.15}
         maxZoom={1.75}
         nodesDraggable={false}
         nodesConnectable={false}

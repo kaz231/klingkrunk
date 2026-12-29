@@ -705,6 +705,39 @@ describe("unified graph validation & canSaveWorkflow", () => {
       "unreachable from start node",
     );
     expect(canSaveWorkflow(disconnected)).toBe(false);
+
+    // Step-terminated branch (no edge to an end node) is valid when reachable from start
+    // and at least one end node exists in the workflow
+    const stepTerminatedBranch: WorkflowFormLike = {
+      name: "Step-Terminated Review Branch",
+      branchTemplate: "{key}",
+      nodes: [
+        startNode(),
+        stepNode(
+          "pr",
+          makeCreatePrStep("Open PR", {
+            agent: "claude",
+            custom_template: "{summary}",
+          }),
+        ),
+        stepNode(
+          "review_fix",
+          makeAiAgentStep("Fix Review", { agent: "claude", prompt: "Fix" }),
+        ),
+        stepNode("commit_fix", makeScriptStep("Commit", "git commit -am fix")),
+        endNode(),
+      ],
+      edges: [
+        edge("start", WORKFLOW_NODE_EVENT.COMPLETED, "pr", 1),
+        edge("pr", WORKFLOW_NODE_EVENT.COMPLETED, "end", 2),
+        edge("pr", WORKFLOW_NODE_EVENT.CODE_REVIEW_ASSIGNED, "review_fix", 3),
+        edge("review_fix", WORKFLOW_NODE_EVENT.COMPLETED, "commit_fix", 4),
+      ],
+      loopGroups: [],
+    };
+    expect(validateWorkflowGraphDraft(stepTerminatedBranch)).toEqual([]);
+    expect(getWorkflowValidationError(stepTerminatedBranch)).toBeNull();
+    expect(canSaveWorkflow(stepTerminatedBranch)).toBe(true);
   });
 
   it("validates bounded loop groups and rejects missing loop-back, missing exit, or negative limits", () => {

@@ -368,19 +368,289 @@ describe("workflowGraph", () => {
     const fixNode = graph.nodes[fixIdx];
     expect(testNode.parentId).toBe(container.id);
     expect(fixNode.parentId).toBe(container.id);
-    expect(container.width).toBeGreaterThan(testNode.width);
+    // Horizontal left-to-right layout inside loop groups
+    expect(fixNode.position.x).toBeGreaterThan(
+      testNode.position.x + testNode.width,
+    );
+    expect(fixNode.position.y).toBe(testNode.position.y);
+    expect(container.width).toBeGreaterThan(fixNode.position.x + fixNode.width);
     expect(container.height).toBeGreaterThan(
       fixNode.position.y + fixNode.height,
     );
 
+    const internalForwardEdge = graph.edges.find(
+      (e) => e.id === edgeCanvasId(12),
+    );
+    expect(internalForwardEdge?.sourceHandle).toBe(WORKFLOW_HANDLE.RIGHT);
+    expect(internalForwardEdge?.targetHandle).toBe(WORKFLOW_HANDLE.LEFT);
+
     const loopBackEdge = graph.edges.find((e) => e.id === edgeCanvasId(13));
     expect(loopBackEdge?.data?.isLoopBack).toBe(true);
     expect(loopBackEdge?.sourceHandle).toBe(WORKFLOW_HANDLE.RIGHT);
-    expect(loopBackEdge?.targetHandle).toBe(WORKFLOW_HANDLE.RIGHT);
+    expect(loopBackEdge?.targetHandle).toBe(WORKFLOW_HANDLE.LEFT);
+    expect(loopBackEdge?.data?.loopBackClearance).toBeGreaterThan(0);
 
     const exitEdge = graph.edges.find((e) => e.id === edgeCanvasId(11));
     expect(exitEdge?.data?.isExit).toBe(true);
     expect(exitEdge?.data?.isLoopBack).toBe(false);
+    expect(exitEdge?.sourceHandle).toBe(WORKFLOW_HANDLE.BOTTOM);
+    expect(exitEdge?.targetHandle).toBe(WORKFLOW_HANDLE.TOP);
+  });
+
+  it("arranges branched loop group members left-to-right and distributes outgoing/incoming edges", () => {
+    const form: WorkflowFormState = {
+      name: "Distributed & Branched Loop",
+      isDefault: true,
+      branchTemplate: "{key}",
+      baseBranch: "main",
+      nodes: [
+        {
+          localKey: 1,
+          nodeKey: "start",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.START,
+          label: "",
+          loopGroupKey: null,
+          step: null,
+        },
+        {
+          localKey: 2,
+          nodeKey: "test",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+          label: "Test",
+          loopGroupKey: "loop_1",
+          step: makeScriptStep("Test", "pnpm test", { localKey: 2 }),
+        },
+        {
+          localKey: 3,
+          nodeKey: "fix_lint",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+          label: "Fix Lint",
+          loopGroupKey: "loop_1",
+          step: makeScriptStep("Fix Lint", "pnpm lint --fix", { localKey: 3 }),
+        },
+        {
+          localKey: 4,
+          nodeKey: "fix_types",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+          label: "Fix Types",
+          loopGroupKey: "loop_1",
+          step: makeScriptStep("Fix Types", "pnpm typecheck", { localKey: 4 }),
+        },
+        {
+          localKey: 5,
+          nodeKey: "verify",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+          label: "Verify",
+          loopGroupKey: "loop_1",
+          step: makeScriptStep("Verify", "pnpm check", { localKey: 5 }),
+        },
+        {
+          localKey: 6,
+          nodeKey: "notify_a",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+          label: "Notify A",
+          loopGroupKey: null,
+          step: makeScriptStep("Notify A", "echo a", { localKey: 6 }),
+        },
+        {
+          localKey: 7,
+          nodeKey: "notify_b",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+          label: "Notify B",
+          loopGroupKey: null,
+          step: makeScriptStep("Notify B", "echo b", { localKey: 7 }),
+        },
+        {
+          localKey: 8,
+          nodeKey: "end",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.END,
+          label: "Done",
+          loopGroupKey: null,
+          step: null,
+        },
+      ],
+      edges: [
+        {
+          localKey: 10,
+          sourceNodeKey: "start",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "test",
+        },
+        // Internal loop branches: column 0 (test) -> column 1 (fix_lint, fix_types) -> column 2 (verify) -> loop back to test
+        {
+          localKey: 11,
+          sourceNodeKey: "test",
+          event: WORKFLOW_NODE_EVENT.FAILED,
+          targetNodeKey: "fix_lint",
+        },
+        {
+          localKey: 12,
+          sourceNodeKey: "test",
+          event: WORKFLOW_NODE_EVENT.FAILED,
+          targetNodeKey: "fix_types",
+        },
+        {
+          localKey: 13,
+          sourceNodeKey: "fix_lint",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "verify",
+        },
+        {
+          localKey: 14,
+          sourceNodeKey: "fix_types",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "verify",
+        },
+        {
+          localKey: 15,
+          sourceNodeKey: "verify",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "test",
+        },
+        // Exit fan-out from test to notify_a, notify_b, and end
+        {
+          localKey: 16,
+          sourceNodeKey: "test",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "notify_a",
+        },
+        {
+          localKey: 17,
+          sourceNodeKey: "test",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "notify_b",
+        },
+        {
+          localKey: 18,
+          sourceNodeKey: "notify_a",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "end",
+        },
+        {
+          localKey: 19,
+          sourceNodeKey: "notify_b",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "end",
+        },
+        // Parallel edges from notify_b -> end (completed & failed)
+        {
+          localKey: 20,
+          sourceNodeKey: "notify_b",
+          event: WORKFLOW_NODE_EVENT.FAILED,
+          targetNodeKey: "end",
+        },
+      ],
+      loopGroups: [
+        {
+          localKey: 30,
+          groupKey: "loop_1",
+          label: "Multi-Column Loop",
+          iterationLimit: 3,
+          entryNodeKey: "test",
+        },
+      ],
+    };
+
+    const graph = buildWorkflowGraph({
+      form,
+      project: baseProject,
+      context: baseContext,
+    });
+
+    const nodeById = Object.fromEntries(graph.nodes.map((n) => [n.id, n]));
+    const testNode = nodeById[nodeCanvasId("test")];
+    const fixLintNode = nodeById[nodeCanvasId("fix_lint")];
+    const fixTypesNode = nodeById[nodeCanvasId("fix_types")];
+    const verifyNode = nodeById[nodeCanvasId("verify")];
+
+    // Columns progress strictly left-to-right; parallel nodes in column 1 stack vertically
+    expect(fixLintNode.position.x).toBeGreaterThan(
+      testNode.position.x + testNode.width,
+    );
+    expect(fixLintNode.position.x).toBe(fixTypesNode.position.x);
+    expect(fixTypesNode.position.y).toBeGreaterThan(
+      fixLintNode.position.y + fixLintNode.height,
+    );
+    expect(verifyNode.position.x).toBeGreaterThan(
+      fixLintNode.position.x + fixLintNode.width,
+    );
+
+    // Horizontal outgoing edges on `test.right` distribute along Y
+    const testRightEdges = graph.edges.filter(
+      (e) =>
+        e.data?.sourceNodeKey === "test" &&
+        e.sourceHandle === WORKFLOW_HANDLE.RIGHT,
+    );
+    expect(testRightEdges).toHaveLength(2);
+    expect(new Set(testRightEdges.map((e) => e.data?.sourceOffset)).size).toBe(
+      2,
+    );
+
+    // Outgoing fan-out edges on `test.bottom` distribute along X with distinct stepPosition
+    const testBottomEdges = graph.edges.filter(
+      (e) =>
+        e.data?.sourceNodeKey === "test" &&
+        e.sourceHandle === WORKFLOW_HANDLE.BOTTOM,
+    );
+    expect(testBottomEdges).toHaveLength(2);
+    expect(new Set(testBottomEdges.map((e) => e.data?.sourceOffset)).size).toBe(
+      2,
+    );
+    expect(new Set(testBottomEdges.map((e) => e.data?.stepPosition)).size).toBe(
+      2,
+    );
+
+    // Incoming edges on `end.top` distribute across distinct target slots & offsets
+    const endIncoming = graph.edges.filter(
+      (e) => e.data?.targetNodeKey === "end",
+    );
+    expect(endIncoming).toHaveLength(3);
+    expect(new Set(endIncoming.map((e) => e.data?.targetOffset)).size).toBe(3);
+
+    // Parallel edges between notify_b and end have staggered labelOffsetY
+    const parallelToEnd = graph.edges.filter(
+      (e) =>
+        e.data?.sourceNodeKey === "notify_b" && e.data?.targetNodeKey === "end",
+    );
+    expect(parallelToEnd).toHaveLength(2);
+    expect(new Set(parallelToEnd.map((e) => e.data?.labelOffsetY)).size).toBe(
+      2,
+    );
+  });
+
+  it("allows adding a branch step without auto-connecting it to an end node", () => {
+    const form = createFormState(null, 0, baseContext);
+    // Insert step_1 on start -> end
+    const inserted = applyAddOption({
+      form,
+      sourceNodeKey: "start",
+      event: WORKFLOW_NODE_EVENT.COMPLETED,
+      option: { kind: "step", stepType: "ai_agent" },
+      branchMode: ADD_BRANCH_MODE.INSERT,
+      context: baseContext,
+    });
+    const nextForm = { ...form, ...inserted };
+
+    // Add a branch on code_modified without specifying autoConnectEnd
+    const branched = applyAddOption({
+      form: nextForm,
+      sourceNodeKey: "step_1",
+      event: WORKFLOW_NODE_EVENT.CODE_MODIFIED,
+      option: { kind: "step", stepType: "script" },
+      branchMode: ADD_BRANCH_MODE.PARALLEL,
+      context: baseContext,
+    });
+    expect(branched.edges.filter((e) => e.sourceNodeKey === "step_2")).toEqual(
+      [],
+    );
+    expect(
+      branched.edges.some(
+        (e) =>
+          e.sourceNodeKey === "step_1" &&
+          e.event === WORKFLOW_NODE_EVENT.CODE_MODIFIED &&
+          e.targetNodeKey === "step_2",
+      ),
+    ).toBe(true);
   });
 
   it("supports event-based add options, parallel branching, loop group CRUD, and selection resolution", () => {
