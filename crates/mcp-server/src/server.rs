@@ -406,7 +406,7 @@ mod tests {
 
         client_write
             .write_all(
-                br#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}"#,
+                br#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"projects_list","arguments":{}}}"#,
             )
             .await
             .unwrap();

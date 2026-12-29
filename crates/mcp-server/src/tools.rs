@@ -2,18 +2,17 @@ use crate::ipc_client::{IpcClient, IpcClientError};
 use crate::protocol::{CallToolParams, CallToolResult, ToolDefinition};
 use klingkrunk_core::local_ipc::{
     CreateWorkflowRequest, GetProjectRequest, IpcRequestPayload, IpcResponseData,
-    ListProjectsRequest, ListWorkflowsRequest, METHOD_CREATE_WORKFLOW, METHOD_GET_PROJECT,
-    METHOD_LIST_PROJECTS, METHOD_LIST_WORKFLOWS, METHOD_UPDATE_WORKFLOW, UpdateWorkflowRequest,
+    ListProjectsRequest, ListWorkflowsRequest, UpdateWorkflowRequest,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-pub const TOOL_LIST_PROJECTS: &str = METHOD_LIST_PROJECTS;
-pub const TOOL_GET_PROJECT: &str = METHOD_GET_PROJECT;
-pub const TOOL_LIST_WORKFLOWS: &str = METHOD_LIST_WORKFLOWS;
-pub const TOOL_CREATE_WORKFLOW: &str = METHOD_CREATE_WORKFLOW;
-pub const TOOL_UPDATE_WORKFLOW: &str = METHOD_UPDATE_WORKFLOW;
+pub const TOOL_PROJECTS_LIST: &str = "projects_list";
+pub const TOOL_PROJECTS_GET: &str = "projects_get";
+pub const TOOL_WORKFLOWS_LIST: &str = "workflows_list";
+pub const TOOL_WORKFLOWS_CREATE: &str = "workflows_create";
+pub const TOOL_WORKFLOWS_UPDATE: &str = "workflows_update";
 
 /// Errors raised before executing a tool against the local IPC host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,8 +113,8 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
     let loop_group_schema = workflow_loop_group_input_schema();
     vec![
         ToolDefinition {
-            name: TOOL_LIST_PROJECTS.to_string(),
-            description: "List projects registered in the running KlingKrunk desktop app."
+            name: TOOL_PROJECTS_LIST.to_string(),
+            description: "Enumerates all registered repositories and workspaces across the running desktop app. Returns a projects array containing id, name, path, issue_source, and orchestrator_model for each codebase. Pick projects_get if you already know a numeric project_id."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -124,8 +123,8 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_GET_PROJECT.to_string(),
-            description: "Fetch metadata for a single KlingKrunk project by its numeric ID."
+            name: TOOL_PROJECTS_GET.to_string(),
+            description: "Fetches full configuration metadata for one repository looked up by project_id. Returns a project record (or null when absent) with jira_jql, github_connector_id, slack_connector_id, orchestrator_agent_id, and orchestrator_workflow_id. Call projects_list to discover available IDs, or workflows_list for pipelines."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -141,8 +140,9 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_LIST_WORKFLOWS.to_string(),
-            description: "List workflows configured for a KlingKrunk project.".to_string(),
+            name: TOOL_WORKFLOWS_LIST.to_string(),
+            description: "Inspects every automation pipeline configured under one project_id. Returns workflows entries holding id, name, is_default, branch_template, base_branch, nodes, edges, and loop_groups. Use projects_get for repo settings, or workflows_create / workflows_update to author graph edits."
+                .to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -157,8 +157,8 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_CREATE_WORKFLOW.to_string(),
-            description: "Create a new workflow on a KlingKrunk project (subject to host scope and secondary approval policy)."
+            name: TOOL_WORKFLOWS_CREATE.to_string(),
+            description: "Adds a brand-new CI/task flow onto a target project_id (governed by host scope and secondary approval policy). Returns the newly persisted workflow with assigned id, branch settings, and graph components. Switch to workflows_update when editing an existing workflow_id."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -209,8 +209,8 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_UPDATE_WORKFLOW.to_string(),
-            description: "Update an existing KlingKrunk workflow (subject to host scope and secondary approval policy)."
+            name: TOOL_WORKFLOWS_UPDATE.to_string(),
+            description: "Replaces the name, branch_template, base_branch, nodes, edges, or loop_groups of an existing pipeline by workflow_id (requires host confirmation). Yields the saved record including updated_at. Choose workflows_create to insert a fresh automation, or workflows_list to inspect current definitions first."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -283,25 +283,25 @@ fn build_ipc_payload(
     let args_value = normalize_tool_arguments(arguments)?;
 
     match name {
-        TOOL_LIST_PROJECTS => {
+        TOOL_PROJECTS_LIST => {
             ensure_empty_object(&args_value)?;
             Ok(IpcRequestPayload::ListProjects(ListProjectsRequest {}))
         }
-        TOOL_GET_PROJECT => {
+        TOOL_PROJECTS_GET => {
             let req: GetProjectRequest = parse_args(args_value)?;
             Ok(IpcRequestPayload::GetProject(req))
         }
-        TOOL_LIST_WORKFLOWS => {
+        TOOL_WORKFLOWS_LIST => {
             let req: ListWorkflowsRequest = parse_args(args_value)?;
             Ok(IpcRequestPayload::ListWorkflows(req))
         }
-        TOOL_CREATE_WORKFLOW => {
+        TOOL_WORKFLOWS_CREATE => {
             let mut normalized = args_value;
             normalize_workflow_graph_fields(&mut normalized);
             let req: CreateWorkflowRequest = parse_args(normalized)?;
             Ok(IpcRequestPayload::CreateWorkflow(req))
         }
-        TOOL_UPDATE_WORKFLOW => {
+        TOOL_WORKFLOWS_UPDATE => {
             let mut normalized = args_value;
             normalize_workflow_graph_fields(&mut normalized);
             let req: UpdateWorkflowRequest = parse_args(normalized)?;
@@ -430,13 +430,109 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "list_projects",
-                "get_project",
-                "list_workflows",
-                "create_workflow",
-                "update_workflow",
+                "projects_list",
+                "projects_get",
+                "workflows_list",
+                "workflows_create",
+                "workflows_update",
             ]
         );
+    }
+
+    #[test]
+    fn tool_descriptions_meet_length_and_distinctness_requirements() {
+        use std::collections::HashSet;
+
+        fn tokenize(text: &str) -> Vec<String> {
+            text.split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|w| !w.is_empty())
+                .map(str::to_lowercase)
+                .collect()
+        }
+
+        let tools = list_tool_definitions();
+        for tool in &tools {
+            let words = tokenize(&tool.description);
+            assert!(
+                words.len() >= 8,
+                "tool {} description too short: {} words",
+                tool.name,
+                words.len()
+            );
+        }
+
+        for i in 0..tools.len() {
+            let words_a: HashSet<String> = tokenize(&tools[i].description).into_iter().collect();
+            for j in (i + 1)..tools.len() {
+                let words_b: HashSet<String> =
+                    tokenize(&tools[j].description).into_iter().collect();
+                let shared = words_a.intersection(&words_b).count();
+                let min_len = words_a.len().min(words_b.len());
+                let ratio = shared as f64 / min_len as f64;
+                assert!(
+                    ratio < 0.5,
+                    "tools {} and {} share {:.1}% of words ({shared}/{min_len})",
+                    tools[i].name,
+                    tools[j].name,
+                    ratio * 100.0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn maps_object_first_tool_names_to_ipc_payloads_and_rejects_legacy_names() {
+        assert!(matches!(
+            build_ipc_payload(TOOL_PROJECTS_LIST, None),
+            Ok(IpcRequestPayload::ListProjects(_))
+        ));
+        assert!(matches!(
+            build_ipc_payload(TOOL_PROJECTS_GET, Some(json!({ "project_id": 7 }))),
+            Ok(IpcRequestPayload::GetProject(GetProjectRequest {
+                project_id: 7
+            }))
+        ));
+        assert!(matches!(
+            build_ipc_payload(TOOL_WORKFLOWS_LIST, Some(json!({ "project_id": 7 }))),
+            Ok(IpcRequestPayload::ListWorkflows(ListWorkflowsRequest {
+                project_id: 7
+            }))
+        ));
+        assert!(matches!(
+            build_ipc_payload(
+                TOOL_WORKFLOWS_CREATE,
+                Some(json!({
+                    "project_id": 7,
+                    "name": "Flow",
+                    "branch_template": "feat/{key}"
+                }))
+            ),
+            Ok(IpcRequestPayload::CreateWorkflow(_))
+        ));
+        assert!(matches!(
+            build_ipc_payload(
+                TOOL_WORKFLOWS_UPDATE,
+                Some(json!({
+                    "workflow_id": 9,
+                    "name": "Flow v2",
+                    "branch_template": "feat/{key}"
+                }))
+            ),
+            Ok(IpcRequestPayload::UpdateWorkflow(_))
+        ));
+
+        for legacy in [
+            "list_projects",
+            "get_project",
+            "list_workflows",
+            "create_workflow",
+            "update_workflow",
+        ] {
+            assert_eq!(
+                build_ipc_payload(legacy, None).unwrap_err(),
+                ToolDispatchError::UnknownTool(legacy.to_string())
+            );
+        }
     }
 
     #[tokio::test]
@@ -463,7 +559,7 @@ mod tests {
         let extra_arg = dispatch_tool_call(
             &client,
             CallToolParams {
-                name: TOOL_LIST_PROJECTS.to_string(),
+                name: TOOL_PROJECTS_LIST.to_string(),
                 arguments: Some(json!({"unexpected": 1})),
             },
         )
@@ -474,7 +570,7 @@ mod tests {
         let missing_project_id = dispatch_tool_call(
             &client,
             CallToolParams {
-                name: TOOL_GET_PROJECT.to_string(),
+                name: TOOL_PROJECTS_GET.to_string(),
                 arguments: Some(json!({})),
             },
         )
@@ -497,7 +593,7 @@ mod tests {
         let result = dispatch_tool_call(
             &client,
             CallToolParams {
-                name: TOOL_CREATE_WORKFLOW.to_string(),
+                name: TOOL_WORKFLOWS_CREATE.to_string(),
                 arguments: Some(json!({
                     "project_id": 1,
                     "name": "CI",

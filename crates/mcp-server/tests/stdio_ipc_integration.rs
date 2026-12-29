@@ -173,12 +173,22 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
             "method": "tools/list"
         }),
     );
+    let tools_list = list_tools_resp.result.unwrap();
+    let tool_names: Vec<&str> = tools_list["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
     assert_eq!(
-        list_tools_resp.result.unwrap()["tools"]
-            .as_array()
-            .unwrap()
-            .len(),
-        5
+        tool_names,
+        vec![
+            "projects_list",
+            "projects_get",
+            "workflows_list",
+            "workflows_create",
+            "workflows_update",
+        ]
     );
 
     let list_projects_resp = send_stdio_json(
@@ -188,7 +198,7 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
-            "params": { "name": "list_projects", "arguments": {} }
+            "params": { "name": "projects_list", "arguments": {} }
         }),
     );
     let projects_res = list_projects_resp.result.unwrap();
@@ -208,7 +218,7 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
             "jsonrpc": "2.0",
             "id": 4,
             "method": "tools/call",
-            "params": { "name": "get_project", "arguments": { "project_id": project_id } }
+            "params": { "name": "projects_get", "arguments": { "project_id": project_id } }
         }),
     );
     assert_eq!(
@@ -224,7 +234,7 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
             "id": 5,
             "method": "tools/call",
             "params": {
-                "name": "create_workflow",
+                "name": "workflows_create",
                 "arguments": {
                     "project_id": project_id,
                     "name": "MCP CI",
@@ -263,7 +273,7 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
             "id": 6,
             "method": "tools/call",
             "params": {
-                "name": "update_workflow",
+                "name": "workflows_update",
                 "arguments": {
                     "workflow_id": workflow_id,
                     "name": "MCP CI v2",
@@ -301,7 +311,7 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
             "jsonrpc": "2.0",
             "id": 7,
             "method": "tools/call",
-            "params": { "name": "list_workflows", "arguments": { "project_id": project_id } }
+            "params": { "name": "workflows_list", "arguments": { "project_id": project_id } }
         }),
     );
     let listed = list_wf_resp.result.unwrap();
@@ -375,7 +385,7 @@ fn mcp_server_propagates_fail_closed_denial_and_recovers_after_host_restart() {
         client_write
             .write_all(
                 format!(
-                    "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"create_workflow\",\"arguments\":{{\"project_id\":{project_id},\"name\":\"Blocked\",\"branch_template\":\"feat/{{key}}\",\"nodes\":[{{\"node_key\":\"start\",\"node_type\":\"start\"}},{{\"node_key\":\"s1\",\"node_type\":\"script\",\"command\":\"echo hi\"}},{{\"node_key\":\"end\",\"node_type\":\"end\"}}],\"edges\":[{{\"source_node_key\":\"start\",\"event\":\"completed\",\"target_node_key\":\"s1\"}},{{\"source_node_key\":\"s1\",\"event\":\"completed\",\"target_node_key\":\"end\"}}]}}}}}}\n"
+                    "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"workflows_create\",\"arguments\":{{\"project_id\":{project_id},\"name\":\"Blocked\",\"branch_template\":\"feat/{{key}}\",\"nodes\":[{{\"node_key\":\"start\",\"node_type\":\"start\"}},{{\"node_key\":\"s1\",\"node_type\":\"script\",\"command\":\"echo hi\"}},{{\"node_key\":\"end\",\"node_type\":\"end\"}}],\"edges\":[{{\"source_node_key\":\"start\",\"event\":\"completed\",\"target_node_key\":\"s1\"}},{{\"source_node_key\":\"s1\",\"event\":\"completed\",\"target_node_key\":\"end\"}}]}}}}}}\n"
                 )
                 .as_bytes(),
             )
@@ -407,7 +417,7 @@ fn mcp_server_propagates_fail_closed_denial_and_recovers_after_host_restart() {
     rt.block_on(async {
         client_write
             .write_all(
-                b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_projects\",\"arguments\":{}}}\n",
+                b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"projects_list\",\"arguments\":{}}}\n",
             )
             .await
             .unwrap();
