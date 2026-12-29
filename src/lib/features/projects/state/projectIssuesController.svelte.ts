@@ -22,6 +22,7 @@ import {
   GITHUB_PROJECT_ISSUES_QUERY,
   ISSUE_ITEM_FALLBACK,
   JIRA_PROJECT_ISSUES_MAX_RESULTS,
+  buildJiraSubtasksJql,
   buildProjectIssuesRequestKey,
   buildProjectJiraIssuesRequestKey,
   composeJiraProjectJql,
@@ -30,7 +31,10 @@ import {
   findIndexedCreatedIssueKeys,
   groupProjectIssues,
   mergeCachedGithubSubtasks,
+  mergeCachedJiraSubtasks,
   mergeCreatedProjectIssues,
+  normalizeFetchedJiraSubtasks,
+  normalizeJiraIssueKey,
   prepareProjectGithubIssues,
   prepareProjectJiraIssues,
   resolveActionErrorMessage,
@@ -185,6 +189,7 @@ export function createProjectIssuesController<
   );
   const expandedParentKeys = new SvelteSet<string>();
   let subtasksByParentKey = $state<Record<string, GithubIssueSummary[]>>({});
+  let jiraSubtasksByParentKey = $state<Record<string, JiraIssueSummary[]>>({});
   const loadingSubtaskKeys = new SvelteSet<string>();
   let subtaskErrorByParentKey = $state<Record<string, string>>({});
   let loadedIssuesKey = $state<string | null>(null);
@@ -237,6 +242,7 @@ export function createProjectIssuesController<
     subtasksEpoch += 1;
     expandedParentKeys.clear();
     subtasksByParentKey = {};
+    jiraSubtasksByParentKey = {};
     loadingSubtaskKeys.clear();
     subtaskErrorByParentKey = {};
   }
@@ -321,7 +327,10 @@ export function createProjectIssuesController<
   const groupedItems = $derived(groupProjectIssues(items, { isJira }));
   const displayGroupedItems = $derived(
     isJira
-      ? groupedItems
+      ? mergeCachedJiraSubtasks(groupedItems, jiraSubtasksByParentKey, {
+          projectId: getProject()?.id ?? null,
+          tasks: getTasks(),
+        })
       : mergeCachedGithubSubtasks(groupedItems, subtasksByParentKey, {
           projectId: getProject()?.id ?? null,
           repoPair: detectedGithubRepo,
@@ -438,21 +447,7 @@ export function createProjectIssuesController<
   }
 
   async function fetchParentSubtasks(issueKey: string): Promise<void> {
-    const connector = getResolvedGithubAccount();
-    if (!isGithub || !issueKey || !connector) return;
-    const targetItem = items.find((it) => it.key === issueKey);
-    if (!targetItem || !("number" in targetItem)) return;
-
-    const issueNumber =
-      GithubIssue.parseIssueNumber(targetItem.number) ??
-      GithubIssue.parseIssueNumber(targetItem.key);
-    if (issueNumber === null) return;
-
-    const ownerRepo =
-      parseGithubOwnerRepo(targetItem.repo) ??
-      parseGithubRepoPair(detectedGithubRepo);
-    if (!ownerRepo) return;
-
+    if (!issueKey) return;
     const targetProjectId = getProject()?.id ?? null;
     const targetSource = issueSource;
     const reqEpoch = subtasksEpoch;
@@ -462,6 +457,59 @@ export function createProjectIssuesController<
       getProject()?.id !== targetProjectId ||
       normalizeIssueSource(getProject()?.issue_source) !== targetSource;
 
+    let runFetch: (() => Promise<void>) | null = null;
+    if (isJira) {
+      if (!atlassianConnected) return;
+      const normalizedParentKey = normalizeJiraIssueKey(issueKey);
+      if (!normalizedParentKey) return;
+      runFetch = async () => {
+        const results = await getLoadJiraIssues()(
+          buildJiraSubtasksJql(normalizedParentKey),
+          JIRA_PROJECT_ISSUES_MAX_RESULTS,
+        );
+        if (isStale()) return;
+        jiraSubtasksByParentKey = {
+          ...jiraSubtasksByParentKey,
+          [issueKey]: normalizeFetchedJiraSubtasks(
+            results,
+            normalizedParentKey,
+          ),
+        };
+      };
+    } else if (isGithub) {
+      const connector = getResolvedGithubAccount();
+      if (!connector) return;
+      const targetItem = items.find((it) => it.key === issueKey);
+      if (!targetItem || !("number" in targetItem)) return;
+
+      const issueNumber =
+        GithubIssue.parseIssueNumber(targetItem.number) ??
+        GithubIssue.parseIssueNumber(targetItem.key);
+      if (issueNumber === null) return;
+
+      const ownerRepo =
+        parseGithubOwnerRepo(targetItem.repo) ??
+        parseGithubRepoPair(detectedGithubRepo);
+      if (!ownerRepo) return;
+
+      runFetch = async () => {
+        const results = await getLoadGithubIssueSubtasks()({
+          owner: ownerRepo.owner,
+          repo: ownerRepo.repo,
+          issueNumber,
+          connectorId: connector.id ?? null,
+          projectId: targetProjectId,
+        });
+        if (isStale()) return;
+        subtasksByParentKey = {
+          ...subtasksByParentKey,
+          [issueKey]: Array.isArray(results) ? results : [],
+        };
+      };
+    }
+
+    if (!runFetch) return;
+
     loadingSubtaskKeys.add(issueKey);
     if (Object.hasOwn(subtaskErrorByParentKey, issueKey)) {
       const nextErrors = { ...subtaskErrorByParentKey };
@@ -470,18 +518,7 @@ export function createProjectIssuesController<
     }
 
     try {
-      const results = await getLoadGithubIssueSubtasks()({
-        owner: ownerRepo.owner,
-        repo: ownerRepo.repo,
-        issueNumber,
-        connectorId: connector.id ?? null,
-        projectId: targetProjectId,
-      });
-      if (isStale()) return;
-      subtasksByParentKey = {
-        ...subtasksByParentKey,
-        [issueKey]: Array.isArray(results) ? results : [],
-      };
+      await runFetch();
     } catch (err) {
       if (isStale()) return;
       subtaskErrorByParentKey = {
@@ -579,11 +616,17 @@ export function createProjectIssuesController<
       return;
     }
     expandedParentKeys.add(issueKey);
-    if (!isGithub) return;
     const targetItem = groupedItems.find((it) => it.key === issueKey);
-    const hasInlineSubtasks = (targetItem?.subtasks?.length ?? 0) > 0;
-    const isCached = Object.hasOwn(subtasksByParentKey, issueKey);
-    if (!hasInlineSubtasks && !isCached && !loadingSubtaskKeys.has(issueKey)) {
+    const existingCount = targetItem?.subtasks?.length ?? 0;
+    const expectedCount = Number(targetItem?.subIssuesCount ?? 0) || 0;
+    const isCached = isJira
+      ? Object.hasOwn(jiraSubtasksByParentKey, issueKey)
+      : Object.hasOwn(subtasksByParentKey, issueKey);
+    const needsFetch = isJira
+      ? existingCount === 0 ||
+        (expectedCount > 0 && existingCount < expectedCount)
+      : existingCount === 0;
+    if (needsFetch && !isCached && !loadingSubtaskKeys.has(issueKey)) {
       void fetchParentSubtasks(issueKey);
     }
   }

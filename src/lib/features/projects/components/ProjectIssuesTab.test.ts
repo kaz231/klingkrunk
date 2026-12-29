@@ -2079,4 +2079,216 @@ describe("ProjectIssuesTab.svelte", () => {
     );
     expect(onOpenTask).toHaveBeenCalledWith(511);
   });
+
+  it("shows Run Orchestrator on Jira stories with inline fields.subtasks even when sub-tasks fall outside the active JQL filter or 50-issue limit", async () => {
+    const onRunOrchestrator = vi.fn();
+    const loadJiraIssues = vi.fn(async (): Promise<JiraIssueSummary[]> => [
+      makeJiraIssue({
+        key: "SF-356",
+        summary: "Story with sub-tasks outside JQL filter",
+        status: "In Progress",
+        issue_type: "Story",
+        url: "https://acme.atlassian.net/browse/SF-356",
+        subtask_count: 2,
+        subtasks: [
+          makeJiraIssue({
+            key: "SF-357",
+            summary: "Completed sub-task excluded by JQL",
+            status: "Done",
+            issue_type: "Sub-task",
+            parent_key: "SF-356",
+            is_subtask: true,
+            url: "https://acme.atlassian.net/browse/SF-357",
+          }),
+          makeJiraIssue({
+            key: "SF-358",
+            summary: "Older sub-task past 50-issue limit",
+            status: "To Do",
+            issue_type: "Sub-task",
+            parent_key: "SF-356",
+            is_subtask: true,
+            url: "https://acme.atlassian.net/browse/SF-358",
+          }),
+        ],
+      }),
+      makeJiraIssue({
+        key: "SF-360",
+        summary: "Standalone Jira story",
+        status: "To Do",
+        issue_type: "Story",
+        subtask_count: 0,
+        subtasks: [],
+      }),
+    ]);
+
+    render(ProjectIssuesTab, {
+      props: {
+        project: {
+          ...sampleProject,
+          issue_source: "jira",
+          jira_jql: "project = SF AND status != Done",
+        },
+        connectorStatus: { status: "connected", tenant_id: "cloud-1" },
+        loadJiraIssues,
+        onRunOrchestrator,
+      },
+    });
+
+    const rows = await screen.findAllByTestId("project-issue-item");
+    expect(rows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "SF-356",
+      "SF-360",
+    ]);
+
+    const storyRow = rows[0];
+    const standaloneRow = rows[1];
+
+    expect(
+      within(storyRow)
+        .getByTestId("project-issue-subtask-count")
+        .textContent?.trim(),
+    ).toBe("2");
+    const orchBtn = within(storyRow).getByTestId(
+      "project-issue-run-orchestrator",
+    );
+    expect(orchBtn.getAttribute("aria-label")).toBe("Run Orchestrator");
+    expect(
+      within(standaloneRow).queryByTestId("project-issue-run-orchestrator"),
+    ).toBeNull();
+
+    // Clicking Run Orchestrator passes inline sub-tasks without expanding or re-fetching
+    await fireEvent.click(orchBtn);
+    expect(onRunOrchestrator).toHaveBeenCalledTimes(1);
+    expect(onRunOrchestrator.mock.calls[0][0].key).toBe("SF-356");
+    expect(onRunOrchestrator.mock.calls[0][0].subIssuesCount).toBe(2);
+    expect(
+      onRunOrchestrator.mock.calls[0][0].subtasks.map(
+        (s: { key: string }) => s.key,
+      ),
+    ).toEqual(["SF-357", "SF-358"]);
+    expect(
+      within(storyRow)
+        .getByTestId("project-issue-expand")
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(loadJiraIssues).toHaveBeenCalledTimes(1);
+
+    // Expanding shows the inline sub-tasks immediately without an extra API call
+    await fireEvent.click(within(storyRow).getByTestId("project-issue-expand"));
+    const subtasksList = screen.getByTestId("project-issue-subtasks");
+    expect(
+      within(subtasksList)
+        .getAllByTestId("project-issue-item")
+        .map((r) => r.getAttribute("data-issue-key")),
+    ).toEqual(["SF-357", "SF-358"]);
+    expect(loadJiraIssues).toHaveBeenCalledTimes(1);
+  });
+
+  it("lazily fetches missing Jira sub-tasks on expand, handles error/retry, caches results, and shows Run Orchestrator", async () => {
+    const onRunOrchestrator = vi.fn();
+    const loadJiraIssues = vi
+      .fn<(jql: string, maxResults: number) => Promise<JiraIssueSummary[]>>()
+      .mockResolvedValueOnce([
+        makeJiraIssue({
+          key: "SF-400",
+          summary: "Story with unexpanded sub-tasks",
+          status: "In Progress",
+          issue_type: "Story",
+          subtask_count: 2,
+          subtasks: [],
+        }),
+        makeJiraIssue({
+          key: "SF-401",
+          summary: "Only one sub-task in initial JQL page",
+          status: "To Do",
+          issue_type: "Sub-task",
+          parent_key: "SF-400",
+          is_subtask: true,
+        }),
+      ])
+      .mockRejectedValueOnce(new Error("Jira sub-task search timeout"))
+      .mockResolvedValueOnce([
+        makeJiraIssue({
+          key: "SF-401",
+          summary: "Only one sub-task in initial JQL page",
+          status: "To Do",
+          issue_type: "Sub-task",
+          assignee: "Ada",
+          parent_key: "SF-400",
+          is_subtask: true,
+        }),
+        makeJiraIssue({
+          key: "SF-402",
+          summary: "Missing sub-task outside JQL filter",
+          status: "Done",
+          issue_type: "Sub-task",
+          parent_key: "SF-400",
+          is_subtask: true,
+        }),
+      ]);
+
+    render(ProjectIssuesTab, {
+      props: {
+        project: {
+          ...sampleProject,
+          issue_source: "jira",
+          jira_jql: "project = SF AND status != Done",
+        },
+        connectorStatus: { status: "connected", tenant_id: "cloud-1" },
+        loadJiraIssues,
+        onRunOrchestrator,
+      },
+    });
+
+    const storyRow = await screen.findByTestId("project-issue-item");
+    expect(storyRow.getAttribute("data-issue-key")).toBe("SF-400");
+    expect(
+      within(storyRow)
+        .getByTestId("project-issue-subtask-count")
+        .textContent?.trim(),
+    ).toBe("2");
+    expect(
+      within(storyRow).getByTestId("project-issue-run-orchestrator"),
+    ).toBeTruthy();
+
+    // Expanding triggers on-demand Jira sub-task fetch; failure renders error + retry
+    await fireEvent.click(within(storyRow).getByTestId("project-issue-expand"));
+    expect(loadJiraIssues).toHaveBeenLastCalledWith(
+      'parent = "SF-400" ORDER BY created ASC',
+      50,
+    );
+    const errBox = await screen.findByTestId("project-issue-subtasks-error");
+    expect(errBox.textContent).toContain("Jira sub-task search timeout");
+
+    // Retrying resolves both sub-tasks and renders them
+    await fireEvent.click(
+      within(errBox).getByTestId("project-issue-subtasks-retry"),
+    );
+    const subtasksList = await screen.findByTestId("project-issue-subtasks");
+    expect(screen.queryByTestId("project-issue-subtasks-error")).toBeNull();
+    expect(
+      within(subtasksList)
+        .getAllByTestId("project-issue-item")
+        .map((r) => r.getAttribute("data-issue-key")),
+    ).toEqual(["SF-401", "SF-402"]);
+    expect(loadJiraIssues).toHaveBeenCalledTimes(3);
+
+    // Collapsing and re-expanding uses cached sub-tasks without re-fetching
+    await fireEvent.click(within(storyRow).getByTestId("project-issue-expand"));
+    expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
+    await fireEvent.click(within(storyRow).getByTestId("project-issue-expand"));
+    expect(screen.getByTestId("project-issue-subtasks")).toBeTruthy();
+    expect(loadJiraIssues).toHaveBeenCalledTimes(3);
+
+    // Clicking Run Orchestrator passes all merged sub-tasks
+    await fireEvent.click(
+      within(storyRow).getByTestId("project-issue-run-orchestrator"),
+    );
+    expect(onRunOrchestrator).toHaveBeenCalledTimes(1);
+    expect(
+      onRunOrchestrator.mock.calls[0][0].subtasks.map(
+        (s: { key: string }) => s.key,
+      ),
+    ).toEqual(["SF-401", "SF-402"]);
+  });
 });
