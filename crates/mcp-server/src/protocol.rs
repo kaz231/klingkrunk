@@ -276,12 +276,56 @@ pub struct InitializeResult {
     pub instructions: Option<String>,
 }
 
+/// Behavioral hints advertised for an MCP tool in `tools/list`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolAnnotations {
+    pub read_only_hint: bool,
+    pub destructive_hint: bool,
+    pub idempotent_hint: bool,
+    pub open_world_hint: bool,
+}
+
+impl ToolAnnotations {
+    /// Annotations for local read-only, idempotent lookup tools.
+    pub const fn read_only() -> Self {
+        Self {
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        }
+    }
+
+    /// Annotations for local non-destructive, non-idempotent creation tools.
+    pub const fn create() -> Self {
+        Self {
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: false,
+            open_world_hint: false,
+        }
+    }
+
+    /// Annotations for local destructive (overwriting), idempotent update tools.
+    pub const fn destructive_update() -> Self {
+        Self {
+            read_only_hint: false,
+            destructive_hint: true,
+            idempotent_hint: true,
+            open_world_hint: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDefinition {
     pub name: String,
     pub description: String,
     pub input_schema: Value,
+    pub output_schema: Value,
+    pub annotations: ToolAnnotations,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -420,5 +464,32 @@ mod tests {
         assert!(raw.get("id").is_some_and(Value::is_null));
         assert_eq!(raw["jsonrpc"], "2.0");
         assert_eq!(raw["error"]["code"], error_code::PARSE_ERROR);
+    }
+
+    #[test]
+    fn tool_definition_serializes_annotations_and_output_schema_in_camel_case() {
+        let def = ToolDefinition {
+            name: "projects_list".to_string(),
+            description: "Lists projects".to_string(),
+            input_schema: json!({"type": "object", "properties": {}, "required": [], "additionalProperties": false}),
+            output_schema: json!({"type": "object", "properties": {}, "required": [], "additionalProperties": false}),
+            annotations: ToolAnnotations::read_only(),
+        };
+
+        let raw = serde_json::to_value(&def).unwrap();
+        assert_eq!(raw["inputSchema"], def.input_schema);
+        assert_eq!(raw["outputSchema"], def.output_schema);
+        assert_eq!(
+            raw["annotations"],
+            json!({
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+            })
+        );
+
+        let roundtrip: ToolDefinition = serde_json::from_value(raw).unwrap();
+        assert_eq!(roundtrip, def);
     }
 }

@@ -1,21 +1,17 @@
 use crate::ipc_client::IpcClient;
-use crate::protocol::{CallToolParams, CallToolResult, ToolDefinition};
+use crate::protocol::{CallToolParams, CallToolResult, ToolAnnotations, ToolDefinition};
 use crate::tool_errors::{invalid_arguments_result, map_ipc_error, not_found_result};
+use crate::tool_schemas::{
+    project_id_input_schema, projects_get_output_schema, projects_list_input_schema,
+    projects_list_output_schema, workflow_edge_input_schema, workflow_id_input_schema,
+    workflow_loop_group_input_schema, workflow_mutation_input_schema, workflow_node_input_schema,
+    workflow_response_output_schema, workflows_list_input_schema, workflows_list_output_schema,
+};
 use crate::tool_views::{
-    DEFAULT_LIST_LIMIT, ListLimit, MAX_LIST_LIMIT, PositiveId, ProjectsFilter, SearchQuery,
-    WorkflowsFilter, build_projects_list_result, build_workflows_list_result,
+    ListLimit, PositiveId, ProjectsFilter, SearchQuery, WorkflowsFilter,
+    build_projects_list_result, build_workflows_list_result,
 };
-use klingkrunk_core::domains::agents::{
-    AGENT_ID_LOCAL, CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ACCEPT_EDITS_CLI,
-    PERMISSION_MODE_BYPASS, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_PLAN,
-    PERMISSION_MODE_SKIP_PERMISSIONS_CLI,
-};
-use klingkrunk_core::domains::connectors::github::ALLOWED_TOOLS as ALLOWED_GITHUB_MCP_TOOLS;
-use klingkrunk_core::domains::issues::{ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting};
-use klingkrunk_core::domains::projects::PackageManager;
-use klingkrunk_core::domains::workflows::{
-    STEP_TYPE_SCRIPT, VALID_ISSUE_UPDATE_CONDITIONS, WorkflowNodeEvent, WorkflowNodeType,
-};
+use klingkrunk_core::domains::issues::IssueHosting;
 use klingkrunk_core::local_ipc::{
     CreateWorkflowRequest, GetProjectRequest, GetWorkflowRequest, IpcRequestPayload,
     IpcResponseData, ListProjectsRequest, ListWorkflowsRequest, UpdateWorkflowRequest,
@@ -46,700 +42,44 @@ pub enum ToolDispatchError {
     UnknownTool(String),
 }
 
-fn coding_agent_ids() -> Vec<&'static str> {
-    CodingAgentId::ALL.iter().map(|id| id.as_str()).collect()
-}
-
-fn step_agent_ids() -> Vec<&'static str> {
-    let mut ids = coding_agent_ids();
-    ids.push(AGENT_ID_LOCAL);
-    ids
-}
-
-fn permission_mode_values() -> [&'static str; 6] {
-    [
-        PERMISSION_MODE_DEFAULT,
-        PERMISSION_MODE_ACCEPT_EDITS,
-        PERMISSION_MODE_ACCEPT_EDITS_CLI,
-        PERMISSION_MODE_PLAN,
-        PERMISSION_MODE_BYPASS,
-        PERMISSION_MODE_SKIP_PERMISSIONS_CLI,
-    ]
-}
-
-fn package_manager_values() -> [&'static str; 2] {
-    [PackageManager::Npm.as_str(), PackageManager::Pnpm.as_str()]
-}
-
-fn empty_nullable_config_schema(description: &str) -> Value {
-    json!({
-        "type": ["object", "null"],
-        "description": description,
-        "properties": {},
-        "required": [],
-        "additionalProperties": false
-    })
-}
-
-fn ai_agent_config_schema() -> Value {
-    json!({
-        "type": ["object", "null"],
-        "description": "AI agent configuration; required when node_type is 'ai_agent' (for example: {\"agent\": \"claude\", \"model\": \"sonnet\", \"effort\": \"medium\", \"permission_mode\": \"acceptEdits\", \"sandbox\": false, \"interactive\": false, \"prompt\": \"Fix failing tests.\"}).",
-        "properties": {
-            "agent": {
-                "type": "string",
-                "enum": coding_agent_ids(),
-                "description": "Coding agent CLI identifier (for example: \"claude\")."
-            },
-            "model": {
-                "type": ["string", "null"],
-                "description": "Optional model identifier for the selected agent, or null for the agent default (for example: \"sonnet\" or null)."
-            },
-            "effort": {
-                "type": ["string", "null"],
-                "description": "Optional reasoning effort level ('low', 'medium', 'high', 'xhigh', 'max', 'ultra'), or null for default (for example: \"medium\" or null)."
-            },
-            "permission_mode": {
-                "type": "string",
-                "enum": permission_mode_values(),
-                "description": "Permission mode controlling file edits and tool approvals (for example: \"acceptEdits\")."
-            },
-            "sandbox": {
-                "type": "boolean",
-                "default": false,
-                "description": "Whether to run the agent inside a sandbox when supported (for example: false)."
-            },
-            "interactive": {
-                "type": "boolean",
-                "description": "Whether the agent runs interactively in a PTY rather than headless (for example: false)."
-            },
-            "prompt": {
-                "type": "string",
-                "description": "Prompt template sent to the AI agent; supports workflow placeholders (for example: \"Implement {task.title} and add unit tests.\")."
-            }
-        },
-        "required": ["agent", "model", "effort", "permission_mode", "interactive", "prompt"],
-        "additionalProperties": false
-    })
-}
-
-fn github_config_schema() -> Value {
-    json!({
-        "type": ["object", "null"],
-        "description": "GitHub MCP tool configuration; required when node_type is 'github_mcp' (for example: {\"tool\": \"add_issue_comment\", \"issue_number\": 42, \"body\": \"CI passed.\"}).",
-        "properties": {
-            "tool": {
-                "type": "string",
-                "enum": ALLOWED_GITHUB_MCP_TOOLS,
-                "description": "Allowed GitHub MCP tool name to invoke (for example: \"create_pull_request\")."
-            },
-            "owner": {
-                "type": ["string", "null"],
-                "description": "Optional repository owner override; defaults to the project's GitHub owner when null (for example: \"octocat\" or null)."
-            },
-            "repo": {
-                "type": ["string", "null"],
-                "description": "Optional repository name override; defaults to the project's GitHub repo when null (for example: \"hello-world\" or null)."
-            },
-            "title": {
-                "type": ["string", "null"],
-                "description": "Pull request title template for 'create_pull_request' (for example: \"{task.key}: {task.title}\" or null)."
-            },
-            "body": {
-                "type": ["string", "null"],
-                "description": "Markdown body template for PR creation, issue comments, or PR reviews (for example: \"Automated checks passed.\" or null)."
-            },
-            "head": {
-                "type": ["string", "null"],
-                "description": "Head branch name for 'create_pull_request'; defaults to current branch when null (for example: \"feat/GH-42\" or null)."
-            },
-            "base": {
-                "type": ["string", "null"],
-                "description": "Target base branch name for 'create_pull_request'; defaults to 'main' when null (for example: \"main\" or null)."
-            },
-            "draft": {
-                "type": ["boolean", "null"],
-                "description": "Whether to open the pull request as a draft (for example: false or null)."
-            },
-            "pull_number": {
-                "type": ["integer", "null"],
-                "description": "Pull request number for PR read/review tools (for example: 42 or null)."
-            },
-            "issue_number": {
-                "type": ["integer", "null"],
-                "description": "Issue number for 'add_issue_comment' (for example: 101 or null)."
-            },
-            "event": {
-                "type": ["string", "null"],
-                "description": "Review action for 'pull_request_review_write', such as 'COMMENT', 'APPROVE', 'REQUEST_CHANGES', or 'PENDING' (for example: \"COMMENT\" or null)."
-            },
-            "workflow_id": {
-                "type": ["string", "null"],
-                "description": "GitHub Actions workflow filename or ID for 'actions_list' or 'actions_run_trigger' (for example: \"ci.yml\" or null)."
-            },
-            "ref_name": {
-                "type": ["string", "null"],
-                "description": "Git ref (branch or tag) for 'actions_run_trigger' (for example: \"main\" or null)."
-            },
-            "run_id": {
-                "type": ["integer", "null"],
-                "description": "GitHub Actions workflow run ID for 'actions_get' or 'get_job_logs' (for example: 987654321 or null)."
-            },
-            "job_id": {
-                "type": ["integer", "null"],
-                "description": "GitHub Actions job ID for 'get_job_logs' (for example: 123456789 or null)."
-            },
-            "extra_args_json": {
-                "type": ["string", "null"],
-                "description": "Optional JSON-encoded object string of extra arguments merged into the GitHub MCP call (for example: \"{\\\"state\\\":\\\"open\\\"}\" or null)."
-            }
-        },
-        "required": ["tool"],
-        "additionalProperties": false
-    })
-}
-
-fn commit_push_config_schema() -> Value {
-    json!({
-        "type": ["object", "null"],
-        "description": "Git commit and push step configuration; required when node_type is 'commit_push' (for example: {\"message_template\": \"{task.key}: {ai_summary}\", \"agent\": \"local\"}).",
-        "properties": {
-            "message_template": {
-                "type": "string",
-                "description": "Commit message template; supports '{task.key}' and '{ai_summary}' placeholders (for example: \"{task.key}: {ai_summary}\")."
-            },
-            "summary_prompt": {
-                "type": ["string", "null"],
-                "description": "Optional prompt used when generating '{ai_summary}' from git diff (for example: \"Write a single-line conventional commit summary.\" or null)."
-            },
-            "agent": {
-                "type": "string",
-                "enum": step_agent_ids(),
-                "description": "Agent or 'local' LLM used to generate '{ai_summary}'; use 'local' for static or local-LLM summaries (for example: \"local\")."
-            },
-            "model": {
-                "type": ["string", "null"],
-                "description": "Optional model override for the selected agent, or null for default (for example: \"sonnet\" or null)."
-            },
-            "effort": {
-                "type": ["string", "null"],
-                "description": "Optional reasoning effort level for supported agents, or null for default (for example: \"low\" or null)."
-            }
-        },
-        "required": ["message_template", "agent"],
-        "additionalProperties": false
-    })
-}
-
-fn create_pr_config_schema() -> Value {
-    json!({
-        "type": ["object", "null"],
-        "description": "Create pull request step configuration; required when node_type is 'create_pull_request' (for example: {\"custom_template\": \"## Summary\\n{summary}\", \"agent\": \"local\", \"draft\": false}).",
-        "properties": {
-            "template_path": {
-                "type": ["string", "null"],
-                "description": "Optional repo-relative PR template file path; required if custom_template is empty (for example: \".github/pull_request_template.md\" or null)."
-            },
-            "custom_template": {
-                "type": "string",
-                "default": "",
-                "description": "Inline PR body template used when template_path is null (for example: \"## Summary\\n{summary}\\n\\n[{task.key}]({task.url})\")."
-            },
-            "prompt": {
-                "type": "string",
-                "default": "",
-                "description": "Instructions guiding how the PR title and summary are generated (for example: \"Summarize the commits and test results concisely.\")."
-            },
-            "agent": {
-                "type": "string",
-                "enum": step_agent_ids(),
-                "description": "Agent or 'local' LLM used to generate the PR title and body (for example: \"local\")."
-            },
-            "model": {
-                "type": ["string", "null"],
-                "description": "Optional model override for the selected agent, or null for default (for example: \"sonnet\" or null)."
-            },
-            "effort": {
-                "type": ["string", "null"],
-                "description": "Optional reasoning effort level for supported agents, or null for default (for example: \"medium\" or null)."
-            },
-            "base_branch": {
-                "type": ["string", "null"],
-                "description": "Optional target base branch override; defaults to the workflow base branch when null (for example: \"main\" or null)."
-            },
-            "draft": {
-                "type": "boolean",
-                "default": false,
-                "description": "Whether to open the pull request as a draft (for example: false)."
-            }
-        },
-        "required": ["agent"],
-        "additionalProperties": false
-    })
-}
-
-fn update_pr_description_config_schema() -> Value {
-    json!({
-        "type": ["object", "null"],
-        "description": "Update PR description step configuration; required when node_type is 'update_pr_description' (for example: {\"agent\": \"local\", \"prompt\": \"Update the PR description to reflect recent commits.\"}).",
-        "properties": {
-            "prompt": {
-                "type": "string",
-                "default": "",
-                "description": "Instructions guiding how the existing PR description should be updated (for example: \"Reflect all recent commits while keeping issue links intact.\")."
-            },
-            "agent": {
-                "type": "string",
-                "enum": step_agent_ids(),
-                "description": "Agent or 'local' LLM used to rewrite the PR description (for example: \"local\")."
-            },
-            "model": {
-                "type": ["string", "null"],
-                "description": "Optional model override for the selected agent, or null for default (for example: \"sonnet\" or null)."
-            },
-            "effort": {
-                "type": ["string", "null"],
-                "description": "Optional reasoning effort level for supported agents, or null for default (for example: \"low\" or null)."
-            },
-            "base_branch": {
-                "type": ["string", "null"],
-                "description": "Optional base branch used when computing the diff against HEAD (for example: \"main\" or null)."
-            }
-        },
-        "required": ["agent"],
-        "additionalProperties": false
-    })
-}
-
-fn js_script_config_schema() -> Value {
-    json!({
-        "type": ["object", "null"],
-        "description": "JavaScript package script step configuration; required when node_type is 'js_script' (for example: {\"package_manager\": \"pnpm\", \"script\": \"test\", \"cwd\": \".\", \"args\": \"\"}).",
-        "properties": {
-            "package_manager": {
-                "type": "string",
-                "enum": package_manager_values(),
-                "description": "JavaScript package manager used to invoke the script (for example: \"pnpm\")."
-            },
-            "script": {
-                "type": "string",
-                "description": "Script name defined in package.json (for example: \"test\")."
-            },
-            "cwd": {
-                "type": "string",
-                "default": ".",
-                "description": "Repo-relative working directory containing package.json (for example: \".\" or \"apps/web\")."
-            },
-            "args": {
-                "type": "string",
-                "default": "",
-                "description": "Extra CLI arguments appended after the script name (for example: \"--run\")."
-            }
-        },
-        "required": ["package_manager", "script"],
-        "additionalProperties": false
-    })
-}
-
-fn js_install_config_schema() -> Value {
-    json!({
-        "type": ["object", "null"],
-        "description": "JavaScript dependency install step configuration; required when node_type is 'js_install' (for example: {\"package_manager\": \"pnpm\", \"cwd\": \".\", \"args\": \"--frozen-lockfile\"}).",
-        "properties": {
-            "package_manager": {
-                "type": "string",
-                "enum": package_manager_values(),
-                "description": "JavaScript package manager used to install dependencies (for example: \"pnpm\")."
-            },
-            "cwd": {
-                "type": "string",
-                "default": ".",
-                "description": "Repo-relative working directory containing package.json (for example: \".\" or \"apps/web\")."
-            },
-            "args": {
-                "type": "string",
-                "default": "",
-                "description": "Extra CLI flags passed to the install command (for example: \"--frozen-lockfile\")."
-            }
-        },
-        "required": ["package_manager"],
-        "additionalProperties": false
-    })
-}
-
-fn makefile_config_schema() -> Value {
-    json!({
-        "type": ["object", "null"],
-        "description": "Makefile target step configuration; required when node_type is 'makefile' (for example: {\"makefile_path\": \"Makefile\", \"target\": \"test\", \"args\": \"\"}).",
-        "properties": {
-            "makefile_path": {
-                "type": "string",
-                "default": "Makefile",
-                "description": "Repo-relative path to the Makefile (for example: \"Makefile\" or \"infra/Makefile\")."
-            },
-            "target": {
-                "type": "string",
-                "description": "Makefile target name to run (for example: \"test\")."
-            },
-            "args": {
-                "type": "string",
-                "default": "",
-                "description": "Extra arguments or variable assignments passed to make (for example: \"JOBS=4\")."
-            }
-        },
-        "required": ["target"],
-        "additionalProperties": false
-    })
-}
-
-fn slack_notification_config_schema() -> Value {
-    json!({
-        "type": ["object", "null"],
-        "description": "Slack notification configuration; required for 'slack_notification' nodes and optional as a sidekick notification on step nodes (for example: {\"channel_id\": \"C0123456789\", \"message_template\": \"Step finished for {task.key}\"}).",
-        "properties": {
-            "channel_id": {
-                "type": "string",
-                "description": "Slack channel ID to send the notification to (for example: \"C0123456789\")."
-            },
-            "message_template": {
-                "type": "string",
-                "description": "Slack message template supporting workflow placeholders (for example: \"✅ Step completed for {task.key} on {workflow.branch}\")."
-            }
-        },
-        "required": ["channel_id", "message_template"],
-        "additionalProperties": false
-    })
-}
-
-fn issue_update_config_schema() -> Value {
-    json!({
-        "type": ["object", "null"],
-        "description": "Issue tracker update configuration; required for 'issue_update' nodes and optional as a sidekick update on step nodes (for example: {\"status\": \"In review\", \"assign_to_me\": true, \"skip_if_failed\": false, \"status_condition\": \"completed\"}).",
-        "properties": {
-            "status": {
-                "type": "string",
-                "description": "Target issue status name in Jira or GitHub (for example: \"In review\")."
-            },
-            "assign_to_me": {
-                "type": "boolean",
-                "default": false,
-                "description": "Whether to assign the issue to the configured connector user (for example: true)."
-            },
-            "skip_if_failed": {
-                "type": "boolean",
-                "default": false,
-                "description": "Whether to skip this issue update when the workflow or parent step failed (for example: false)."
-            },
-            "status_condition": {
-                "type": "string",
-                "enum": VALID_ISSUE_UPDATE_CONDITIONS,
-                "default": "",
-                "description": "Condition controlling when status updates apply: '' (always), 'completed', or 'failed' (for example: \"completed\")."
-            }
-        },
-        "required": ["status"],
-        "additionalProperties": false
-    })
-}
-
-fn workflow_node_input_schema() -> Value {
-    let node_types: Vec<&'static str> = WorkflowNodeType::ALL.iter().map(|t| t.as_str()).collect();
-    json!({
-        "type": "object",
-        "properties": {
-            "node_key": {
-                "type": "string",
-                "description": "Unique identifier for this node within the workflow graph (for example: \"run_tests\")."
-            },
-            "node_type": {
-                "type": "string",
-                "enum": node_types,
-                "default": STEP_TYPE_SCRIPT,
-                "description": "Workflow node type (for example: \"script\")."
-            },
-            "label": {
-                "type": ["string", "null"],
-                "description": "Optional display label for the workflow node (for example: \"Run Unit Tests\" or null)."
-            },
-            "command": {
-                "type": "string",
-                "default": "",
-                "description": "Shell command executed when node_type is 'script' (for example: \"cargo test\")."
-            },
-            "loop_group_key": {
-                "type": ["string", "null"],
-                "description": "Optional loop group key when this node belongs to a loop group (for example: \"fix_loop\" or null)."
-            },
-            "start_config": empty_nullable_config_schema("Optional configuration object for 'start' nodes; empty object or null (for example: {} or null)."),
-            "end_config": empty_nullable_config_schema("Optional configuration object for 'end' nodes; empty object or null (for example: {} or null)."),
-            "config": ai_agent_config_schema(),
-            "github_config": github_config_schema(),
-            "commit_push_config": commit_push_config_schema(),
-            "create_pr_config": create_pr_config_schema(),
-            "update_pr_description_config": update_pr_description_config_schema(),
-            "js_script_config": js_script_config_schema(),
-            "js_install_config": js_install_config_schema(),
-            "makefile_config": makefile_config_schema(),
-            "slack_notification": slack_notification_config_schema(),
-            "issue_update": issue_update_config_schema(),
-            "retry_limit": {
-                "type": ["integer", "null"],
-                "minimum": 0,
-                "description": "Optional retry limit for script-based nodes ('script', 'js_script', 'makefile'); defaults to 3 when null or omitted (for example: 3)."
-            }
-        },
-        "required": ["node_key"],
-        "additionalProperties": false
-    })
-}
-
-fn workflow_edge_input_schema() -> Value {
-    let events: Vec<&'static str> = WorkflowNodeEvent::ALL.iter().map(|e| e.as_str()).collect();
-    json!({
-        "type": "object",
-        "properties": {
-            "source_node_key": {
-                "type": "string",
-                "description": "Key of the source node emitting the transition event (for example: \"test\")."
-            },
-            "event": {
-                "type": "string",
-                "enum": events,
-                "description": "Transition event emitted by the source node (for example: \"completed\")."
-            },
-            "target_node_key": {
-                "type": "string",
-                "description": "Key of the destination node to transition to (for example: \"end\")."
-            }
-        },
-        "required": ["source_node_key", "event", "target_node_key"],
-        "additionalProperties": false
-    })
-}
-
-fn workflow_loop_group_input_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "group_key": {
-                "type": "string",
-                "description": "Unique identifier for the loop group (for example: \"fix_loop\")."
-            },
-            "label": {
-                "type": ["string", "null"],
-                "description": "Optional display label for the loop group (for example: \"Test & Fix Loop\" or null)."
-            },
-            "iteration_limit": {
-                "type": "integer",
-                "minimum": 0,
-                "description": "Maximum number of loop iterations allowed (for example: 3)."
-            },
-            "entry_node_key": {
-                "type": "string",
-                "description": "Key of the entry node inside this loop group (for example: \"run_tests\")."
-            }
-        },
-        "required": ["group_key", "iteration_limit", "entry_node_key"],
-        "additionalProperties": false
-    })
-}
-
-fn project_id_input_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "project_id": {
-                "type": "integer",
-                "minimum": 1,
-                "description": "Numeric project identifier (for example: 1)."
-            }
-        },
-        "required": ["project_id"],
-        "additionalProperties": false
-    })
-}
-
-fn projects_list_input_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "limit": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": MAX_LIST_LIMIT,
-                "default": DEFAULT_LIST_LIMIT,
-                "description": "Maximum number of project summaries to return, between 1 and 100; defaults to 20 (for example: 20)."
-            },
-            "query": {
-                "type": "string",
-                "description": "Optional case-insensitive substring filter matched against project name or path (for example: \"klingkrunk\")."
-            },
-            "issue_source": {
-                "type": "string",
-                "enum": [ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA],
-                "description": "Optional issue tracker provider filter restricting results to one source (for example: \"github\")."
-            }
-        },
-        "required": [],
-        "additionalProperties": false
-    })
-}
-
-fn workflows_list_input_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "project_id": {
-                "type": "integer",
-                "minimum": 1,
-                "description": "Numeric project identifier owning the workflows (for example: 1)."
-            },
-            "limit": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": MAX_LIST_LIMIT,
-                "default": DEFAULT_LIST_LIMIT,
-                "description": "Maximum number of workflow summaries to return, between 1 and 100; defaults to 20 (for example: 20)."
-            },
-            "query": {
-                "type": "string",
-                "description": "Optional case-insensitive substring filter matched against workflow name or branch_template (for example: \"ci\")."
-            },
-            "is_default": {
-                "type": "boolean",
-                "description": "Optional filter matching only default or non-default pipelines (for example: true)."
-            }
-        },
-        "required": ["project_id"],
-        "additionalProperties": false
-    })
-}
-
-fn workflow_id_input_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "workflow_id": {
-                "type": "integer",
-                "minimum": 1,
-                "description": "Numeric workflow identifier (for example: 42)."
-            }
-        },
-        "required": ["workflow_id"],
-        "additionalProperties": false
-    })
-}
-
-fn workflow_mutation_input_schema(
-    id_field: &str,
-    id_description: &str,
-    node_schema: &Value,
-    edge_schema: &Value,
-    loop_group_schema: &Value,
-) -> Value {
-    let mut properties = serde_json::Map::new();
-    properties.insert(
-        id_field.to_string(),
-        json!({
-            "type": "integer",
-            "minimum": 1,
-            "description": id_description
-        }),
-    );
-    properties.insert(
-        "name".to_string(),
-        json!({
-            "type": "string",
-            "description": "Workflow name (for example: \"CI & Review\")."
-        }),
-    );
-    properties.insert(
-        "is_default".to_string(),
-        json!({
-            "type": "boolean",
-            "default": false,
-            "description": "Whether this workflow becomes the project's default (for example: false)."
-        }),
-    );
-    properties.insert(
-        "branch_template".to_string(),
-        json!({
-            "type": "string",
-            "description": "Git branch template with placeholders (for example: \"feat/{key}\")."
-        }),
-    );
-    properties.insert(
-        "base_branch".to_string(),
-        json!({
-            "type": ["string", "null"],
-            "description": "Optional base branch override, or null for the project default (for example: \"main\" or null)."
-        }),
-    );
-    properties.insert(
-        "nodes".to_string(),
-        json!({
-            "type": "array",
-            "items": node_schema,
-            "default": [],
-            "description": "Workflow graph nodes; must include one start node and at least one end node (for example: [{\"node_key\": \"start\", \"node_type\": \"start\"}, {\"node_key\": \"end\", \"node_type\": \"end\"}])."
-        }),
-    );
-    properties.insert(
-        "edges".to_string(),
-        json!({
-            "type": "array",
-            "items": edge_schema,
-            "default": [],
-            "description": "Directed event-labeled graph edges (for example: [{\"source_node_key\": \"start\", \"event\": \"completed\", \"target_node_key\": \"end\"}])."
-        }),
-    );
-    properties.insert(
-        "loop_groups".to_string(),
-        json!({
-            "type": "array",
-            "items": loop_group_schema,
-            "default": [],
-            "description": "Bounded loop groups in the workflow graph (for example: [{\"group_key\": \"fix_loop\", \"iteration_limit\": 3, \"entry_node_key\": \"test\"}])."
-        }),
-    );
-
-    json!({
-        "type": "object",
-        "properties": Value::Object(properties),
-        "required": [id_field, "name", "branch_template"],
-        "additionalProperties": false
-    })
-}
-
 /// Returns the static catalog of MCP tools exposed by the KlingKrunk server.
 pub fn list_tool_definitions() -> Vec<ToolDefinition> {
     let node_schema = workflow_node_input_schema();
     let edge_schema = workflow_edge_input_schema();
     let loop_group_schema = workflow_loop_group_input_schema();
+    let workflow_output_schema = workflow_response_output_schema();
     vec![
         ToolDefinition {
             name: TOOL_PROJECTS_LIST.to_string(),
             description: "Lists registered repositories with optional query or issue_source filters, returning concise summary fields (id, name, path, issue_source, orchestrator_model) capped at 20 results by default (max 100) alongside total_count and truncated flags. Call projects_get for full repository configuration."
                 .to_string(),
             input_schema: projects_list_input_schema(),
+            output_schema: projects_list_output_schema(),
+            annotations: ToolAnnotations::read_only(),
         },
         ToolDefinition {
             name: TOOL_PROJECTS_GET.to_string(),
             description: "Fetches full configuration metadata for one repository looked up by project_id, including jira_jql, github_connector_id, slack_connector_id, orchestrator_agent_id, and orchestrator_workflow_id. Returns an actionable error when absent; call projects_list first to discover valid repository IDs."
                 .to_string(),
             input_schema: project_id_input_schema(),
+            output_schema: projects_get_output_schema(),
+            annotations: ToolAnnotations::read_only(),
         },
         ToolDefinition {
             name: TOOL_WORKFLOWS_LIST.to_string(),
             description: "Enumerates automation pipelines under one project_id with optional query and is_default filters, returning concise summaries (node_count, edge_count, loop_group_count without graph arrays) capped at 20 entries by default (max 100). Call workflows_get with a workflow_id to inspect full graph details."
                 .to_string(),
             input_schema: workflows_list_input_schema(),
+            output_schema: workflows_list_output_schema(),
+            annotations: ToolAnnotations::read_only(),
         },
         ToolDefinition {
             name: TOOL_WORKFLOWS_GET.to_string(),
             description: "Loads the complete graph definition for one workflow_id including all nodes, edges, loop_groups, and step configs. Prefer workflows_list for browsing summaries first, or workflows_update after reading to submit graph revisions."
                 .to_string(),
             input_schema: workflow_id_input_schema(),
+            output_schema: workflow_output_schema.clone(),
+            annotations: ToolAnnotations::read_only(),
         },
         ToolDefinition {
             name: TOOL_WORKFLOWS_CREATE.to_string(),
@@ -752,6 +92,8 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
                 &edge_schema,
                 &loop_group_schema,
             ),
+            output_schema: workflow_output_schema.clone(),
+            annotations: ToolAnnotations::create(),
         },
         ToolDefinition {
             name: TOOL_WORKFLOWS_UPDATE.to_string(),
@@ -764,6 +106,8 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
                 &edge_schema,
                 &loop_group_schema,
             ),
+            output_schema: workflow_output_schema,
+            annotations: ToolAnnotations::destructive_update(),
         },
     ]
 }
@@ -1010,11 +354,20 @@ mod tests {
     use super::*;
     use crate::ipc_client::IpcClientError;
     use crate::protocol::ToolContent;
+    use crate::tool_schemas::{
+        workflow_edge_input_schema, workflow_loop_group_input_schema, workflow_node_input_schema,
+    };
+    use crate::tool_views::DEFAULT_LIST_LIMIT;
+    use klingkrunk_core::domains::connectors::github::ALLOWED_TOOLS as ALLOWED_GITHUB_MCP_TOOLS;
+    use klingkrunk_core::domains::issues::{ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA};
     use klingkrunk_core::domains::projects::Project;
-    use klingkrunk_core::domains::workflows::Workflow;
+    use klingkrunk_core::domains::workflows::{
+        VALID_ISSUE_UPDATE_CONDITIONS, Workflow, WorkflowEdge, WorkflowLoopGroup, WorkflowNode,
+        WorkflowNodeEvent, WorkflowNodeType,
+    };
     use klingkrunk_core::local_ipc::{
-        GetProjectResponse, GetWorkflowResponse, IpcError, IpcErrorCode, ListProjectsResponse,
-        ListWorkflowsResponse,
+        CreateWorkflowResponse, GetProjectResponse, GetWorkflowResponse, IpcError, IpcErrorCode,
+        ListProjectsResponse, ListWorkflowsResponse, UpdateWorkflowResponse,
     };
     use std::future::Future;
     use std::pin::Pin;
@@ -1648,8 +1001,59 @@ mod tests {
     #[test]
     fn all_tool_schemas_enforce_strict_objects_properties_and_descriptions() {
         for tool in list_tool_definitions() {
-            assert_strict_schema_node(&tool.input_schema, &tool.name);
+            assert_strict_schema_node(&tool.input_schema, &format!("{}.inputSchema", tool.name));
+            assert_strict_schema_node(&tool.output_schema, &format!("{}.outputSchema", tool.name));
         }
+    }
+
+    #[test]
+    fn tool_annotations_match_mcp_behavioral_contracts() {
+        let tools = list_tool_definitions();
+        let find = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("missing tool {name}"))
+        };
+
+        for read_only_name in [
+            TOOL_PROJECTS_LIST,
+            TOOL_PROJECTS_GET,
+            TOOL_WORKFLOWS_LIST,
+            TOOL_WORKFLOWS_GET,
+        ] {
+            let ann = find(read_only_name).annotations;
+            assert_eq!(
+                ann,
+                ToolAnnotations {
+                    read_only_hint: true,
+                    destructive_hint: false,
+                    idempotent_hint: true,
+                    open_world_hint: false,
+                },
+                "unexpected annotations on {read_only_name}"
+            );
+        }
+
+        assert_eq!(
+            find(TOOL_WORKFLOWS_CREATE).annotations,
+            ToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            }
+        );
+
+        assert_eq!(
+            find(TOOL_WORKFLOWS_UPDATE).annotations,
+            ToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: true,
+                open_world_hint: false,
+            }
+        );
     }
 
     #[test]
@@ -1825,5 +1229,342 @@ mod tests {
         };
         validate_workflow_inputs(&req.name, &req.branch_template, &req.graph())
             .expect("workflow with all 13 node types and 12 configs should validate");
+    }
+
+    fn json_type_name(value: &Value) -> &'static str {
+        match value {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        }
+    }
+
+    fn assert_value_matches_schema(value: &Value, schema: &Value, path: &str) {
+        let actual_type = json_type_name(value);
+        assert!(
+            schema_includes_type(schema, actual_type),
+            "at {path}: expected schema type {:?}, got {actual_type} ({value})",
+            schema.get("type")
+        );
+
+        if value.is_null() {
+            return;
+        }
+
+        if let Some(allowed) = schema.get("enum").and_then(Value::as_array) {
+            assert!(
+                allowed.contains(value),
+                "at {path}: value {value} not in enum {allowed:?}"
+            );
+        }
+
+        if let Some(min) = schema.get("minimum").and_then(Value::as_i64)
+            && let Some(num) = value.as_i64()
+        {
+            assert!(num >= min, "at {path}: value {num} < minimum {min}");
+        }
+
+        if let Some(obj) = value.as_object() {
+            let props = schema["properties"]
+                .as_object()
+                .unwrap_or_else(|| panic!("at {path}: object schema missing properties"));
+            let required = schema["required"]
+                .as_array()
+                .unwrap_or_else(|| panic!("at {path}: object schema missing required"));
+
+            for req in required {
+                let key = req.as_str().unwrap();
+                assert!(
+                    obj.contains_key(key),
+                    "at {path}: missing required key `{key}` in {obj:?}"
+                );
+            }
+
+            if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+                for key in obj.keys() {
+                    assert!(
+                        props.contains_key(key),
+                        "at {path}: unexpected additional property `{key}`"
+                    );
+                }
+            }
+
+            for (key, prop_schema) in props {
+                if let Some(child) = obj.get(key) {
+                    assert_value_matches_schema(child, prop_schema, &format!("{path}.{key}"));
+                }
+            }
+        }
+
+        if let Some(items) = value.as_array() {
+            let item_schema = &schema["items"];
+            for (idx, item) in items.iter().enumerate() {
+                assert_value_matches_schema(item, item_schema, &format!("{path}[{idx}]"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn all_tool_output_schemas_match_structured_content_payloads() {
+        use klingkrunk_core::domains::workflows::{
+            AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, EndNodeConfig,
+            GithubMcpStepConfig, IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig,
+            MakefileStepConfig, SlackNotificationConfig, StartNodeConfig,
+            UpdatePrDescriptionStepConfig,
+        };
+
+        let sample_project = Project {
+            id: 1,
+            name: "KlingKrunk".to_string(),
+            path: "/tmp/klingkrunk".to_string(),
+            issue_source: ISSUE_HOSTING_GITHUB.to_string(),
+            jira_jql: None,
+            github_connector_id: Some("gh-1".to_string()),
+            slack_connector_id: None,
+            orchestrator_agent_id: "claude".to_string(),
+            orchestrator_model: "sonnet".to_string(),
+            orchestrator_workflow_id: Some(42),
+            updated_at: "2026-12-29T00:00:00Z".to_string(),
+            created_at: "2026-12-28T00:00:00Z".to_string(),
+        };
+
+        let sample_workflow = Workflow {
+            id: 42,
+            project_id: 1,
+            name: "Full Flow".to_string(),
+            is_default: true,
+            branch_template: "feat/{key}".to_string(),
+            base_branch: Some("main".to_string()),
+            nodes: vec![
+                WorkflowNode {
+                    id: 1,
+                    workflow_id: 42,
+                    node_key: "start".to_string(),
+                    node_type: WorkflowNodeType::Start,
+                    label: None,
+                    command: String::new(),
+                    loop_group_key: None,
+                    start_config: Some(StartNodeConfig {}),
+                    end_config: None,
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    update_pr_description_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: None,
+                    slack_notification: None,
+                    issue_update: None,
+                    retry_limit: None,
+                },
+                WorkflowNode {
+                    id: 2,
+                    workflow_id: 42,
+                    node_key: "agent".to_string(),
+                    node_type: WorkflowNodeType::AiAgent,
+                    label: Some("Implement".to_string()),
+                    command: "claude".to_string(),
+                    loop_group_key: Some("fix_loop".to_string()),
+                    start_config: None,
+                    end_config: None,
+                    config: Some(AiAgentConfig {
+                        agent: "claude".to_string(),
+                        model: Some("sonnet".to_string()),
+                        effort: Some("medium".to_string()),
+                        permission_mode: "acceptEdits".to_string(),
+                        sandbox: true,
+                        interactive: false,
+                        prompt: "Implement feature".to_string(),
+                    }),
+                    github_config: Some(GithubMcpStepConfig {
+                        tool: "add_issue_comment".to_string(),
+                        owner: None,
+                        repo: None,
+                        title: None,
+                        body: Some("Done".to_string()),
+                        head: None,
+                        base: None,
+                        draft: Some(false),
+                        pull_number: None,
+                        issue_number: Some(12),
+                        event: None,
+                        workflow_id: None,
+                        ref_name: None,
+                        run_id: None,
+                        job_id: None,
+                        extra_args_json: None,
+                    }),
+                    commit_push_config: Some(CommitPushStepConfig {
+                        message_template: "{task.key}: {ai_summary}".to_string(),
+                        summary_prompt: None,
+                        agent: "local".to_string(),
+                        model: None,
+                        effort: None,
+                    }),
+                    create_pr_config: Some(CreatePullRequestStepConfig {
+                        template_path: None,
+                        custom_template: "## Summary".to_string(),
+                        prompt: "Summarize".to_string(),
+                        agent: "local".to_string(),
+                        model: None,
+                        effort: None,
+                        base_branch: Some("main".to_string()),
+                        draft: false,
+                    }),
+                    update_pr_description_config: Some(UpdatePrDescriptionStepConfig {
+                        prompt: "Update".to_string(),
+                        agent: "local".to_string(),
+                        model: None,
+                        effort: None,
+                        base_branch: None,
+                    }),
+                    js_script_config: Some(JsScriptStepConfig {
+                        package_manager: "pnpm".to_string(),
+                        script: "test".to_string(),
+                        cwd: ".".to_string(),
+                        args: "--run".to_string(),
+                    }),
+                    js_install_config: Some(JsInstallStepConfig {
+                        package_manager: "pnpm".to_string(),
+                        cwd: ".".to_string(),
+                        args: "--frozen-lockfile".to_string(),
+                    }),
+                    makefile_config: Some(MakefileStepConfig {
+                        makefile_path: "Makefile".to_string(),
+                        target: "lint".to_string(),
+                        args: String::new(),
+                    }),
+                    slack_notification: Some(SlackNotificationConfig {
+                        channel_id: "C123".to_string(),
+                        message_template: "Done".to_string(),
+                    }),
+                    issue_update: Some(IssueUpdateConfig {
+                        status: "In review".to_string(),
+                        assign_to_me: true,
+                        skip_if_failed: false,
+                        status_condition: "completed".to_string(),
+                    }),
+                    retry_limit: Some(3),
+                },
+                WorkflowNode {
+                    id: 3,
+                    workflow_id: 42,
+                    node_key: "end".to_string(),
+                    node_type: WorkflowNodeType::End,
+                    label: None,
+                    command: String::new(),
+                    loop_group_key: None,
+                    start_config: None,
+                    end_config: Some(EndNodeConfig {}),
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    update_pr_description_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: None,
+                    slack_notification: None,
+                    issue_update: None,
+                    retry_limit: None,
+                },
+            ],
+            edges: vec![WorkflowEdge {
+                id: 1,
+                workflow_id: 42,
+                source_node_key: "start".to_string(),
+                event: WorkflowNodeEvent::Completed,
+                target_node_key: "end".to_string(),
+                edge_order: 1,
+            }],
+            loop_groups: vec![WorkflowLoopGroup {
+                id: 1,
+                workflow_id: 42,
+                group_key: "fix_loop".to_string(),
+                label: Some("Fix Loop".to_string()),
+                iteration_limit: 2,
+                entry_node_key: "agent".to_string(),
+            }],
+            updated_at: "2026-12-29T00:00:00Z".to_string(),
+            created_at: "2026-12-28T00:00:00Z".to_string(),
+        };
+
+        let definitions = list_tool_definitions();
+        let schema_for = |name: &str| {
+            definitions
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap()
+                .output_schema
+                .clone()
+        };
+
+        let cases = vec![
+            (
+                TOOL_PROJECTS_LIST,
+                json!({}),
+                IpcResponseData::ListProjects(ListProjectsResponse {
+                    projects: vec![sample_project.clone()],
+                }),
+            ),
+            (
+                TOOL_PROJECTS_GET,
+                json!({ "project_id": 1 }),
+                IpcResponseData::GetProject(GetProjectResponse {
+                    project: Some(sample_project),
+                }),
+            ),
+            (
+                TOOL_WORKFLOWS_LIST,
+                json!({ "project_id": 1 }),
+                IpcResponseData::ListWorkflows(ListWorkflowsResponse {
+                    workflows: vec![sample_workflow.clone()],
+                }),
+            ),
+            (
+                TOOL_WORKFLOWS_GET,
+                json!({ "workflow_id": 42 }),
+                IpcResponseData::GetWorkflow(GetWorkflowResponse {
+                    workflow: Some(sample_workflow.clone()),
+                }),
+            ),
+            (
+                TOOL_WORKFLOWS_CREATE,
+                json!({ "project_id": 1, "name": "Full Flow", "branch_template": "feat/{key}" }),
+                IpcResponseData::CreateWorkflow(CreateWorkflowResponse {
+                    workflow: sample_workflow.clone(),
+                }),
+            ),
+            (
+                TOOL_WORKFLOWS_UPDATE,
+                json!({ "workflow_id": 42, "name": "Full Flow", "branch_template": "feat/{key}" }),
+                IpcResponseData::UpdateWorkflow(UpdateWorkflowResponse {
+                    workflow: sample_workflow,
+                }),
+            ),
+        ];
+
+        for (tool_name, args, ipc_response) in cases {
+            let client = FakeIpcClient::returning(Ok(ipc_response));
+            let res = dispatch_tool_call(
+                &client,
+                CallToolParams {
+                    name: tool_name.to_string(),
+                    arguments: Some(args),
+                },
+            )
+            .await
+            .unwrap();
+            assert!(!res.is_error, "expected success for {tool_name}");
+            let structured = res
+                .structured_content
+                .unwrap_or_else(|| panic!("missing structuredContent for {tool_name}"));
+            assert_value_matches_schema(&structured, &schema_for(tool_name), tool_name);
+        }
     }
 }
