@@ -2164,4 +2164,167 @@ test.describe("Tier 3 — Unified Graph Branches, Loop Groups & Validation", () 
         .map((n) => n.label),
     ).toEqual(["Implement", "Shared Check"]);
   });
+
+  test("T3.6 Highlight incoming edges on step/end node selection, keep direct edge highlight, and reset on deselection", async ({
+    app,
+  }) => {
+    const workflow = createWorkflow({
+      id: 1,
+      project_id: 1,
+      name: "Edge Highlight Flow",
+      is_default: true,
+      nodes: [
+        {
+          id: 101,
+          workflow_id: 1,
+          node_key: "start",
+          node_type: "start",
+          label: "Start",
+          command: "",
+          loop_group_key: null,
+          start_config: {},
+          end_config: null,
+        },
+        {
+          id: 102,
+          workflow_id: 1,
+          node_key: "step_1",
+          node_type: "script",
+          label: "Run Tests",
+          command: "pnpm test",
+          loop_group_key: "loop_1",
+        },
+        {
+          id: 103,
+          workflow_id: 1,
+          node_key: "step_2",
+          node_type: "ai_agent",
+          label: "Fix Failures",
+          command: "",
+          loop_group_key: "loop_1",
+          config: { agent: "claude", prompt: "Fix failing tests" },
+        },
+        {
+          id: 104,
+          workflow_id: 1,
+          node_key: "end",
+          node_type: "end",
+          label: "Done",
+          command: "",
+          loop_group_key: null,
+          end_config: {},
+        },
+      ],
+      edges: [
+        {
+          id: 201,
+          workflow_id: 1,
+          source_node_key: "start",
+          event: "completed",
+          target_node_key: "step_1",
+          edge_order: 1,
+        },
+        {
+          id: 202,
+          workflow_id: 1,
+          source_node_key: "step_1",
+          event: "failed",
+          target_node_key: "step_2",
+          edge_order: 2,
+        },
+        {
+          id: 203,
+          workflow_id: 1,
+          source_node_key: "step_2",
+          event: "completed",
+          target_node_key: "step_1",
+          edge_order: 3,
+        },
+        {
+          id: 204,
+          workflow_id: 1,
+          source_node_key: "step_1",
+          event: "completed",
+          target_node_key: "end",
+          edge_order: 4,
+        },
+      ],
+      loop_groups: [
+        {
+          id: 301,
+          workflow_id: 1,
+          group_key: "loop_1",
+          label: "Retry Loop",
+          iteration_limit: 3,
+          entry_node_key: "step_1",
+        },
+      ],
+    });
+
+    await app.boot(
+      createEmptySeed({
+        projects: [createProject({ id: 1, name: "klingkrunk" })],
+        workflows: [workflow],
+      }),
+    );
+
+    await openProjectWorkflows(app);
+    await expect(app.workflows.edgeLabels).toHaveCount(4);
+    await expect(app.workflows.edgePaths).toHaveCount(4);
+    await expect(app.workflows.highlightedEdgeLabels()).toHaveCount(0);
+    await expect(app.workflows.highlightedEdgePaths()).toHaveCount(0);
+
+    const defaultStroke = await app.workflows.edgePaths
+      .first()
+      .locator(".svelte-flow__edge-path")
+      .evaluate(
+        (el) => el.ownerDocument.defaultView.getComputedStyle(el).stroke,
+      );
+
+    // 1. Selecting step_1 highlights both incoming edges (start->step_1 and loop-back step_2->step_1)
+    await app.workflows.openStepConfig(0);
+    await expect(app.workflows.highlightedEdgeLabels()).toHaveCount(2);
+    await expect(app.workflows.highlightedEdgePaths()).toHaveCount(2);
+    await expect(app.workflows.edgeLabelFor("start", "step_1")).toHaveAttribute(
+      "data-edge-highlighted",
+      "true",
+    );
+    const loopBackLabel = app.workflows.edgeLabelFor("step_2", "step_1");
+    await expect(loopBackLabel).toHaveAttribute(
+      "data-edge-highlighted",
+      "true",
+    );
+    await expect(loopBackLabel).toContainText("↺ Completed");
+
+    await expect(
+      app.workflows
+        .highlightedEdgePaths()
+        .first()
+        .locator(".svelte-flow__edge-path"),
+    ).not.toHaveCSS("stroke", defaultStroke);
+
+    // 2. Selecting end node clears step_1 highlights and highlights incoming exit edge
+    await app.workflows.openEndConfig(0);
+    await expect(app.workflows.highlightedEdgeLabels()).toHaveCount(1);
+    await expect(app.workflows.highlightedEdgePaths()).toHaveCount(1);
+    await expect(
+      app.workflows.edgeLabelFor("start", "step_1"),
+    ).not.toHaveAttribute("data-edge-highlighted", "true");
+    const exitLabel = app.workflows.edgeLabelFor("step_1", "end");
+    await expect(exitLabel).toHaveAttribute("data-edge-highlighted", "true");
+    await expect(exitLabel).toContainText("↪ Completed");
+
+    // 3. Direct edge label selection highlights only that edge
+    const failedLabel = app.workflows.edgeLabelFor("step_1", "step_2");
+    await failedLabel.click();
+    await expect(app.workflows.highlightedEdgeLabels()).toHaveCount(1);
+    await expect(app.workflows.highlightedEdgePaths()).toHaveCount(1);
+    await expect(failedLabel).toHaveAttribute("data-edge-highlighted", "true");
+    await expect(failedLabel).toHaveAttribute("data-edge-selected", "true");
+
+    // 4. Deselecting clears all edge highlights
+    await app.workflows.closeDrawer();
+    await expect(app.workflows.highlightedEdgeLabels()).toHaveCount(0);
+    await expect(app.workflows.highlightedEdgePaths()).toHaveCount(0);
+  });
 });

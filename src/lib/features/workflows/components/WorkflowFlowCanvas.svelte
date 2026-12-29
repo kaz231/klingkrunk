@@ -11,11 +11,13 @@
   } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
   import { Button, BUTTON_SIZE, BUTTON_VARIANT, FlowAutoFit } from "$lib/ui";
+  import { getWorkflowFlowContext } from "../workflowFlowContext.js";
   import {
     WORKFLOW_EDGE_TYPE,
     WORKFLOW_NODE_TYPE,
     type WorkflowGraph,
   } from "../workflowGraph.js";
+  import { resolveWorkflowEdgeHighlight } from "./workflowEdgeHighlight.js";
   import WorkflowEndNode from "./WorkflowEndNode.svelte";
   import WorkflowEventEdge from "./WorkflowEventEdge.svelte";
   import WorkflowLoopGroupNode from "./WorkflowLoopGroupNode.svelte";
@@ -58,6 +60,7 @@
     onCreateLoopGroup,
   }: Props = $props();
 
+  const ctx = getWorkflowFlowContext();
   let canvasEl = $state<HTMLElement | null>(null);
   let flowNodes = $state.raw<Node[]>([]);
   let flowEdges = $state.raw<Edge[]>([]);
@@ -69,7 +72,23 @@
         ? { ...node, height, initialHeight: height }
         : { ...node, initialHeight: height },
     );
-    flowEdges = graph.edges;
+  });
+
+  $effect.pre(() => {
+    const selectedNodeId = ctx?.selectedNodeId ?? null;
+    flowEdges = graph.edges.map((edge) => {
+      const { isHighlighted } = resolveWorkflowEdgeHighlight({
+        edgeId: edge.id,
+        targetId: edge.target,
+        selectedNodeId,
+      });
+      if (!isHighlighted) return edge;
+      return {
+        ...edge,
+        zIndex: 1,
+        class: `${edge.class ?? ""} workflow-edge--highlighted`.trim(),
+      };
+    });
   });
 </script>
 
@@ -203,5 +222,10 @@
 
   [data-testid="workflow-flow-canvas"] :global(.workflow-edge--loop-back path) {
     stroke-dasharray: 5 4;
+  }
+
+  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--highlighted) {
+    --xy-edge-stroke: var(--ui-accent-primary);
+    --xy-edge-stroke-width: 2.5;
   }
 </style>

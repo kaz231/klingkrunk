@@ -69,6 +69,7 @@ export class ProjectWorkflowsView {
     this.stepNodes = page.getByTestId("workflow-step-node");
     this.endNodes = page.getByTestId("workflow-end-node");
     this.loopGroupNodes = page.getByTestId("workflow-loop-group-node");
+    this.edgePaths = page.getByTestId("workflow-edge-path");
     this.edgeLabels = page.getByTestId("workflow-edge-label");
     this.addStartButton = page.getByTestId("workflow-add-node-start");
     this.addStepButtons = page.getByTestId("workflow-add-node-step");
@@ -209,9 +210,9 @@ export class ProjectWorkflowsView {
   }
 
   edgeLabelByEvent(event) {
-    return this.page
-      .locator(`[data-edge-event="${event}"]`)
-      .getByTestId("workflow-edge-label");
+    return this.canvas.locator(
+      `[data-testid="workflow-edge-label"][data-edge-event="${event}"]`,
+    );
   }
 
   nodeEventMenuItem(event) {
@@ -228,6 +229,24 @@ export class ProjectWorkflowsView {
     await this.waitForCanvasSettled();
     await this.stepNodes.nth(stepIndex).hover();
     await this.addStepButtons.nth(stepIndex).click();
+  }
+
+  edgeLabelFor(sourceNodeKey, targetNodeKey) {
+    return this.canvas.locator(
+      `[data-testid="workflow-edge-label"][data-edge-source="${sourceNodeKey}"][data-edge-target="${targetNodeKey}"]`,
+    );
+  }
+
+  highlightedEdgeLabels() {
+    return this.canvas.locator(
+      '[data-testid="workflow-edge-label"][data-edge-highlighted="true"]',
+    );
+  }
+
+  highlightedEdgePaths() {
+    return this.canvas.locator(
+      '[data-testid="workflow-edge-path"][data-edge-highlighted="true"]',
+    );
   }
 
   async closeDrawer() {

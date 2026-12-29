@@ -10,10 +10,12 @@
   import { WORKFLOW_NODE_EVENT } from "../types.js";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
   import type { WorkflowEventEdgeData } from "../workflowGraph.js";
+  import { resolveWorkflowEdgeHighlight } from "./workflowEdgeHighlight.js";
   import { computeWorkflowEdgePath } from "./workflowEdgePath.js";
 
   let {
     id,
+    target,
     sourceX,
     sourceY,
     targetX,
@@ -25,7 +27,13 @@
   }: EdgeProps & { data?: WorkflowEventEdgeData } = $props();
 
   const ctx = getWorkflowFlowContext();
-  let isSelected = $derived(ctx?.selectedNodeId === id);
+  let highlight = $derived(
+    resolveWorkflowEdgeHighlight({
+      edgeId: id,
+      targetId: target,
+      selectedNodeId: ctx?.selectedNodeId,
+    }),
+  );
 
   let routed = $derived(
     computeWorkflowEdgePath({
@@ -67,7 +75,7 @@
   );
 
   let pillClass = $derived.by(() => {
-    if (isSelected) {
+    if (highlight.isHighlighted) {
       return "border-accent-primary bg-accent-subtle text-text-strong ring-1 ring-accent-primary/40";
     }
     if (data && !data.isValid) {
@@ -94,18 +102,20 @@
   });
 </script>
 
-<BaseEdge {id} {path} {markerEnd} />
+<g
+  data-testid="workflow-edge-path"
+  data-edge-id={id}
+  data-edge-target={target}
+  data-edge-highlighted={highlight.isHighlighted ? "true" : undefined}
+  data-edge-selected={highlight.isSelected ? "true" : undefined}
+  data-edge-incoming={highlight.isIncoming ? "true" : undefined}
+>
+  <BaseEdge {id} {path} {markerEnd} />
+</g>
 
 {#if data}
   <EdgeLabel x={labelX} y={labelY} transparent>
-    <span
-      class="inline-flex"
-      data-edge-source={data.sourceNodeKey}
-      data-edge-event={data.event}
-      data-edge-target={data.targetNodeKey}
-      data-loop-back={data.isLoopBack ? "true" : undefined}
-      data-exit-edge={data.isExit ? "true" : undefined}
-    >
+    <span class="inline-flex">
       <ActionMenu
         items={menuItems}
         label="Actions for {eventLabel} edge"
@@ -116,7 +126,18 @@
         stopPropagation={true}
         triggerTestId="workflow-edge-label"
         menuTestId="workflow-edge-context-menu"
-        triggerClass="rounded-ui-full border px-ui-2 py-0.5 text-2xs font-semibold shadow-sm hover:border-accent-hover hover:text-text-strong aria-expanded:border-accent-primary aria-expanded:bg-accent-subtle aria-expanded:text-text-strong aria-expanded:ring-1 aria-expanded:ring-accent-primary/40 {pillClass}"
+        triggerAttributes={{
+          "data-edge-source": data.sourceNodeKey,
+          "data-edge-event": data.event,
+          "data-edge-target": data.targetNodeKey,
+          "data-loop-back": data.isLoopBack ? "true" : undefined,
+          "data-exit-edge": data.isExit ? "true" : undefined,
+          "data-edge-highlighted": highlight.isHighlighted ? "true" : undefined,
+          "data-edge-selected": highlight.isSelected ? "true" : undefined,
+          "data-edge-incoming": highlight.isIncoming ? "true" : undefined,
+        }}
+        onTriggerClick={() => ctx?.onSelectNode?.(id)}
+        triggerClass="rounded-ui-full border px-ui-2 py-0.5 font-ui-mono text-2xs font-semibold shadow-sm hover:border-accent-hover hover:text-text-strong aria-expanded:border-accent-primary aria-expanded:bg-accent-subtle aria-expanded:text-text-strong aria-expanded:ring-1 aria-expanded:ring-accent-primary/40 {pillClass}"
       >
         {#snippet triggerContent()}
           {displayLabel}
@@ -125,3 +146,10 @@
     </span>
   </EdgeLabel>
 {/if}
+
+<style>
+  g[data-edge-highlighted="true"] :global(.svelte-flow__edge-path) {
+    --xy-edge-stroke: var(--ui-accent-primary);
+    --xy-edge-stroke-width: 2.5;
+  }
+</style>
