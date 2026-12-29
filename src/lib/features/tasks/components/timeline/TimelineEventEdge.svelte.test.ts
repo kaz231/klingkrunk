@@ -203,6 +203,11 @@ describe("TimelineEventEdge", () => {
 
     const labelButton = screen.getByTestId("timeline-edge-label");
     expect(labelButton.tagName).toBe("BUTTON");
+    const labelWrapper = labelButton.closest(
+      '[data-edge-label-id="edge:event:code_review_assigned:pr_1->review_1_step_0"]',
+    ) as HTMLElement;
+    expect(labelWrapper.classList.contains("bg-surface-base")).toBe(true);
+    expect(labelWrapper.classList.contains("rounded-ui-sm")).toBe(true);
     const badge = labelButton.querySelector('[data-variant="accent"]');
     expect(badge?.classList.contains("border-accent-primary")).toBe(true);
 

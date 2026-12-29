@@ -569,4 +569,290 @@ test.describe("Unified Workflow Graph & Loop Iterations Timeline", () => {
       }),
     ).toBeVisible();
   });
+
+  test("renders edge labels on top layer above intersecting edge paths and step cards while preserving PR click actions, hover, pan, and zoom", async ({
+    app,
+  }) => {
+    const graphStep = {
+      id: 100,
+      task_id: 1,
+      step_key: "workflow_graph",
+      step_type: "workflow_graph",
+      title: "Workflow Graph",
+      status: "completed",
+      subtitle: null,
+      logs: "",
+      config_json: JSON.stringify({
+        graph: {
+          nodes: [
+            { node_key: "start", node_type: "start" },
+            { node_key: "check", node_type: "script", label: "Pre-check" },
+            {
+              node_key: "fallback",
+              node_type: "ai_agent",
+              label: "Fallback Fix",
+            },
+            {
+              node_key: "pr",
+              node_type: "create_pull_request",
+              label: "Open PR",
+            },
+            {
+              node_key: "address_review",
+              node_type: "ai_agent",
+              label: "Address PR Review",
+            },
+            { node_key: "end_ok", node_type: "end", label: "Done" },
+          ],
+          edges: [
+            {
+              source_node_key: "start",
+              event: "completed",
+              target_node_key: "check",
+            },
+            {
+              source_node_key: "check",
+              event: "completed",
+              target_node_key: "fallback",
+            },
+            {
+              source_node_key: "check",
+              event: "completed",
+              target_node_key: "pr",
+            },
+            {
+              source_node_key: "fallback",
+              event: "completed",
+              target_node_key: "pr",
+            },
+            {
+              source_node_key: "pr",
+              event: "completed",
+              target_node_key: "end_ok",
+            },
+            {
+              source_node_key: "pr",
+              event: "code_review_assigned",
+              target_node_key: "address_review",
+            },
+          ],
+          loop_groups: [],
+        },
+        node_step_keys: {
+          check: "workflow_step_1",
+          fallback: "workflow_step_2",
+          pr: "workflow_step_3",
+        },
+        step_node_keys: {
+          workflow_step_1: "check",
+          workflow_step_2: "fallback",
+          workflow_step_3: "pr",
+        },
+      }),
+      started_at: "2026-12-20T10:00:00Z",
+      completed_at: "2026-12-20T10:00:00Z",
+      created_at: "2026-12-20T10:00:00Z",
+    };
+
+    const steps = [
+      {
+        id: 10,
+        task_id: 1,
+        step_key: "worktree_created",
+        step_type: "worktree",
+        title: "Worktree created",
+        status: "completed",
+        subtitle: "feat/edge-label-stacking",
+        logs: "",
+        config_json: null,
+        started_at: "2026-12-20T10:00:00Z",
+        completed_at: "2026-12-20T10:00:01Z",
+        created_at: "2026-12-20T10:00:00Z",
+      },
+      graphStep,
+      {
+        id: 101,
+        task_id: 1,
+        step_key: "workflow_step_1",
+        step_type: "script",
+        title: "Pre-check",
+        status: "completed",
+        subtitle: "pnpm check",
+        logs: "Pre-check completed\n",
+        config_json: null,
+        started_at: "2026-12-20T10:00:02Z",
+        completed_at: "2026-12-20T10:00:10Z",
+        created_at: "2026-12-20T10:00:02Z",
+      },
+      {
+        id: 102,
+        task_id: 1,
+        step_key: "workflow_step_2",
+        step_type: "ai_agent",
+        title: "Fallback Fix",
+        status: "completed",
+        subtitle: "Claude Code",
+        logs: "Fallback step\n",
+        config_json: null,
+        started_at: "2026-12-20T10:00:11Z",
+        completed_at: "2026-12-20T10:00:20Z",
+        created_at: "2026-12-20T10:00:11Z",
+      },
+      {
+        id: 103,
+        task_id: 1,
+        step_key: "workflow_step_3",
+        step_type: "create_pull_request",
+        title: "Open PR",
+        status: "completed",
+        subtitle: "https://github.com/acme/web/pull/99",
+        logs: "PR opened\n",
+        config_json: null,
+        started_at: "2026-12-20T10:00:21Z",
+        completed_at: "2026-12-20T10:00:30Z",
+        created_at: "2026-12-20T10:00:21Z",
+      },
+      {
+        id: 104,
+        task_id: 1,
+        step_key: "review_101_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @alice",
+        status: "completed",
+        subtitle: "1 comment · request changes",
+        logs: "Please add unit tests.\n",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_3",
+          github_review_id: 101,
+          review_type: "request_changes",
+          reviewer_login: "alice",
+          review_body: "Please add unit tests.",
+          comments: [],
+          comment_count: 1,
+          submitted_at: "2026-12-20T10:01:00Z",
+        }),
+        started_at: "2026-12-20T10:01:00Z",
+        completed_at: "2026-12-20T10:01:00Z",
+        created_at: "2026-12-20T10:01:00Z",
+      },
+      {
+        id: 105,
+        task_id: 1,
+        step_key: "review_101_step_1",
+        step_type: "ai_agent",
+        title: "Address PR Review",
+        status: "completed",
+        subtitle: "Claude Code",
+        logs: "Added unit tests.\n",
+        config_json: null,
+        started_at: "2026-12-20T10:01:05Z",
+        completed_at: "2026-12-20T10:01:40Z",
+        created_at: "2026-12-20T10:01:05Z",
+      },
+    ];
+
+    await app.boot(
+      createPopulatedSeed({
+        tasks: [
+          createTask({
+            id: 1,
+            pr_url: "https://github.com/acme/web/pull/99",
+          }),
+        ],
+        stepsByTask: { 1: steps },
+        telemetryByTask: { 1: [] },
+      }),
+    );
+
+    // .svelte-flow__edge-labels renders on top of all nodes and edges with pointer-events: none
+    const stacking = await app.timeline.readEdgeLabelsStackingInfo();
+    expect(stacking).toBeTruthy();
+    expect(stacking.edgeLabelsPointerEvents).toBe("none");
+    expect(stacking.edgeLabelsZIndex).toBeGreaterThan(stacking.maxNodeZIndex);
+    expect(stacking.edgeLabelsZIndex).toBeGreaterThan(stacking.maxEdgeZIndex);
+
+    // Hovering Pre-check reveals the skip-layer Completed edge label directly above Fallback Fix step card
+    await app.timeline.hoverStepByKey("workflow_step_1");
+    const skipEdgeLabel = app.timeline.edgeLabelFor(
+      "workflow_step_1",
+      "workflow_step_3",
+    );
+    await expect(skipEdgeLabel).toBeVisible();
+    await expect(skipEdgeLabel).toHaveText("Completed");
+    await expect(skipEdgeLabel).toHaveAttribute(
+      "data-edge-highlighted",
+      "true",
+    );
+
+    const skipLabelBox = await skipEdgeLabel.boundingBox();
+    const midStepBox = await app.timeline
+      .stepByKey("workflow_step_2")
+      .boundingBox();
+    expect(skipLabelBox).toBeTruthy();
+    expect(midStepBox).toBeTruthy();
+    const skipCenterX = skipLabelBox.x + skipLabelBox.width / 2;
+    const skipCenterY = skipLabelBox.y + skipLabelBox.height / 2;
+    expect(skipCenterX).toBeGreaterThanOrEqual(midStepBox.x);
+    expect(skipCenterX).toBeLessThanOrEqual(midStepBox.x + midStepBox.width);
+    expect(skipCenterY).toBeGreaterThanOrEqual(midStepBox.y);
+    expect(skipCenterY).toBeLessThanOrEqual(midStepBox.y + midStepBox.height);
+
+    // Even when overlapping the step card and intersecting paths, the edge label is topmost in hit-testing
+    expect(
+      await app.timeline.isEdgeLabelTopmostAtCenter(
+        "workflow_step_1",
+        "workflow_step_3",
+      ),
+    ).toBe(true);
+
+    await app.timeline.clearCanvasHover();
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
+
+    // Hovering PR step reveals PR event edge label above nodes/edges, preserves highlight, and click opens review drawer
+    await app.timeline.hoverStepByKey("workflow_step_3");
+    const prEdgeLabel = app.timeline.edgeLabelFor(
+      "workflow_step_3",
+      "review_101_step_1",
+    );
+    await expect(prEdgeLabel).toBeVisible();
+    await expect(prEdgeLabel).toHaveText("Code review");
+    await expect(prEdgeLabel).toHaveAttribute("data-edge-highlighted", "true");
+    expect(
+      await app.timeline.isEdgeLabelTopmostAtCenter(
+        "workflow_step_3",
+        "review_101_step_1",
+      ),
+    ).toBe(true);
+
+    await prEdgeLabel.hover();
+    await expect(
+      app.timeline.edgePathFor("workflow_step_3", "review_101_step_1"),
+    ).toHaveAttribute("data-edge-highlighted", "true");
+
+    await app.timeline.clickEdgeLabel("workflow_step_3", "review_101_step_1");
+    await expect(app.drawer.prReview.root).toBeVisible();
+    await expect(app.drawer.prReview.body).toContainText(
+      "Please add unit tests.",
+    );
+    await app.timeline.waitForLayoutSettled();
+
+    // .svelte-flow__edge-labels does not block canvas zoom or pan
+    const initialTransform = await app.timeline.readViewportTransform();
+    await app.timeline.zoomInButton.click();
+    await expect
+      .poll(async () => (await app.timeline.readViewportTransform()).scale)
+      .toBeGreaterThan(initialTransform.scale);
+
+    const zoomedInTransform = await app.timeline.readViewportTransform();
+    await app.timeline.zoomOutButton.click();
+    await expect
+      .poll(async () => (await app.timeline.readViewportTransform()).scale)
+      .toBeLessThan(zoomedInTransform.scale);
+
+    const beforePan = await app.timeline.readViewportTransform();
+    await app.timeline.panCanvas(100, 60);
+    await expect
+      .poll(async () => (await app.timeline.readViewportTransform()).x)
+      .toBeGreaterThan(beforePan.x + 20);
+  });
 });

@@ -71,7 +71,12 @@ export class TaskTimelineView {
     this.flowBackground = this.flowCanvas.getByTestId(
       "svelte-flow__background",
     );
+    this.edgeLabelsLayer = this.flowCanvas.locator(".svelte-flow__edge-labels");
+    this.flowNodes = this.flowCanvas.locator(".svelte-flow__node");
     this.flowEdges = this.flowCanvas.locator(".svelte-flow__edge");
+    this.flowEdgeWrappers = this.flowCanvas.locator(
+      ".svelte-flow__edge-wrapper",
+    );
     this.controls = this.flowCanvas.getByTestId("svelte-flow__controls");
     this.zoomInButton = this.controls.locator(".svelte-flow__controls-zoomin");
     this.zoomOutButton = this.controls.locator(
@@ -175,6 +180,77 @@ export class TaskTimelineView {
   async clickEdgeLabel(sourceId, targetId) {
     await this.hoverEdgePath(this.edgePathFor(sourceId, targetId).first());
     await this.edgeLabelFor(sourceId, targetId).first().click();
+  }
+
+  async readEdgeLabelsStackingInfo() {
+    await this.waitForLayoutSettled();
+    return this.flowCanvas.evaluate((canvasEl) => {
+      const win = canvasEl.ownerDocument.defaultView;
+      const labelsLayer = canvasEl.querySelector(".svelte-flow__edge-labels");
+      if (!labelsLayer) {
+        return null;
+      }
+      const labelsStyle = win.getComputedStyle(labelsLayer);
+      const parseZ = (el) => {
+        const raw = win.getComputedStyle(el).zIndex;
+        const parsed = Number.parseInt(raw, 10);
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      const nodeZIndices = Array.from(
+        canvasEl.querySelectorAll(".svelte-flow__node"),
+      ).map(parseZ);
+      const edgeZIndices = Array.from(
+        canvasEl.querySelectorAll(".svelte-flow__edge-wrapper"),
+      ).map(parseZ);
+      return {
+        edgeLabelsZIndex: parseZ(labelsLayer),
+        edgeLabelsPointerEvents: labelsStyle.pointerEvents,
+        maxNodeZIndex: nodeZIndices.length > 0 ? Math.max(...nodeZIndices) : 0,
+        maxEdgeZIndex: edgeZIndices.length > 0 ? Math.max(...edgeZIndices) : 0,
+      };
+    });
+  }
+
+  async isEdgeLabelTopmostAtCenter(sourceId, targetId) {
+    await this.waitForLayoutSettled();
+    return this.edgeLabelFor(sourceId, targetId)
+      .first()
+      .evaluate((labelEl) => {
+        const rect = labelEl.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const topEl = labelEl.ownerDocument.elementFromPoint(cx, cy);
+        return Boolean(topEl && (topEl === labelEl || labelEl.contains(topEl)));
+      });
+  }
+
+  async readViewportTransform() {
+    return this.flowViewport.evaluate((el) => {
+      const transform = el.style.transform || "";
+      const translateMatch = /translate\(([^,]+)px,\s*([^)]+)px\)/.exec(
+        transform,
+      );
+      const scaleMatch = /scale\(([^)]+)\)/.exec(transform);
+      return {
+        x: translateMatch ? Number(translateMatch[1]) : 0,
+        y: translateMatch ? Number(translateMatch[2]) : 0,
+        scale: scaleMatch ? Number(scaleMatch[1]) : 1,
+      };
+    });
+  }
+
+  async panCanvas(deltaX = 100, deltaY = 60) {
+    await this.waitForLayoutSettled();
+    const canvasBox = await this.flowCanvas.boundingBox();
+    if (!canvasBox) {
+      throw new Error("Timeline flow canvas bounding box is unavailable");
+    }
+    const startX = canvasBox.x + 24;
+    const startY = canvasBox.y + 24;
+    await this.page.mouse.move(startX, startY);
+    await this.page.mouse.down();
+    await this.page.mouse.move(startX + deltaX, startY + deltaY, { steps: 5 });
+    await this.page.mouse.up();
   }
 
   stepAttemptBadge(stepKey) {

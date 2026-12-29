@@ -102,7 +102,7 @@
   <EdgeLabel x={labelX} y={labelY} transparent>
     <span
       role="presentation"
-      class="inline-flex"
+      class="inline-flex rounded-ui-sm bg-surface-base"
       data-edge-label-id={id}
       onpointerenter={() => ctx.onEdgeLabelPointerEnter?.(id)}
       onpointerleave={() => ctx.onEdgeLabelPointerLeave?.(id)}
@@ -120,7 +120,7 @@
             e.stopPropagation();
             ctx.onSelectStep?.(prEventStep);
           }}
-          class="cursor-pointer rounded-ui-full focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
+          class="inline-flex cursor-pointer rounded-ui-full focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
           title={prEventStep.title || eventLabel}
         >
           <Badge
