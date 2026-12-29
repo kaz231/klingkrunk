@@ -117,6 +117,29 @@ export {
 } from "./workflowDuplication.js";
 export { orderWorkflowPreviewNodes } from "./graphCodec.js";
 export type { WorkflowsDuplicateApi } from "./workflowDuplication.js";
+export {
+  EndNodeHandler,
+  LoopGroupNodeHandler,
+  StartNodeHandler,
+  StepNodeHandler,
+  createWorkflowGraphRegistry,
+  endNodeHandler,
+  getWorkflowNodeHandler,
+  loopGroupNodeHandler,
+  startNodeHandler,
+  stepNodeHandler,
+  workflowGraphRegistry,
+} from "./nodes/index.js";
+export type {
+  LoopGroupPatch,
+  StartNodePatch,
+  WorkflowGraphRegistry,
+  WorkflowNodeAction,
+  WorkflowNodeActionCallbacks,
+  WorkflowNodeConfigPropsInput,
+  WorkflowNodeHandler,
+  WorkflowNodeHandlerContext,
+} from "./nodes/index.js";
 export type {
   AddBranchMode,
   AddDialogEndOption,

@@ -2,7 +2,7 @@
   import { Handle, Position } from "@xyflow/svelte";
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
-  import { WORKFLOW_HANDLE, type EndNodeData } from "../workflowGraph.js";
+  import { type EndNodeData, WORKFLOW_HANDLE } from "../nodes/shared.js";
 
   interface Props {
     id: string;

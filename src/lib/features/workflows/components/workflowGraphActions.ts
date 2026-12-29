@@ -1,27 +1,28 @@
 import {
+  endNodeHandler,
+  loopGroupNodeHandler,
+  startNodeHandler,
+  stepNodeHandler,
+  type LoopGroupPatch,
+  type StartNodePatch,
+  type StepPatch,
+} from "../nodes/index.js";
+import {
   WORKFLOW_GRAPH_NODE_TYPE,
   type WorkflowFormState,
   type WorkflowGraphEdgeDraft,
-  type WorkflowLoopGroupDraft,
   type WorkflowNodeEvent,
   type WorkflowStepContext,
 } from "../types.js";
 import {
   addEdgeToForm,
   applyAddOption,
-  createLoopGroupFromNodeInForm,
   loopGroupCanvasId,
   removeEdgeFromForm,
-  removeLoopGroupFromForm,
   removeNodeFromForm,
   SELECTED_NODE_KIND,
-  setNodeLoopGroupMembershipInForm,
   updateEdgeInForm,
-  updateLoopGroupInForm,
-  updateNodeMetaInForm,
-  updateNodeStepInForm,
   type SelectedNode,
-  type StepPatch,
 } from "../workflowGraph.js";
 import type { ConfirmAddWorkflowNodePayload } from "./AddWorkflowNodeDialog.svelte";
 
@@ -35,22 +36,14 @@ export interface WorkflowGraphActionDeps {
 
 export interface WorkflowGraphActions {
   confirmAddNode: (payload: ConfirmAddWorkflowNodePayload) => void;
-  updateStart: (patch: {
-    branchTemplate?: string;
-    baseBranch?: string;
-  }) => void;
+  updateStart: (patch: StartNodePatch) => void;
   updateStep: (nodeKey: string, patch: StepPatch) => void;
   updateEndLabel: (nodeKey: string, label: string) => void;
   removeNode: (nodeKey: string) => void;
   assignLoopGroup: (nodeKey: string, groupKey: string | null) => void;
   createLoopGroupFromNode: (entryNodeKey: string) => void;
   createLoopGroupFromCanvas: () => void;
-  updateLoopGroup: (
-    groupKey: string,
-    patch: Partial<
-      Pick<WorkflowLoopGroupDraft, "label" | "iterationLimit" | "entryNodeKey">
-    >,
-  ) => void;
+  updateLoopGroup: (groupKey: string, patch: LoopGroupPatch) => void;
   toggleLoopMember: (
     groupKey: string,
     nodeKey: string,
@@ -74,7 +67,10 @@ export function createWorkflowGraphActions(
 ): WorkflowGraphActions {
   function createLoopGroupFromNode(entryNodeKey: string) {
     const form = deps.getForm();
-    const created = createLoopGroupFromNodeInForm(form, entryNodeKey);
+    const created = loopGroupNodeHandler.createFromNodeInForm(
+      form,
+      entryNodeKey,
+    );
     form.nodes = created.nodes;
     form.loopGroups = created.loopGroups;
     deps.setSelectedNodeId(loopGroupCanvasId(created.createdGroup.groupKey));
@@ -101,17 +97,17 @@ export function createWorkflowGraphActions(
     },
 
     updateStart(patch) {
-      Object.assign(deps.getForm(), patch);
+      startNodeHandler.applyFormUpdate(deps.getForm(), patch);
     },
 
     updateStep(nodeKey, patch) {
       const form = deps.getForm();
-      form.nodes = updateNodeStepInForm(form, nodeKey, patch);
+      form.nodes = stepNodeHandler.updateInForm(form, nodeKey, patch);
     },
 
     updateEndLabel(nodeKey, label) {
       const form = deps.getForm();
-      form.nodes = updateNodeMetaInForm(form, nodeKey, { label });
+      form.nodes = endNodeHandler.updateLabelInForm(form, nodeKey, label);
     },
 
     removeNode(nodeKey) {
@@ -126,7 +122,7 @@ export function createWorkflowGraphActions(
     assignLoopGroup(nodeKey, groupKey) {
       const form = deps.getForm();
       if (groupKey) {
-        const next = setNodeLoopGroupMembershipInForm(
+        const next = loopGroupNodeHandler.setMembershipInForm(
           form,
           groupKey,
           nodeKey,
@@ -137,7 +133,7 @@ export function createWorkflowGraphActions(
       } else {
         const currentNode = form.nodes.find((n) => n.nodeKey === nodeKey);
         if (currentNode?.loopGroupKey) {
-          const next = setNodeLoopGroupMembershipInForm(
+          const next = loopGroupNodeHandler.setMembershipInForm(
             form,
             currentNode.loopGroupKey,
             nodeKey,
@@ -171,12 +167,16 @@ export function createWorkflowGraphActions(
 
     updateLoopGroup(groupKey, patch) {
       const form = deps.getForm();
-      form.loopGroups = updateLoopGroupInForm(form, groupKey, patch);
+      form.loopGroups = loopGroupNodeHandler.updateInForm(
+        form,
+        groupKey,
+        patch,
+      );
     },
 
     toggleLoopMember(groupKey, nodeKey, included) {
       const form = deps.getForm();
-      const next = setNodeLoopGroupMembershipInForm(
+      const next = loopGroupNodeHandler.setMembershipInForm(
         form,
         groupKey,
         nodeKey,
@@ -188,7 +188,7 @@ export function createWorkflowGraphActions(
 
     removeLoopGroup(groupKey) {
       const form = deps.getForm();
-      const next = removeLoopGroupFromForm(form, groupKey);
+      const next = loopGroupNodeHandler.removeFromForm(form, groupKey);
       form.nodes = next.nodes;
       form.loopGroups = next.loopGroups;
       deps.setSelectedNodeId(null);

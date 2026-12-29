@@ -1,5 +1,6 @@
 import { appDir } from "$lib/shared/utils/appDir.js";
 import {
+  DEFAULT_ADDITIONAL_CONTEXT,
   GH_ASSIGNED_TO_ME,
   isGithubHosting,
 } from "$lib/shared/utils/issueHosting.js";
@@ -7,9 +8,8 @@ import type { CreateTaskParams } from "./types.js";
 
 export const MY_OPEN_JQL =
   "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC";
-export { GH_ASSIGNED_TO_ME };
+export { DEFAULT_ADDITIONAL_CONTEXT, GH_ASSIGNED_TO_ME };
 export const ADDITIONAL_CONTEXT_PLACEHOLDER = "{additional_context}";
-export const DEFAULT_ADDITIONAL_CONTEXT = "None";
 
 export interface CreateTaskIssueSummaryInput {
   key: string;

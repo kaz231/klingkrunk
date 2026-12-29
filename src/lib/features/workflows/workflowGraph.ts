@@ -5,9 +5,43 @@ import {
   projectSupportsIssueUpdate,
 } from "$lib/shared/utils/issueHosting.js";
 import {
-  buildIndexedAdjacency,
-  computeEligibleCandidateIndices,
+  getEligibleLoopGroupCandidateKeys,
+  isNodeEligibleForLoopGroup,
 } from "./loopGroupEligibility.js";
+import {
+  edgeCanvasId,
+  EndNodeHandler,
+  endNodeHandler,
+  getGraphNodeDisplayTitle,
+  getWorkflowNodeHandler,
+  loopGroupCanvasId,
+  LoopGroupNodeHandler,
+  loopGroupNodeHandler,
+  nodeCanvasId,
+  SELECTED_NODE_KIND,
+  StartNodeHandler,
+  startNodeHandler,
+  StepNodeHandler,
+  stepNodeHandler,
+  WORKFLOW_EDGE_TYPE,
+  WORKFLOW_GRAPH_LAYOUT,
+  WORKFLOW_HANDLE,
+  WORKFLOW_NODE_TYPE,
+  workflowGraphRegistry,
+  type EndNodeData,
+  type LoopGroupNodeData,
+  type LoopGroupPatch,
+  type SelectedNodeKind,
+  type StartNodeData,
+  type StartNodePatch,
+  type StepNodeData,
+  type StepPatch,
+  type WorkflowEdgeType,
+  type WorkflowGraphLayout,
+  type WorkflowHandle,
+  type WorkflowNodeHandler,
+  type WorkflowNodeType,
+} from "./nodes/index.js";
 import {
   allocLocalKey,
   createWorkflowStep,
@@ -40,61 +74,58 @@ import {
   type WorkflowProjectLike,
   type WorkflowStepAny,
   type WorkflowStepContext,
-  type WorkflowStepSummary,
 } from "./types.js";
 
 export {
+  edgeCanvasId,
+  EndNodeHandler,
+  endNodeHandler,
+  getEligibleLoopGroupCandidateKeys,
+  getGraphNodeDisplayTitle,
+  getWorkflowNodeHandler,
+  isNodeEligibleForLoopGroup,
   isProjectGithubHosting,
   isScriptStepType,
   isStepConfigValid,
+  loopGroupCanvasId,
+  LoopGroupNodeHandler,
+  loopGroupNodeHandler,
+  nodeCanvasId,
   projectSupportsIssueUpdate,
+  SELECTED_NODE_KIND,
+  StartNodeHandler,
+  startNodeHandler,
+  StepNodeHandler,
+  stepNodeHandler,
   summarizeWorkflowStep,
+  WORKFLOW_EDGE_TYPE,
+  WORKFLOW_GRAPH_LAYOUT,
+  WORKFLOW_HANDLE,
+  WORKFLOW_NODE_TYPE,
   WORKFLOW_STEP_TYPE,
+  workflowGraphRegistry,
 };
-
-export const WORKFLOW_NODE_TYPE = Object.freeze({
-  START: "workflow_start",
-  STEP: "workflow_step",
-  END: "workflow_end",
-  LOOP_GROUP: "workflow_loop_group",
-} as const);
-
-export type WorkflowNodeType =
-  (typeof WORKFLOW_NODE_TYPE)[keyof typeof WORKFLOW_NODE_TYPE];
-
-export const WORKFLOW_EDGE_TYPE = Object.freeze({
-  EVENT: "workflow_event",
-} as const);
-
-export type WorkflowEdgeType =
-  (typeof WORKFLOW_EDGE_TYPE)[keyof typeof WORKFLOW_EDGE_TYPE];
-
-export const WORKFLOW_HANDLE = Object.freeze({
-  TOP: "top",
-  BOTTOM: "bottom",
-  LEFT: "left",
-  RIGHT: "right",
-} as const);
-
-export type WorkflowHandle =
-  (typeof WORKFLOW_HANDLE)[keyof typeof WORKFLOW_HANDLE];
+export type {
+  EndNodeData,
+  LoopGroupNodeData,
+  LoopGroupPatch,
+  SelectedNodeKind,
+  StartNodeData,
+  StartNodePatch,
+  StepNodeData,
+  StepPatch,
+  WorkflowEdgeType,
+  WorkflowGraphLayout,
+  WorkflowHandle,
+  WorkflowNodeHandler,
+  WorkflowNodeType,
+};
 
 export const WORKFLOW_EDGE_MARKER = Object.freeze({
   type: "arrowclosed" as const,
   width: 14,
   height: 14,
 });
-
-export const SELECTED_NODE_KIND = Object.freeze({
-  START: "start",
-  STEP: "step",
-  END: "end",
-  LOOP_GROUP: "loop_group",
-  EDGE: "edge",
-} as const);
-
-export type SelectedNodeKind =
-  (typeof SELECTED_NODE_KIND)[keyof typeof SELECTED_NODE_KIND];
 
 export const ADD_BRANCH_MODE = Object.freeze({
   PARALLEL: "parallel",
@@ -112,98 +143,6 @@ export const ADD_OPTION_KIND = Object.freeze({
 
 export type AddOptionKind =
   (typeof ADD_OPTION_KIND)[keyof typeof ADD_OPTION_KIND];
-
-export interface WorkflowGraphLayout {
-  readonly mainX: number;
-  readonly startY: number;
-  readonly stepWidth: number;
-  readonly stepHeight: number;
-  readonly startHeight: number;
-  readonly endWidth: number;
-  readonly endHeight: number;
-  readonly verticalGap: number;
-  readonly horizontalGap: number;
-  readonly loopHeaderHeight: number;
-  readonly loopPaddingTop: number;
-  readonly loopPaddingX: number;
-  readonly loopPaddingBottom: number;
-  readonly loopBackMarginBottom: number;
-  readonly loopInnerVerticalGap: number;
-  readonly loopInnerHorizontalGap: number;
-}
-
-export const WORKFLOW_GRAPH_LAYOUT: Readonly<WorkflowGraphLayout> =
-  Object.freeze({
-    mainX: 0,
-    startY: 0,
-    stepWidth: 340,
-    stepHeight: 100,
-    startHeight: 100,
-    endWidth: 260,
-    endHeight: 84,
-    verticalGap: 84,
-    horizontalGap: 84,
-    loopHeaderHeight: 52,
-    loopPaddingTop: 18,
-    loopPaddingX: 44,
-    loopPaddingBottom: 28,
-    loopBackMarginBottom: 56,
-    loopInnerVerticalGap: 48,
-    loopInnerHorizontalGap: 108,
-  });
-
-export function nodeCanvasId(nodeKey: string): string {
-  return `node:${nodeKey}`;
-}
-
-export function loopGroupCanvasId(groupKey: string): string {
-  return `loop_group:${groupKey}`;
-}
-
-export function edgeCanvasId(localKey: number | string): string {
-  return `edge:${localKey}`;
-}
-
-export type StartNodeData = {
-  nodeKey: string;
-  label: string;
-  branchTemplate: string;
-  baseBranch: string;
-  outgoingCount: number;
-  isValid: boolean;
-  validationError: string | null;
-};
-
-export type StepNodeData = {
-  nodeKey: string;
-  nodeType: WorkflowGraphNodeType;
-  label: string;
-  loopGroupKey: string | null;
-  step: WorkflowStepAny;
-  index: number;
-  badge: string;
-  outgoingCount: number;
-  summary: WorkflowStepSummary;
-  validationError: string | null;
-};
-
-export type EndNodeData = {
-  nodeKey: string;
-  label: string;
-  incomingCount: number;
-  isValid: boolean;
-  validationError: string | null;
-};
-
-export type LoopGroupNodeData = {
-  groupKey: string;
-  label: string;
-  iterationLimit: number | string;
-  entryNodeKey: string;
-  memberCount: number;
-  isValid: boolean;
-  validationError: string | null;
-};
 
 export type WorkflowEventEdgeData = {
   localKey: number;
@@ -264,16 +203,10 @@ export interface WorkflowGraph {
 }
 
 function getNodeBaseDimensions(
-  nodeType: WorkflowGraphNodeType,
+  node: WorkflowGraphNodeDraft,
   layout: WorkflowGraphLayout,
 ): { width: number; height: number } {
-  if (nodeType === WORKFLOW_GRAPH_NODE_TYPE.START) {
-    return { width: layout.stepWidth, height: layout.startHeight };
-  }
-  if (nodeType === WORKFLOW_GRAPH_NODE_TYPE.END) {
-    return { width: layout.endWidth, height: layout.endHeight };
-  }
-  return { width: layout.stepWidth, height: layout.stepHeight };
+  return getWorkflowNodeHandler(node.nodeType).getLayoutSize(node, { layout });
 }
 
 const LAYOUT_DIRECTION = Object.freeze({
@@ -622,12 +555,27 @@ export function buildWorkflowGraph({
       activeGroupForNode.set(m.nodeKey, group.groupKey);
     }
 
-    const innerTopY = layout.loopHeaderHeight + layout.loopPaddingTop;
+    const containerCfg = loopGroupNodeHandler.getContainerLayoutConfig(group, {
+      layout,
+    });
+    const innerTopY =
+      (containerCfg.headerHeight ?? layout.loopHeaderHeight) +
+      (containerCfg.paddingTop ?? layout.loopPaddingTop);
+    const paddingX = containerCfg.paddingX ?? layout.loopPaddingX;
+    const paddingBottom =
+      containerCfg.paddingBottom ?? layout.loopPaddingBottom;
+    const backEdgeMarginBottom =
+      containerCfg.backEdgeMarginBottom ?? layout.loopBackMarginBottom;
+    const innerHorizontalGap =
+      containerCfg.innerHorizontalGap ?? layout.loopInnerHorizontalGap;
+    const innerVerticalGap =
+      containerCfg.innerVerticalGap ?? layout.loopInnerVerticalGap;
     if (members.length === 0) {
+      const emptyDims = loopGroupNodeHandler.getLayoutSize(group, { layout });
       loopLayouts.set(group.groupKey, {
         group,
-        width: layout.stepWidth + layout.loopPaddingX * 2,
-        height: innerTopY + layout.endHeight + layout.loopPaddingBottom,
+        width: emptyDims.width,
+        height: emptyDims.height,
         maxMemberBottomY: innerTopY + layout.endHeight,
         memberRelativePositions: new Map(),
         memberLayers: new Map(),
@@ -639,10 +587,7 @@ export function buildWorkflowGraph({
     const memberIds = members.map((m) => m.nodeKey);
     const memberSet = new Set(memberIds);
     const memberSizes = new Map(
-      members.map((m) => [
-        m.nodeKey,
-        getNodeBaseDimensions(m.nodeType, layout),
-      ]),
+      members.map((m) => [m.nodeKey, getNodeBaseDimensions(m, layout)]),
     );
     const loopBackCount = rawEdges.filter(
       (e) =>
@@ -666,23 +611,20 @@ export function buildWorkflowGraph({
       memberSizes,
       internalEdges,
       innerRoot,
-      layout.loopPaddingX,
+      paddingX,
       innerTopY,
-      layout.loopInnerHorizontalGap,
-      layout.loopInnerVerticalGap,
+      innerHorizontalGap,
+      innerVerticalGap,
       LAYOUT_DIRECTION.HORIZONTAL,
     );
 
     const loopBottomMargin =
-      loopBackCount > 0
-        ? layout.loopBackMarginBottom + (loopBackCount - 1) * 26
-        : 0;
+      loopBackCount > 0 ? backEdgeMarginBottom + (loopBackCount - 1) * 26 : 0;
     const maxMemberBottomY = innerTopY + inner.totalHeight;
     loopLayouts.set(group.groupKey, {
       group,
-      width:
-        Math.max(layout.stepWidth, inner.totalWidth) + layout.loopPaddingX * 2,
-      height: maxMemberBottomY + layout.loopPaddingBottom + loopBottomMargin,
+      width: Math.max(layout.stepWidth, inner.totalWidth) + paddingX * 2,
+      height: maxMemberBottomY + paddingBottom + loopBottomMargin,
       maxMemberBottomY,
       memberRelativePositions: inner.positions,
       memberLayers: inner.layerById,
@@ -715,7 +657,7 @@ export function buildWorkflowGraph({
     } else {
       const sid = `node:${node.nodeKey}`;
       superItemIds.push(sid);
-      superItemSizes.set(sid, getNodeBaseDimensions(node.nodeType, layout));
+      superItemSizes.set(sid, getNodeBaseDimensions(node, layout));
     }
   }
   for (const group of rawGroups) {
@@ -772,15 +714,10 @@ export function buildWorkflowGraph({
       width: gl.width,
       height: gl.height,
       zIndex: -1,
-      data: {
-        groupKey: group.groupKey,
-        label: group.label,
-        iterationLimit: group.iterationLimit,
-        entryNodeKey: group.entryNodeKey,
+      data: loopGroupNodeHandler.buildCanvasData(group, {
         memberCount: gl.memberCount,
-        isValid: err === null,
         validationError: err,
-      },
+      }),
     });
   }
 
@@ -798,7 +735,7 @@ export function buildWorkflowGraph({
             x: layout.mainX,
             y: layout.startY,
           });
-    const dims = getNodeBaseDimensions(node.nodeType, layout);
+    const dims = getNodeBaseDimensions(node, layout);
     const err = nodeIssues.get(node.nodeKey) ?? null;
     const parentProps = gk
       ? { parentId: loopGroupCanvasId(gk), zIndex: 1 }
@@ -811,15 +748,13 @@ export function buildWorkflowGraph({
         position,
         width: dims.width,
         height: dims.height,
-        data: {
-          nodeKey: node.nodeKey,
-          label: node.label,
+        data: startNodeHandler.buildCanvasData(node, {
           branchTemplate,
           baseBranch,
           outgoingCount: outgoingCountByKey.get(node.nodeKey) ?? 0,
-          isValid: branchTemplate.length > 0 && err === null,
           validationError: err,
-        },
+          context: { form, project, stepContext: context, layout },
+        }),
       });
     } else if (node.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END) {
       nodes.push({
@@ -828,23 +763,13 @@ export function buildWorkflowGraph({
         position,
         width: dims.width,
         height: dims.height,
-        data: {
-          nodeKey: node.nodeKey,
-          label: node.label,
+        data: endNodeHandler.buildCanvasData(node, {
           incomingCount: incomingCountByKey.get(node.nodeKey) ?? 0,
-          isValid: err === null,
           validationError: err,
-        },
+        }),
       });
     } else {
       stepBadgeIndex += 1;
-      const stepInput: WorkflowStepAny = node.step ?? {
-        localKey: node.localKey,
-        stepType: node.nodeType,
-        label: node.label,
-        command: "",
-      };
-      const summary = summarizeWorkflowStep(stepInput, { project, context });
       nodes.push({
         id: nodeCanvasId(node.nodeKey),
         type: WORKFLOW_NODE_TYPE.STEP,
@@ -852,18 +777,13 @@ export function buildWorkflowGraph({
         width: dims.width,
         height: dims.height,
         ...parentProps,
-        data: {
-          nodeKey: node.nodeKey,
-          nodeType: node.nodeType,
-          label: node.label,
-          loopGroupKey: node.loopGroupKey,
-          step: stepInput,
+        data: stepNodeHandler.buildCanvasData(node, {
           index: stepBadgeIndex - 1,
           badge: String(stepBadgeIndex),
           outgoingCount: outgoingCountByKey.get(node.nodeKey) ?? 0,
-          summary,
           validationError: err,
-        },
+          context: { form, project, stepContext: context, layout },
+        }),
       });
     }
   }
@@ -882,7 +802,7 @@ export function buildWorkflowGraph({
   >();
   for (const node of rawNodes) {
     const gk = activeGroupForNode.get(node.nodeKey);
-    const dims = getNodeBaseDimensions(node.nodeType, layout);
+    const dims = getNodeBaseDimensions(node, layout);
     let absX: number;
     let absY: number;
     if (gk) {
@@ -1222,25 +1142,6 @@ export interface AddableOptionsResult {
   existingNodeOptions: AddDialogExistingNodeOption[];
 }
 
-export function getGraphNodeDisplayTitle(
-  node: WorkflowGraphNodeDraft,
-  opts: { project?: WorkflowProjectLike; context?: WorkflowStepContext } = {},
-): string {
-  if (node.nodeType === WORKFLOW_GRAPH_NODE_TYPE.START) {
-    return String(node.label ?? "").trim() || "Input Task";
-  }
-  if (node.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END) {
-    return String(node.label ?? "").trim() || "End";
-  }
-  if (node.step) {
-    return summarizeWorkflowStep(
-      { ...node.step, label: node.label || node.step.label },
-      opts,
-    ).title;
-  }
-  return String(node.label ?? "").trim() || node.nodeKey;
-}
-
 /**
  * Computes valid triggering events, new step/end options, and existing target
  * nodes for `AddWorkflowNodeDialog`.
@@ -1364,18 +1265,6 @@ function allocUniqueNodeKey(
   prefix: string,
 ): string {
   const existing = new Set(nodes.map((n) => n.nodeKey));
-  let idx = 1;
-  while (existing.has(`${prefix}_${idx}`)) {
-    idx += 1;
-  }
-  return `${prefix}_${idx}`;
-}
-
-function allocUniqueGroupKey(
-  groups: readonly WorkflowLoopGroupDraft[],
-  prefix: string = "loop",
-): string {
-  const existing = new Set(groups.map((g) => g.groupKey));
   let idx = 1;
   while (existing.has(`${prefix}_${idx}`)) {
     idx += 1;
@@ -1665,20 +1554,31 @@ export function getSelectedNodeTitle(
   if (!selected) return "";
   switch (selected.kind) {
     case SELECTED_NODE_KIND.START:
-      return String(selected.node.label ?? "").trim() || "Input Task";
+      return startNodeHandler.getTitle(selected.node, {
+        project,
+        stepContext: context,
+      });
     case SELECTED_NODE_KIND.END:
-      return String(selected.node.label ?? "").trim() || "End Node";
+      return endNodeHandler.getDrawerTitle(selected.node, {
+        project,
+        stepContext: context,
+      });
     case SELECTED_NODE_KIND.STEP:
-      return summarizeWorkflowStep(
-        { ...selected.step, label: selected.node.label || selected.step.label },
-        { project, context },
-      ).title;
-    case SELECTED_NODE_KIND.LOOP_GROUP:
-      return (
-        String(selected.group.label ?? "").trim() ||
-        selected.group.groupKey ||
-        "Loop Group"
+      return stepNodeHandler.getTitle(
+        {
+          ...selected.node,
+          step: {
+            ...selected.step,
+            label: selected.node.label || selected.step.label,
+          } as WorkflowGraphNodeDraft["step"],
+        },
+        { project, stepContext: context },
       );
+    case SELECTED_NODE_KIND.LOOP_GROUP:
+      return loopGroupNodeHandler.getTitle(selected.group, {
+        project,
+        stepContext: context,
+      });
     case SELECTED_NODE_KIND.EDGE:
       return `Edge · ${getWorkflowEventLabel(selected.edge.event)}`;
     default:
@@ -1686,27 +1586,12 @@ export function getSelectedNodeTitle(
   }
 }
 
-export type StepPatch = Record<string, unknown>;
-
 export function updateNodeStepInForm(
   form: WorkflowFormState,
   nodeKey: string,
   patch: StepPatch,
 ): WorkflowGraphNodeDraft[] {
-  return form.nodes.map((node) => {
-    if (node.nodeKey !== nodeKey || !node.step) return node;
-    const nextStep = {
-      ...node.step,
-      ...patch,
-    } as WorkflowFormState["nodes"][number]["step"];
-    const nextLabel =
-      typeof patch.label === "string" ? patch.label : node.label;
-    return {
-      ...node,
-      label: nextLabel,
-      step: nextStep,
-    };
-  });
+  return stepNodeHandler.updateInForm(form, nodeKey, patch);
 }
 
 export function updateNodeMetaInForm(
@@ -1740,60 +1625,10 @@ export function removeNodeFromForm(
       loopGroups: form.loopGroups,
     };
   }
-  const nodes = form.nodes.filter((n) => n.nodeKey !== nodeKey);
-  const incoming = form.edges.filter((e) => e.targetNodeKey === nodeKey);
-  const outgoing = form.edges.filter((e) => e.sourceNodeKey === nodeKey);
-  const remainingEdges = form.edges.filter(
-    (e) => e.sourceNodeKey !== nodeKey && e.targetNodeKey !== nodeKey,
-  );
-  const bridgeTargetKey =
-    outgoing.find((e) => e.event === WORKFLOW_NODE_EVENT.COMPLETED)
-      ?.targetNodeKey ??
-    outgoing[0]?.targetNodeKey ??
-    null;
-  const bridgeTargetNode = bridgeTargetKey
-    ? nodes.find((n) => n.nodeKey === bridgeTargetKey)
-    : null;
-  const bridgeTargetIsStep = Boolean(
-    bridgeTargetNode &&
-    bridgeTargetNode.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.END,
-  );
-
-  const edges = [...remainingEdges];
-  if (target.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.END && bridgeTargetKey) {
-    for (const inc of incoming) {
-      if (inc.sourceNodeKey === bridgeTargetKey) continue;
-      const sourceHasOtherOutgoing = edges.some(
-        (e) => e.sourceNodeKey === inc.sourceNodeKey,
-      );
-      // Reconnect linear predecessors when deleting a step leaves them dangling
-      // or when a middle step leads into another step node.
-      if (!bridgeTargetIsStep && sourceHasOtherOutgoing) continue;
-      const duplicate = edges.some(
-        (e) =>
-          e.sourceNodeKey === inc.sourceNodeKey &&
-          e.event === inc.event &&
-          e.targetNodeKey === bridgeTargetKey,
-      );
-      if (!duplicate) {
-        edges.push({
-          localKey: allocLocalKey(),
-          sourceNodeKey: inc.sourceNodeKey,
-          event: inc.event,
-          targetNodeKey: bridgeTargetKey,
-        });
-      }
-    }
+  if (target.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END) {
+    return endNodeHandler.removeFromForm(form, nodeKey);
   }
-  const loopGroups = form.loopGroups.map((g) => {
-    if (g.entryNodeKey !== nodeKey) return g;
-    const nextMember = nodes.find((n) => n.loopGroupKey === g.groupKey);
-    return {
-      ...g,
-      entryNodeKey: nextMember?.nodeKey ?? "",
-    };
-  });
-  return { nodes, edges, loopGroups };
+  return stepNodeHandler.removeFromForm(form, nodeKey);
 }
 
 export function addEdgeToForm(
@@ -2024,110 +1859,20 @@ export function createLoopGroupFromNodeInForm(
   loopGroups: WorkflowLoopGroupDraft[];
   createdGroup: WorkflowLoopGroupDraft;
 } {
-  const groupKey = allocUniqueGroupKey(form.loopGroups, "loop");
-  const entryNode = form.nodes.find((n) => n.nodeKey === entryNodeKey);
-  const derivedLabel =
-    String(label ?? "").trim() ||
-    (entryNode
-      ? `${String(entryNode.label || entryNode.step?.label || "Loop").trim()} Loop`
-      : "Loop Group");
-  const createdGroup: WorkflowLoopGroupDraft = {
-    localKey: allocLocalKey(),
-    groupKey,
-    label: derivedLabel,
-    iterationLimit,
+  return loopGroupNodeHandler.createFromNodeInForm(
+    form,
     entryNodeKey,
-  };
-  const nodes = form.nodes.map((n) =>
-    n.nodeKey === entryNodeKey ? { ...n, loopGroupKey: groupKey } : n,
+    label,
+    iterationLimit,
   );
-  return {
-    nodes,
-    loopGroups: [...form.loopGroups, createdGroup],
-    createdGroup,
-  };
 }
 
 export function updateLoopGroupInForm(
   form: WorkflowFormState,
   groupKey: string,
-  patch: Partial<
-    Pick<WorkflowLoopGroupDraft, "label" | "iterationLimit" | "entryNodeKey">
-  >,
+  patch: LoopGroupPatch,
 ): WorkflowLoopGroupDraft[] {
-  return form.loopGroups.map((g) =>
-    g.groupKey === groupKey ? { ...g, ...patch } : g,
-  );
-}
-
-/**
- * Computes the set of node keys eligible to be added to `groupKey`:
- * non-start, non-end, ungrouped nodes that either seed an empty group or have
- * an incoming/outgoing edge to a current member and no directed path to an end
- * node without passing through a current group member.
- */
-export function getEligibleLoopGroupCandidateKeys(
-  form: WorkflowFormLike | null | undefined,
-  groupKey: string,
-): Set<string> {
-  const nodes: readonly WorkflowGraphNodeDraft[] = Array.isArray(form?.nodes)
-    ? form.nodes
-    : [];
-  const edges: readonly WorkflowGraphEdgeDraft[] = Array.isArray(form?.edges)
-    ? form.edges
-    : [];
-  if (!groupKey || nodes.length === 0) return new Set();
-
-  const keyToIdx = new Map<string, number>();
-  const endIndices = new Set<number>();
-  const memberIndices = new Set<number>();
-  for (let idx = 0; idx < nodes.length; idx += 1) {
-    const node = nodes[idx];
-    keyToIdx.set(node.nodeKey, idx);
-    if (node.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END) {
-      endIndices.add(idx);
-    } else if (
-      node.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.START &&
-      node.loopGroupKey === groupKey
-    ) {
-      memberIndices.add(idx);
-    }
-  }
-
-  const { adj, reverseAdj } = buildIndexedAdjacency(
-    nodes.length,
-    edges,
-    keyToIdx,
-  );
-  const eligibleIndices = computeEligibleCandidateIndices(
-    nodes,
-    memberIndices,
-    endIndices,
-    adj,
-    reverseAdj,
-  );
-  return new Set([...eligibleIndices].map((idx) => nodes[idx].nodeKey));
-}
-
-/**
- * Returns `true` when `nodeKey` can be added to `groupKey` (or is already a member).
- */
-export function isNodeEligibleForLoopGroup(
-  form: WorkflowFormLike | null | undefined,
-  groupKey: string,
-  nodeKey: string,
-): boolean {
-  const nodes: readonly WorkflowGraphNodeDraft[] = Array.isArray(form?.nodes)
-    ? form.nodes
-    : [];
-  const target = nodes.find((n) => n.nodeKey === nodeKey);
-  if (target?.loopGroupKey === groupKey) {
-    return (
-      target.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.START &&
-      target.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.END
-    );
-  }
-  return getEligibleLoopGroupCandidateKeys(form, groupKey).has(nodeKey);
+  return loopGroupNodeHandler.updateInForm(form, groupKey, patch);
 }
 
 export function setNodeLoopGroupMembershipInForm(
@@ -2136,56 +1881,17 @@ export function setNodeLoopGroupMembershipInForm(
   nodeKey: string,
   included: boolean,
 ): Pick<WorkflowFormState, "nodes" | "loopGroups"> {
-  const target = form.nodes.find((n) => n.nodeKey === nodeKey);
-  if (
-    !target ||
-    target.nodeType === WORKFLOW_GRAPH_NODE_TYPE.START ||
-    target.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END
-  ) {
-    return { nodes: form.nodes, loopGroups: form.loopGroups };
-  }
-  if (included) {
-    if (target.loopGroupKey === groupKey) {
-      return { nodes: form.nodes, loopGroups: form.loopGroups };
-    }
-    if (!getEligibleLoopGroupCandidateKeys(form, groupKey).has(nodeKey)) {
-      return { nodes: form.nodes, loopGroups: form.loopGroups };
-    }
-  }
-  const nodes = form.nodes.map((n) =>
-    n.nodeKey === nodeKey
-      ? {
-          ...n,
-          loopGroupKey: included
-            ? groupKey
-            : n.loopGroupKey === groupKey
-              ? null
-              : n.loopGroupKey,
-        }
-      : n,
+  return loopGroupNodeHandler.setMembershipInForm(
+    form,
+    groupKey,
+    nodeKey,
+    included,
   );
-  const loopGroups = form.loopGroups.map((g) => {
-    if (g.groupKey !== groupKey) return g;
-    if (included && !g.entryNodeKey) {
-      return { ...g, entryNodeKey: nodeKey };
-    }
-    if (!included && g.entryNodeKey === nodeKey) {
-      const fallback = nodes.find((n) => n.loopGroupKey === groupKey);
-      return { ...g, entryNodeKey: fallback?.nodeKey ?? "" };
-    }
-    return g;
-  });
-  return { nodes, loopGroups };
 }
 
 export function removeLoopGroupFromForm(
   form: WorkflowFormState,
   groupKey: string,
 ): Pick<WorkflowFormState, "nodes" | "loopGroups"> {
-  return {
-    nodes: form.nodes.map((n) =>
-      n.loopGroupKey === groupKey ? { ...n, loopGroupKey: null } : n,
-    ),
-    loopGroups: form.loopGroups.filter((g) => g.groupKey !== groupKey),
-  };
+  return loopGroupNodeHandler.removeFromForm(form, groupKey);
 }

@@ -18,6 +18,7 @@
     createFlowHoverState,
     FlowAutoFit,
   } from "$lib/ui";
+  import { workflowGraphRegistry } from "../nodes/index.js";
   import {
     getWorkflowFlowContext,
     setWorkflowFlowContext,
@@ -28,18 +29,9 @@
     type WorkflowGraph,
   } from "../workflowGraph.js";
   import { resolveWorkflowEdgeHighlight } from "./workflowEdgeHighlight.js";
-  import WorkflowEndNode from "./WorkflowEndNode.svelte";
   import WorkflowEventEdge from "./WorkflowEventEdge.svelte";
-  import WorkflowLoopGroupNode from "./WorkflowLoopGroupNode.svelte";
-  import WorkflowStartNode from "./WorkflowStartNode.svelte";
-  import WorkflowStepNode from "./WorkflowStepNode.svelte";
 
-  const NODE_TYPES: NodeTypes = {
-    [WORKFLOW_NODE_TYPE.START]: WorkflowStartNode,
-    [WORKFLOW_NODE_TYPE.STEP]: WorkflowStepNode,
-    [WORKFLOW_NODE_TYPE.END]: WorkflowEndNode,
-    [WORKFLOW_NODE_TYPE.LOOP_GROUP]: WorkflowLoopGroupNode,
-  } as unknown as NodeTypes;
+  const NODE_TYPES: NodeTypes = workflowGraphRegistry.getNodeTypes();
 
   const EDGE_TYPES: EdgeTypes = {
     [WORKFLOW_EDGE_TYPE.EVENT]: WorkflowEventEdge,
