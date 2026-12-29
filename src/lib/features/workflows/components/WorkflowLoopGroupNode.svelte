@@ -11,7 +11,7 @@
   let { id, data }: Props = $props();
 
   const ctx = getWorkflowFlowContext();
-  let isSelected = $derived(ctx?.selectedNodeId === id);
+  let isSelected = $derived(ctx?.selectedElementId === id);
   let title = $derived(
     String(data.label ?? "").trim() || data.groupKey || "Loop Group",
   );
@@ -32,12 +32,12 @@
     tabindex="0"
     data-testid="workflow-loop-group-header"
     aria-label="Configure loop group {title}"
-    onclick={() => ctx?.onSelectNode?.(id)}
+    onclick={() => ctx?.selectElement?.(id)}
     onkeydown={(e) => {
       if (e.target !== e.currentTarget) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        ctx?.onSelectNode?.(id);
+        ctx?.selectElement?.(id);
       }
     }}
     class="pointer-events-auto flex w-full cursor-pointer items-center justify-between gap-ui-2 rounded-t-ui-2xl border-b border-border-subtle/60 bg-surface-base/80 px-ui-3-5 py-ui-2 text-left transition hover:bg-surface-elevated/80 focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"

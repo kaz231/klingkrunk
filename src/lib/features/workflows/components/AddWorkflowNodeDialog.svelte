@@ -1,5 +1,13 @@
 <script lang="ts">
   import {
+    GRAPH_ADD_BRANCH_MODE,
+    GRAPH_ADD_OPTION_KIND,
+    type GraphAddBranchMode,
+    type GraphAddOptionsResult,
+    type GraphApplyAddOptionParams,
+    type GraphResolvedAddTrigger,
+  } from "$lib/shared/graph";
+  import {
     BADGE_SIZE,
     BADGE_VARIANT,
     Badge,
@@ -10,73 +18,111 @@
   } from "$lib/ui";
   import goIconUrl from "../../../../assets/go.svg";
   import javascriptIconUrl from "../../../../assets/javascript.svg";
-  import { getWorkflowEventLabel } from "../stepSchema.js";
   import {
-    WORKFLOW_GRAPH_NODE_TYPE,
+    parseNodeCanvasId,
+    WORKFLOW_EDGE_TYPE,
+    WORKFLOW_NODE_TYPE,
+  } from "../nodes/index.js";
+  import { getWorkflowEventLabel } from "../stepSchema.js";
+  import { getStepDefinition } from "../steps/index.js";
+  import {
     WORKFLOW_NODE_EVENT,
+    type WorkflowGraphEdgeDraft,
+    type WorkflowGraphNodeDraft,
     type WorkflowNodeEvent,
   } from "../types.js";
-  import {
-    ADD_BRANCH_MODE,
-    ADD_OPTION_KIND,
-    type AddBranchMode,
-    type AddOptionInput,
-    type AddableOptionsResult,
-  } from "../workflowGraph.js";
+  import type { WorkflowGraphNodeRecord } from "../workflowGraphService.js";
 
-  export interface ConfirmAddWorkflowNodePayload {
-    sourceNodeKey: string;
-    event: WorkflowNodeEvent;
-    option: AddOptionInput;
-    branchMode: AddBranchMode;
-  }
+  export type ConfirmAddWorkflowNodePayload = GraphApplyAddOptionParams<
+    WorkflowGraphNodeRecord,
+    WorkflowGraphEdgeDraft
+  >;
 
   interface Props {
     open?: boolean;
-    optionsData?: AddableOptionsResult;
+    optionsData?: GraphAddOptionsResult | null;
     onClose?: () => void;
     onConfirm?: (payload: ConfirmAddWorkflowNodePayload) => void;
   }
 
-  let { open = false, optionsData, onClose, onConfirm }: Props = $props();
+  let {
+    open = false,
+    optionsData = null,
+    onClose,
+    onConfirm,
+  }: Props = $props();
 
-  const END_OPTION_ID = ADD_OPTION_KIND.END;
-
-  let selectedEvent = $state<WorkflowNodeEvent>(WORKFLOW_NODE_EVENT.COMPLETED);
+  let selectedTriggerId = $state<string>(WORKFLOW_NODE_EVENT.COMPLETED);
   let selectedId = $state<string | null>(null);
-  let branchMode = $state<AddBranchMode>(ADD_BRANCH_MODE.PARALLEL);
+  let branchMode = $state<GraphAddBranchMode>(GRAPH_ADD_BRANCH_MODE.PARALLEL);
   let endLabel = $state("");
 
-  let allowedEvents = $derived(optionsData?.allowedEvents ?? []);
-  let selectedEventInfo = $derived(
-    allowedEvents.find((e) => e.event === selectedEvent) ??
-      allowedEvents[0] ??
+  let allowedTriggers = $derived(optionsData?.allowedTriggers ?? []);
+  let selectedTrigger = $derived(
+    allowedTriggers.find((t) => t.id === selectedTriggerId) ??
+      allowedTriggers[0] ??
       null,
   );
-  let stepOptions = $derived(optionsData?.stepOptions ?? []);
-  let existingNodeOptions = $derived(optionsData?.existingNodeOptions ?? []);
+  let creatableOptions = $derived(optionsData?.creatableNodeOptions ?? []);
+  let endOption = $derived(
+    creatableOptions.find((opt) => opt.nodeType === WORKFLOW_NODE_TYPE.END) ??
+      null,
+  );
+  let stepOptions = $derived(
+    creatableOptions
+      .filter((opt) => opt.nodeType === WORKFLOW_NODE_TYPE.STEP)
+      .map((opt) => {
+        const draft = opt.defaultData as WorkflowGraphNodeDraft | undefined;
+        const stepDef = getStepDefinition(draft?.nodeType);
+        return {
+          ...opt,
+          badgeVariant: stepDef.badgeVariant,
+          isJs: Boolean(stepDef.isJs),
+          isGo: Boolean(stepDef.isGo),
+        };
+      }),
+  );
+  let existingTargetOptions = $derived(
+    (optionsData?.existingTargetOptions ?? []).map((opt) => ({
+      ...opt,
+      optionId: `existing:${parseNodeCanvasId(opt.nodeId)}`,
+      isEnd: opt.nodeType === WORKFLOW_NODE_TYPE.END,
+    })),
+  );
 
   let selectedStepOption = $derived(
     stepOptions.find((opt) => opt.id === selectedId) ?? null,
   );
   let selectedExistingOption = $derived(
-    existingNodeOptions.find((opt) => opt.id === selectedId) ?? null,
+    existingTargetOptions.find((opt) => opt.optionId === selectedId) ?? null,
   );
-  let isEndSelected = $derived(selectedId === END_OPTION_ID);
+  let isEndSelected = $derived(
+    Boolean(endOption && selectedId === endOption.id),
+  );
   let canConfirm = $derived(
     Boolean(
-      optionsData?.sourceNodeKey &&
-      selectedEventInfo &&
+      optionsData?.sourceNodeId &&
+      selectedTrigger &&
       (selectedStepOption || isEndSelected || selectedExistingOption),
     ),
   );
   let showBranchMode = $derived(
     Boolean(
       selectedStepOption &&
-      selectedEventInfo &&
-      selectedEventInfo.existingEdgeCount > 0,
+      selectedTrigger &&
+      selectedTrigger.existingEdgeCount > 0,
     ),
   );
+
+  function hasSingleEndTarget(
+    trigger: GraphResolvedAddTrigger | null,
+  ): boolean {
+    if (!trigger || trigger.existingEdgeCount !== 1) return false;
+    return existingTargetOptions.some(
+      (target) =>
+        target.isEnd && target.connectedTriggerIds.includes(trigger.id),
+    );
+  }
 
   $effect(() => {
     if (!open) {
@@ -84,76 +130,105 @@
       endLabel = "";
       return;
     }
-    const initialEvent =
-      optionsData?.defaultEvent ??
-      allowedEvents[0]?.event ??
+    const initialTriggerId =
+      optionsData?.defaultTriggerId ??
+      allowedTriggers[0]?.id ??
       WORKFLOW_NODE_EVENT.COMPLETED;
-    selectedEvent = initialEvent;
-    const evInfo = allowedEvents.find((e) => e.event === initialEvent);
-    branchMode = evInfo?.hasSingleEndTarget
-      ? ADD_BRANCH_MODE.INSERT
-      : ADD_BRANCH_MODE.PARALLEL;
+    selectedTriggerId = initialTriggerId;
+    const triggerInfo =
+      allowedTriggers.find((t) => t.id === initialTriggerId) ?? null;
+    branchMode = hasSingleEndTarget(triggerInfo)
+      ? GRAPH_ADD_BRANCH_MODE.INSERT
+      : GRAPH_ADD_BRANCH_MODE.PARALLEL;
   });
 
-  function selectEvent(ev: WorkflowNodeEvent) {
-    selectedEvent = ev;
-    const evInfo = allowedEvents.find((e) => e.event === ev);
-    branchMode = evInfo?.hasSingleEndTarget
-      ? ADD_BRANCH_MODE.INSERT
-      : ADD_BRANCH_MODE.PARALLEL;
+  function selectTrigger(triggerId: string) {
+    selectedTriggerId = triggerId;
+    const triggerInfo = allowedTriggers.find((t) => t.id === triggerId) ?? null;
+    branchMode = hasSingleEndTarget(triggerInfo)
+      ? GRAPH_ADD_BRANCH_MODE.INSERT
+      : GRAPH_ADD_BRANCH_MODE.PARALLEL;
     if (
       selectedExistingOption &&
-      selectedExistingOption.alreadyConnectedByEvent[ev]
+      selectedExistingOption.connectedTriggerIds.includes(triggerId)
     ) {
       selectedId = null;
     }
   }
 
-  function buildAddOption(): AddOptionInput | null {
-    if (isEndSelected) {
-      return { kind: ADD_OPTION_KIND.END, label: endLabel.trim() };
+  function buildPayload(): ConfirmAddWorkflowNodePayload | null {
+    if (!optionsData?.sourceNodeId || !selectedTrigger) return null;
+    const edgeType = selectedTrigger.edgeType || WORKFLOW_EDGE_TYPE.EVENT;
+    const edgeData = (selectedTrigger.edgeData ?? {
+      event: selectedTrigger.id as WorkflowNodeEvent,
+    }) as WorkflowGraphEdgeDraft;
+
+    if (isEndSelected && endOption) {
+      const baseEnd = endOption.defaultData as WorkflowGraphNodeDraft;
+      return {
+        kind: GRAPH_ADD_OPTION_KIND.NEW_NODE,
+        sourceNodeId: optionsData.sourceNodeId,
+        edgeType,
+        edgeData,
+        nodeType: endOption.nodeType,
+        nodeData: {
+          ...baseEnd,
+          label: endLabel.trim(),
+        },
+        parentId: null,
+      };
     }
+
     if (selectedStepOption) {
       return {
-        kind: ADD_OPTION_KIND.STEP,
-        stepType: selectedStepOption.stepType,
+        kind: GRAPH_ADD_OPTION_KIND.NEW_NODE,
+        sourceNodeId: optionsData.sourceNodeId,
+        edgeType,
+        edgeData,
+        nodeType: selectedStepOption.nodeType,
+        nodeData: selectedStepOption.defaultData as WorkflowGraphNodeDraft,
+        branchMode,
       };
     }
+
     if (selectedExistingOption) {
       return {
-        kind: ADD_OPTION_KIND.EXISTING,
-        targetNodeKey: selectedExistingOption.nodeKey,
+        kind: GRAPH_ADD_OPTION_KIND.EXISTING_NODE,
+        sourceNodeId: optionsData.sourceNodeId,
+        edgeType,
+        edgeData,
+        targetNodeId: selectedExistingOption.nodeId,
       };
     }
+
     return null;
   }
 
   function confirmSelected() {
-    if (!optionsData?.sourceNodeKey) return;
-    const option = buildAddOption();
-    if (!option) return;
-    onConfirm?.({
-      sourceNodeKey: optionsData.sourceNodeKey,
-      event: selectedEvent,
-      option,
-      branchMode,
-    });
+    const payload = buildPayload();
+    if (!payload) return;
+    onConfirm?.(payload);
   }
 </script>
 
 <Dialog
   {open}
-  title={optionsData?.title || "Add Branch or Node"}
+  title={optionsData?.sourceTitle
+    ? `Add Branch from ${optionsData.sourceTitle}`
+    : "Add Branch or Node"}
   class="max-w-lg"
   {onClose}
   data-testid="add-workflow-node-dialog"
 >
   <div class="max-h-96 space-y-ui-4 overflow-y-auto pr-ui-1">
-    {#if optionsData?.description}
-      <p class="text-ui-xs text-text-muted">{optionsData.description}</p>
+    {#if optionsData?.sourceNodeId}
+      <p class="text-ui-xs text-text-muted">
+        Choose a triggering event and attach a new step, end node, or existing
+        target.
+      </p>
     {/if}
 
-    {#if allowedEvents.length > 0}
+    {#if allowedTriggers.length > 0}
       <section class="space-y-ui-2" aria-label="Triggering event">
         <h3
           class="text-caption font-semibold tracking-wide text-text-subtle uppercase"
@@ -164,29 +239,29 @@
           class="flex flex-wrap gap-ui-1-5"
           data-testid="add-dialog-event-selector"
         >
-          {#each allowedEvents as ev (ev.event)}
-            {@const active = selectedEvent === ev.event}
+          {#each allowedTriggers as trigger (trigger.id)}
+            {@const active = selectedTriggerId === trigger.id}
             <button
               type="button"
-              data-testid="add-dialog-event-{ev.event}"
+              data-testid="add-dialog-event-{trigger.id}"
               aria-pressed={active}
-              onclick={() => selectEvent(ev.event)}
+              onclick={() => selectTrigger(trigger.id)}
               class="inline-flex cursor-pointer items-center gap-ui-1-5 rounded-ui-lg border px-ui-2-5 py-ui-1-5 text-ui-xs font-medium transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {active
                 ? 'border-accent-primary bg-accent-subtle text-text-strong ring-1 ring-accent-primary/40'
                 : 'border-border-subtle bg-surface-subtle text-text-secondary hover:border-border-default hover:bg-surface-elevated/60'}"
             >
-              <span>{ev.label || getWorkflowEventLabel(ev.event)}</span>
-              {#if ev.existingEdgeCount > 0}
+              <span>{trigger.label || getWorkflowEventLabel(trigger.id)}</span>
+              {#if trigger.existingEdgeCount > 0}
                 <Badge variant={BADGE_VARIANT.NEUTRAL} size={BADGE_SIZE.XS}>
-                  {ev.existingEdgeCount}
+                  {trigger.existingEdgeCount}
                 </Badge>
               {/if}
             </button>
           {/each}
         </div>
-        {#if selectedEventInfo}
+        {#if selectedTrigger?.description}
           <p class="text-caption text-text-muted">
-            {selectedEventInfo.description}
+            {selectedTrigger.description}
           </p>
         {/if}
       </section>
@@ -197,17 +272,17 @@
         <h3
           class="text-caption font-semibold tracking-wide text-text-subtle uppercase"
         >
-          Placement on {selectedEventInfo?.label ||
-            getWorkflowEventLabel(selectedEvent)}
+          Placement on {selectedTrigger?.label ||
+            getWorkflowEventLabel(selectedTriggerId)}
         </h3>
         <div class="grid grid-cols-2 gap-ui-2">
           <button
             type="button"
             data-testid="add-branch-mode-parallel"
-            aria-pressed={branchMode === ADD_BRANCH_MODE.PARALLEL}
-            onclick={() => (branchMode = ADD_BRANCH_MODE.PARALLEL)}
+            aria-pressed={branchMode === GRAPH_ADD_BRANCH_MODE.PARALLEL}
+            onclick={() => (branchMode = GRAPH_ADD_BRANCH_MODE.PARALLEL)}
             class="cursor-pointer rounded-ui-lg border p-ui-2-5 text-left transition {branchMode ===
-            ADD_BRANCH_MODE.PARALLEL
+            GRAPH_ADD_BRANCH_MODE.PARALLEL
               ? 'border-accent-primary bg-accent-subtle text-text-strong'
               : 'border-border-subtle bg-surface-subtle text-text-secondary hover:border-border-default'}"
           >
@@ -219,10 +294,10 @@
           <button
             type="button"
             data-testid="add-branch-mode-insert"
-            aria-pressed={branchMode === ADD_BRANCH_MODE.INSERT}
-            onclick={() => (branchMode = ADD_BRANCH_MODE.INSERT)}
+            aria-pressed={branchMode === GRAPH_ADD_BRANCH_MODE.INSERT}
+            onclick={() => (branchMode = GRAPH_ADD_BRANCH_MODE.INSERT)}
             class="cursor-pointer rounded-ui-lg border p-ui-2-5 text-left transition {branchMode ===
-            ADD_BRANCH_MODE.INSERT
+            GRAPH_ADD_BRANCH_MODE.INSERT
               ? 'border-accent-primary bg-accent-subtle text-text-strong'
               : 'border-border-subtle bg-surface-subtle text-text-secondary hover:border-border-default'}"
           >
@@ -245,7 +320,7 @@
         type="button"
         data-testid="add-node-option-end"
         aria-pressed={isEndSelected}
-        onclick={() => (selectedId = END_OPTION_ID)}
+        onclick={() => (selectedId = endOption?.id ?? "end")}
         ondblclick={confirmSelected}
         class="flex w-full cursor-pointer items-start justify-between gap-ui-3 rounded-ui-lg border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isEndSelected
           ? 'border-status-success bg-status-success-subtle ring-1 ring-status-success-border'
@@ -253,11 +328,10 @@
       >
         <div class="min-w-0">
           <p class="text-ui-xs font-semibold text-text-strong">
-            {optionsData?.endOption.label ?? "End Node"}
+            {endOption?.label ?? "End Node"}
           </p>
           <p class="mt-0.5 text-caption text-text-muted">
-            {optionsData?.endOption.description ??
-              "Terminate this workflow branch."}
+            {endOption?.description ?? "Terminate this workflow branch."}
           </p>
         </div>
         <Badge variant={BADGE_VARIANT.SUCCESS} size={BADGE_SIZE.XS}>End</Badge>
@@ -335,7 +409,7 @@
       </section>
     {/if}
 
-    {#if existingNodeOptions.length > 0}
+    {#if existingTargetOptions.length > 0}
       <section class="space-y-ui-2" aria-label="Connect existing node">
         <h3
           class="text-caption font-semibold tracking-wide text-text-subtle uppercase"
@@ -343,17 +417,16 @@
           Connect to Existing Node
         </h3>
         <div class="space-y-ui-1-5">
-          {#each existingNodeOptions as nodeOpt (nodeOpt.id)}
-            {@const isSelected = selectedId === nodeOpt.id}
-            {@const alreadyConnected = Boolean(
-              nodeOpt.alreadyConnectedByEvent[selectedEvent],
-            )}
+          {#each existingTargetOptions as nodeOpt (nodeOpt.optionId)}
+            {@const isSelected = selectedId === nodeOpt.optionId}
+            {@const alreadyConnected =
+              nodeOpt.connectedTriggerIds.includes(selectedTriggerId)}
             <button
               type="button"
-              data-testid="add-node-option-{nodeOpt.id}"
+              data-testid="add-node-option-{nodeOpt.optionId}"
               disabled={alreadyConnected}
               aria-pressed={isSelected}
-              onclick={() => (selectedId = nodeOpt.id)}
+              onclick={() => (selectedId = nodeOpt.optionId)}
               ondblclick={confirmSelected}
               class="flex w-full cursor-pointer items-center justify-between gap-ui-3 rounded-ui-lg border p-ui-2-5 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45 {isSelected
                 ? 'border-accent-primary bg-accent-subtle ring-1 ring-accent-primary/40'
@@ -361,23 +434,23 @@
             >
               <div class="min-w-0">
                 <p class="truncate text-ui-xs font-semibold text-text-strong">
-                  {nodeOpt.label}
+                  {nodeOpt.title}
                 </p>
                 <p class="mt-0.5 font-ui-mono text-2xs text-text-muted">
                   {alreadyConnected
-                    ? `Already connected on ${selectedEventInfo?.label || getWorkflowEventLabel(selectedEvent)}`
-                    : nodeOpt.nodeType}
+                    ? `Already connected on ${selectedTrigger?.label || getWorkflowEventLabel(selectedTriggerId)}`
+                    : nodeOpt.isEnd
+                      ? "end"
+                      : "step"}
                 </p>
               </div>
               <Badge
-                variant={nodeOpt.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END
+                variant={nodeOpt.isEnd
                   ? BADGE_VARIANT.SUCCESS
                   : BADGE_VARIANT.NEUTRAL}
                 size={BADGE_SIZE.XS}
               >
-                {nodeOpt.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END
-                  ? "End"
-                  : "Existing"}
+                {nodeOpt.isEnd ? "End" : "Existing"}
               </Badge>
             </button>
           {/each}

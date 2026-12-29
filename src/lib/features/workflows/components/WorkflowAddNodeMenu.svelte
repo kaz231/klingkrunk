@@ -1,20 +1,16 @@
 <script lang="ts">
-  import { ACTION_MENU_ALIGN, ActionMenu } from "$lib/ui";
-  import type { WorkflowGraphNodeType, WorkflowNodeEvent } from "../types.js";
+  import { ACTION_MENU_ALIGN, ActionMenu, type ActionMenuEntry } from "$lib/ui";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
-  import { buildNodeEventMenuItems } from "../workflowGraph.js";
 
   interface Props {
-    nodeKey: string;
-    nodeType: WorkflowGraphNodeType;
+    nodeId: string;
     nodeTitle: string;
     triggerTestId: string;
     menuTestId?: string;
   }
 
   let {
-    nodeKey,
-    nodeType,
+    nodeId,
     nodeTitle,
     triggerTestId,
     menuTestId = "workflow-node-event-menu",
@@ -22,11 +18,22 @@
 
   const ctx = getWorkflowFlowContext();
 
-  function handleSelectEvent(event: WorkflowNodeEvent): void {
-    ctx?.onOpenAddDialog?.({ sourceNodeKey: nodeKey, defaultEvent: event });
-  }
-
-  let items = $derived(buildNodeEventMenuItems(nodeType, handleSelectEvent));
+  let items = $derived.by<ActionMenuEntry[]>(() => {
+    if (!ctx?.graphService || !ctx?.graphInput) return [];
+    const result = ctx.graphService.resolveAddOptions(
+      ctx.graphInput,
+      nodeId,
+      {},
+      ctx.handlerContext,
+    );
+    if (!result.ok) return [];
+    return result.value.allowedTriggers.map((trigger) => ({
+      id: trigger.id,
+      label: trigger.label,
+      testId: `workflow-event-menu-item-${trigger.id}`,
+      onSelect: () => ctx.openAddOptions?.(nodeId, trigger.id),
+    }));
+  });
 </script>
 
 <ActionMenu

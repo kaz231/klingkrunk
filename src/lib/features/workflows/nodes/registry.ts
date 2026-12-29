@@ -7,10 +7,8 @@ import {
 import { endNodeHandler } from "./endNodeHandler.js";
 import { loopGroupNodeHandler } from "./loopGroupNodeHandler.js";
 import {
-  SELECTED_NODE_KIND,
   WORKFLOW_EDGE_TYPE,
   WORKFLOW_NODE_TYPE,
-  type SelectedNodeKind,
   type WorkflowEdgeType,
   type WorkflowNodeHandler,
   type WorkflowNodeType,
@@ -60,27 +58,6 @@ export function resolveWorkflowNodeHandlerType(
     return WORKFLOW_NODE_TYPE.END;
   }
   return WORKFLOW_NODE_TYPE.STEP;
-}
-
-/**
- * Maps a {@link SelectedNodeKind} to its registered node handler type, or `null`
- * for non-node selections such as edges.
- */
-export function resolveHandlerTypeForSelectedKind(
-  kind: SelectedNodeKind,
-): WorkflowNodeType | null {
-  switch (kind) {
-    case SELECTED_NODE_KIND.START:
-      return WORKFLOW_NODE_TYPE.START;
-    case SELECTED_NODE_KIND.STEP:
-      return WORKFLOW_NODE_TYPE.STEP;
-    case SELECTED_NODE_KIND.END:
-      return WORKFLOW_NODE_TYPE.END;
-    case SELECTED_NODE_KIND.LOOP_GROUP:
-      return WORKFLOW_NODE_TYPE.LOOP_GROUP;
-    default:
-      return null;
-  }
 }
 
 /**

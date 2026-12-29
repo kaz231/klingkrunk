@@ -18,20 +18,15 @@
     createFlowHoverState,
     FlowAutoFit,
   } from "$lib/ui";
-  import { workflowGraphRegistry } from "../nodes/index.js";
   import {
     getWorkflowFlowContext,
     setWorkflowFlowContext,
+    type WorkflowFlowGraphService,
   } from "../workflowFlowContext.js";
   import {
-    WORKFLOW_EDGE_TYPE,
-    WORKFLOW_NODE_TYPE,
-    type WorkflowGraph,
-  } from "../workflowGraph.js";
-
-  const NODE_TYPES: NodeTypes = workflowGraphRegistry.getNodeTypes();
-
-  const EDGE_TYPES: EdgeTypes = workflowGraphRegistry.getEdgeTypes();
+    getWorkflowGraphService,
+    type WorkflowCanvasGraph,
+  } from "../workflowGraphService.js";
 
   const FIT_VIEW_OPTIONS = {
     padding: 0.2,
@@ -39,7 +34,8 @@
   };
 
   interface Props {
-    graph?: WorkflowGraph;
+    graph?: WorkflowCanvasGraph;
+    graphService?: WorkflowFlowGraphService;
     flowKey?: string;
     loading?: boolean;
     hasLoadError?: boolean;
@@ -50,6 +46,7 @@
 
   let {
     graph = { nodes: [], edges: [] },
+    graphService: graphServiceProp,
     flowKey = "none:none",
     loading = false,
     hasLoadError = false,
@@ -61,9 +58,24 @@
   const parentCtx = getWorkflowFlowContext();
   const hoverState = createFlowHoverState();
 
+  let activeGraphService = $derived(
+    graphServiceProp ?? parentCtx?.graphService ?? getWorkflowGraphService(),
+  );
+  let nodeTypes: NodeTypes = $derived(activeGraphService.getNodeTypes());
+  let edgeTypes: EdgeTypes = $derived(activeGraphService.getEdgeTypes());
+
   setWorkflowFlowContext({
-    get selectedNodeId() {
-      return parentCtx?.selectedNodeId ?? null;
+    get graphService() {
+      return activeGraphService;
+    },
+    get graphInput() {
+      return parentCtx?.graphInput;
+    },
+    get handlerContext() {
+      return parentCtx?.handlerContext;
+    },
+    get selectedElementId() {
+      return parentCtx?.selectedElementId ?? null;
     },
     get hoveredNodeIds() {
       return hoverState.hoveredNodeIds;
@@ -71,22 +83,16 @@
     get hoveredEdgeIds() {
       return hoverState.hoveredEdgeIds;
     },
-    get edgeHandler() {
-      return workflowGraphRegistry.getEdgeHandler(WORKFLOW_EDGE_TYPE.EVENT);
+    selectElement(elementId) {
+      parentCtx?.selectElement?.(elementId);
     },
-    onSelectNode(nodeId) {
-      parentCtx?.onSelectNode?.(nodeId);
+    openAddOptions(sourceNodeId, defaultTriggerId) {
+      parentCtx?.openAddOptions?.(sourceNodeId, defaultTriggerId);
     },
-    onOpenAddDialog(target) {
-      parentCtx?.onOpenAddDialog?.(target);
-    },
-    onRequestRemoveEdge(edgeLocalKey) {
-      parentCtx?.onRequestRemoveEdge?.(edgeLocalKey);
-    },
-    onEdgeLabelPointerEnter(edgeId) {
+    enterEdgeLabel(edgeId) {
       hoverState.enterEdgeLabel(edgeId);
     },
-    onEdgeLabelPointerLeave(edgeId) {
+    leaveEdgeLabel(edgeId) {
       hoverState.leaveEdgeLabel(edgeId);
     },
   });
@@ -102,32 +108,38 @@
   });
 
   $effect.pre(() => {
-    flowNodes = graph.nodes.map(({ height, ...node }) =>
-      node.type === WORKFLOW_NODE_TYPE.LOOP_GROUP
+    const registry = activeGraphService.getRegistry();
+    flowNodes = graph.nodes.map(({ height, ...node }) => {
+      const isContainer =
+        registry.hasNodeHandler(node.type) &&
+        Boolean(registry.getNodeHandler(node.type).isContainer);
+      return isContainer
         ? { ...node, height, initialHeight: height }
-        : { ...node, initialHeight: height },
-    );
+        : { ...node, initialHeight: height };
+    });
   });
 
   $effect.pre(() => {
-    const selectedNodeId = parentCtx?.selectedNodeId ?? null;
+    const selectedElementId = parentCtx?.selectedElementId ?? null;
     const hoveredNodeIds = hoverState.hoveredNodeIds;
     const hoveredEdgeIds = hoverState.hoveredEdgeIds;
+    const highlightInput = parentCtx?.graphInput ?? {
+      nodes: graph.nodes as never[],
+      edges: graph.edges as never[],
+    };
+    const highlights = activeGraphService.resolveHighlights(
+      highlightInput,
+      {
+        selectedId: selectedElementId,
+        hoveredNodeIds,
+        hoveredEdgeIds,
+      },
+      parentCtx?.handlerContext,
+    );
+    const edgeHighlights = highlights.ok ? highlights.value.edges : null;
     flowEdges = graph.edges.map((edge) => {
-      const edgeHandler = workflowGraphRegistry.getEdgeHandler(
-        edge.type ?? WORKFLOW_EDGE_TYPE.EVENT,
-      );
-      const { isHighlighted } = edgeHandler.getHighlightState(
-        {
-          edgeId: edge.id,
-          sourceId: edge.source,
-          targetId: edge.target,
-          selectedId: selectedNodeId,
-          hoveredNodeIds,
-          hoveredEdgeIds,
-          data: edge.data,
-        },
-        {},
+      const isHighlighted = Boolean(
+        edgeHighlights?.get(edge.id)?.isHighlighted,
       );
       if (!isHighlighted) return edge;
       return {
@@ -185,8 +197,8 @@
       <SvelteFlow
         bind:nodes={flowNodes}
         bind:edges={flowEdges}
-        nodeTypes={NODE_TYPES}
-        edgeTypes={EDGE_TYPES}
+        {nodeTypes}
+        {edgeTypes}
         fitView
         fitViewOptions={FIT_VIEW_OPTIONS}
         minZoom={0.15}

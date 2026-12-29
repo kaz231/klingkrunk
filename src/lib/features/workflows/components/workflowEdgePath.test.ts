@@ -1,7 +1,7 @@
 import { Position } from "@xyflow/svelte";
 import { describe, expect, it } from "vitest";
+import type { WorkflowEventEdgeData } from "../edges/shared.js";
 import { WORKFLOW_NODE_EVENT } from "../types.js";
-import type { WorkflowEventEdgeData } from "../workflowGraph.js";
 import { computeWorkflowEdgePath } from "./workflowEdgePath.js";
 
 function makeEdgeData(

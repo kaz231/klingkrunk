@@ -8,12 +8,18 @@
     type ActionMenuEntry,
   } from "$lib/ui";
   import { eventEdgeService } from "../edges/eventEdgeService.js";
-  import type { WorkflowEventEdgeData } from "../edges/shared.js";
+  import type {
+    WorkflowEdgeHandler,
+    WorkflowEventEdgeData,
+    WorkflowEventEdgeRecord,
+  } from "../edges/shared.js";
+  import { WORKFLOW_EDGE_TYPE } from "../nodes/shared.js";
   import { WORKFLOW_NODE_EVENT } from "../types.js";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
 
   let {
     id,
+    type,
     source,
     target,
     sourceX,
@@ -27,22 +33,45 @@
   }: EdgeProps & { data?: WorkflowEventEdgeData } = $props();
 
   const ctx = getWorkflowFlowContext();
-  let edgeHandler = $derived(ctx?.edgeHandler ?? eventEdgeService);
+  let edgeHandler = $derived.by(() => {
+    const registry = ctx?.graphService?.getRegistry();
+    const edgeType = type ?? WORKFLOW_EDGE_TYPE.EVENT;
+    if (registry?.hasEdgeHandler(edgeType)) {
+      return registry.getEdgeHandler(
+        edgeType,
+      ) as WorkflowEdgeHandler<WorkflowEventEdgeRecord>;
+    }
+    return eventEdgeService;
+  });
 
-  let highlight = $derived(
-    edgeHandler.getHighlightState(
+  let highlight = $derived.by(() => {
+    const resolved =
+      ctx?.graphService && ctx?.graphInput
+        ? ctx.graphService.resolveEdgeHighlight(
+            ctx.graphInput,
+            id,
+            {
+              selectedId: ctx.selectedElementId,
+              hoveredNodeIds: ctx.hoveredNodeIds,
+              hoveredEdgeIds: ctx.hoveredEdgeIds,
+            },
+            ctx.handlerContext,
+          )
+        : null;
+    if (resolved?.ok) return resolved.value;
+    return edgeHandler.getHighlightState(
       {
         edgeId: id,
         sourceId: source,
         targetId: target,
-        selectedId: ctx?.selectedNodeId,
+        selectedId: ctx?.selectedElementId,
         hoveredNodeIds: ctx?.hoveredNodeIds,
         hoveredEdgeIds: ctx?.hoveredEdgeIds,
         data,
       },
-      {},
-    ),
-  );
+      ctx?.handlerContext ?? {},
+    );
+  });
 
   let routed = $derived(
     edgeHandler.routePath(
@@ -55,7 +84,7 @@
         targetPosition,
         data,
       },
-      {},
+      ctx?.handlerContext ?? {},
     ),
   );
   let path = $derived(routed.path);
@@ -68,12 +97,7 @@
   let menuItems = $derived<ActionMenuEntry[]>(
     data
       ? edgeHandler
-          .getActions(data, {
-            actions: {
-              onRemoveEdge: (edgeLocalKey) =>
-                ctx?.onRequestRemoveEdge?.(edgeLocalKey),
-            },
-          })
+          .getActions(data, ctx?.handlerContext ?? {})
           .map((action) => ({
             id: action.id,
             label: action.label,
@@ -82,13 +106,7 @@
                 ? ACTION_MENU_ITEM_VARIANT.DANGER
                 : ACTION_MENU_ITEM_VARIANT.DEFAULT,
             testId: action.testId,
-            onSelect: () =>
-              action.execute(data, {
-                actions: {
-                  onRemoveEdge: (edgeLocalKey) =>
-                    ctx?.onRequestRemoveEdge?.(edgeLocalKey),
-                },
-              }),
+            onSelect: () => action.execute(data, ctx?.handlerContext ?? {}),
           }))
       : [],
   );
@@ -140,8 +158,8 @@
       role="presentation"
       class="inline-flex"
       data-edge-label-id={id}
-      onpointerenter={() => ctx?.onEdgeLabelPointerEnter?.(id)}
-      onpointerleave={() => ctx?.onEdgeLabelPointerLeave?.(id)}
+      onpointerenter={() => ctx?.enterEdgeLabel?.(id)}
+      onpointerleave={() => ctx?.leaveEdgeLabel?.(id)}
     >
       <ActionMenu
         items={menuItems}
@@ -164,7 +182,7 @@
           "data-edge-incoming": highlight.isIncoming ? "true" : undefined,
           "data-edge-hovered": highlight.isHovered ? "true" : undefined,
         }}
-        onTriggerClick={() => ctx?.onSelectNode?.(id)}
+        onTriggerClick={() => ctx?.selectElement?.(id)}
         triggerClass="rounded-ui-full border px-ui-2 py-0.5 font-ui-mono text-2xs font-semibold shadow-sm hover:border-accent-hover hover:text-text-strong aria-expanded:border-accent-primary aria-expanded:bg-surface-elevated aria-expanded:text-text-strong aria-expanded:ring-1 aria-expanded:ring-accent-primary/40 {pillClass}"
       >
         {#snippet triggerContent()}

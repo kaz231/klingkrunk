@@ -39,11 +39,13 @@ import {
 } from "../types.js";
 import {
   describeWorkflowNode,
+  parseNodeCanvasId,
   resolveWorkflowLayout,
   WORKFLOW_NODE_TYPE,
   type LoopGroupNodeData,
   type LoopGroupPatch,
   type WorkflowNodeAction,
+  type WorkflowNodeCanvasBuildInput,
   type WorkflowNodeConfigPropsInput,
   type WorkflowNodeHandler,
   type WorkflowNodeHandlerContext,
@@ -324,7 +326,7 @@ export class LoopGroupNodeHandler implements WorkflowNodeHandler<
     input: GraphContainerReconcileInput<WorkflowLoopGroupDraft>,
     _context: WorkflowNodeHandlerContext = {},
   ): WorkflowLoopGroupDraft => {
-    const remainingKeys = input.remainingMemberIds;
+    const remainingKeys = input.remainingMemberIds.map(parseNodeCanvasId);
     if (remainingKeys.includes(input.containerData.entryNodeKey)) {
       return input.containerData;
     }
@@ -483,6 +485,14 @@ export class LoopGroupNodeHandler implements WorkflowNodeHandler<
     isValid: validationError === null,
     validationError,
   });
+
+  readonly toCanvasData = (
+    input: WorkflowNodeCanvasBuildInput<WorkflowLoopGroupDraft>,
+  ): LoopGroupNodeData =>
+    this.buildCanvasData(input.data, {
+      memberCount: input.memberCount,
+      validationError: input.validationError,
+    });
 
   readonly getConfigProps = ({
     data,

@@ -6,6 +6,7 @@ import {
   type GraphCapabilityCheck,
   type GraphNodeAddOptionsDescriptor,
   type GraphNodeAddOptionsInput,
+  type GraphNodeCreateOption,
   type GraphNodeMetadata,
   type GraphSize,
   type GraphValidationIssue,
@@ -23,6 +24,7 @@ import {
   WORKFLOW_EVENT_DESCRIPTORS,
 } from "../stepSchema.js";
 import {
+  buildStepAddOptions,
   isScriptStepType,
   isStepConfigValid,
   summarizeWorkflowStep,
@@ -48,6 +50,7 @@ import {
   type StepNodeData,
   type StepPatch,
   type WorkflowNodeAction,
+  type WorkflowNodeCanvasBuildInput,
   type WorkflowNodeConfigPropsInput,
   type WorkflowNodeHandler,
   type WorkflowNodeHandlerContext,
@@ -337,6 +340,21 @@ export class StepNodeHandler implements WorkflowNodeHandler<
 
   readonly canRemove = (): GraphCapabilityCheck => allowGraphCapability();
 
+  readonly getCreateOptions = (
+    context: WorkflowNodeHandlerContext = {},
+  ): readonly GraphNodeCreateOption<WorkflowGraphNodeDraft>[] =>
+    buildStepAddOptions({
+      project: context.project ?? null,
+      context: context.stepContext ?? {},
+      kind: "step",
+    }).map((opt) => ({
+      id: opt.id,
+      label: opt.label,
+      description: opt.description,
+      category: "step",
+      defaultData: this.createDefaultData(context, { stepType: opt.stepType }),
+    }));
+
   readonly getAddOptions = (
     input: GraphNodeAddOptionsInput<WorkflowGraphNodeDraft>,
     _context: WorkflowNodeHandlerContext = {},
@@ -442,6 +460,17 @@ export class StepNodeHandler implements WorkflowNodeHandler<
       validationError,
     };
   };
+
+  readonly toCanvasData = (
+    input: WorkflowNodeCanvasBuildInput<WorkflowGraphNodeDraft>,
+  ): StepNodeData =>
+    this.buildCanvasData(input.data, {
+      index: input.stepIndex,
+      badge: String(input.stepIndex + 1),
+      outgoingCount: input.outgoingCount,
+      validationError: input.validationError,
+      context: input.context,
+    });
 
   readonly getConfigProps = ({
     data,

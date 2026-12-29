@@ -143,39 +143,38 @@ export type {
   WorkflowEventEdgeRecord,
 } from "./edges/index.js";
 export type {
+  EndNodeData,
+  LoopGroupNodeData,
   LoopGroupPatch,
+  StartNodeData,
   StartNodePatch,
+  StepNodeData,
+  StepPatch,
+  WorkflowEdgeType,
+  WorkflowGraphLayout,
   WorkflowGraphRegistry,
+  WorkflowHandle,
   WorkflowNodeAction,
   WorkflowNodeActionCallbacks,
   WorkflowNodeConfigPropsInput,
   WorkflowNodeHandler,
   WorkflowNodeHandlerContext,
-} from "./nodes/index.js";
-export type {
-  AddBranchMode,
-  AddDialogEndOption,
-  AddDialogEventOption,
-  AddDialogExistingNodeOption,
-  AddOptionInput,
-  AddableOptionsResult,
-  ApplyAddOptionParams,
-  ApplyAddOptionResult,
-  EndNodeData,
-  LoopGroupNodeData,
-  SelectedNode,
-  SelectedNodeKind,
-  StartNodeData,
-  StepNodeData,
-  StepPatch,
-  WorkflowEdgeType,
-  WorkflowEventEdgeData,
-  WorkflowGraph,
-  WorkflowGraphEdge,
-  WorkflowGraphLayout,
-  WorkflowGraphNode,
-  WorkflowHandle,
   WorkflowNodeType,
-} from "./workflowGraph.js";
+} from "./nodes/index.js";
+export type { WorkflowEventEdgeData } from "./edges/index.js";
+export {
+  createWorkflowGraphService,
+  getWorkflowGraphService,
+} from "./workflowGraphService.js";
+export type {
+  WorkflowCanvasEdge,
+  WorkflowCanvasGraph,
+  WorkflowCanvasNode,
+  WorkflowGraphEdgeRemovalPlan,
+  WorkflowGraphInputDoc,
+  WorkflowGraphNodeRecord,
+  WorkflowGraphSelection,
+  WorkflowGraphService,
+} from "./workflowGraphService.js";
 export { default as ProjectWorkflowsView } from "./components/ProjectWorkflowsView.svelte";
 export { default as WorkflowListSidebar } from "./components/WorkflowListSidebar.svelte";

@@ -41,17 +41,6 @@ export const WORKFLOW_HANDLE = Object.freeze({
 export type WorkflowHandle =
   (typeof WORKFLOW_HANDLE)[keyof typeof WORKFLOW_HANDLE];
 
-export const SELECTED_NODE_KIND = Object.freeze({
-  START: "start",
-  STEP: "step",
-  END: "end",
-  LOOP_GROUP: "loop_group",
-  EDGE: "edge",
-} as const);
-
-export type SelectedNodeKind =
-  (typeof SELECTED_NODE_KIND)[keyof typeof SELECTED_NODE_KIND];
-
 export interface WorkflowGraphLayout {
   readonly mainX: number;
   readonly startY: number;
@@ -91,8 +80,16 @@ export const WORKFLOW_GRAPH_LAYOUT: Readonly<WorkflowGraphLayout> =
     loopInnerHorizontalGap: 108,
   });
 
+export const NODE_CANVAS_ID_PREFIX = "node:";
+
 export function nodeCanvasId(nodeKey: string): string {
-  return `node:${nodeKey}`;
+  return `${NODE_CANVAS_ID_PREFIX}${nodeKey}`;
+}
+
+export function parseNodeCanvasId(nodeId: string): string {
+  return nodeId.startsWith(NODE_CANVAS_ID_PREFIX)
+    ? nodeId.slice(NODE_CANVAS_ID_PREFIX.length)
+    : nodeId;
 }
 
 export function loopGroupCanvasId(groupKey: string): string {
@@ -207,6 +204,17 @@ export interface WorkflowNodeConfigPropsInput<TData = unknown> {
   readonly actions?: WorkflowNodeActionCallbacks;
 }
 
+export interface WorkflowNodeCanvasBuildInput<TData = unknown> {
+  readonly data: TData;
+  readonly form?: WorkflowFormLike | null;
+  readonly stepIndex: number;
+  readonly outgoingCount: number;
+  readonly incomingCount: number;
+  readonly memberCount: number;
+  readonly validationError: string | null;
+  readonly context?: WorkflowNodeHandlerContext;
+}
+
 export type WorkflowNodeAction<TData = unknown> = GraphAction<
   TData,
   WorkflowNodeHandlerContext
@@ -221,6 +229,9 @@ export interface WorkflowNodeHandler<
     data: TData,
     context: WorkflowNodeHandlerContext,
   ) => string;
+  readonly toCanvasData?: (
+    input: WorkflowNodeCanvasBuildInput<TData>,
+  ) => unknown;
   readonly getConfigProps?: (
     input: WorkflowNodeConfigPropsInput<TData>,
   ) => Record<string, unknown>;
