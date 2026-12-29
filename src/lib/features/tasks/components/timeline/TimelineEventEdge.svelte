@@ -5,7 +5,7 @@
     getSmoothStepPath,
     type EdgeProps,
   } from "@xyflow/svelte";
-  import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
+  import { BADGE_SIZE, BADGE_VARIANT, Badge, isFlowEdgeHovered } from "$lib/ui";
   import { GRAPH_EVENT, type TimelineStepLike } from "../../timeline.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
 
@@ -22,6 +22,8 @@
 
   let {
     id,
+    source,
+    target,
     interactionWidth,
     label,
     style,
@@ -63,42 +65,94 @@
   let prEventStep = $derived(
     (data?.prEventStep as TimelineStepLike | null | undefined) ?? null,
   );
+
+  let isHovered = $derived(
+    isFlowEdgeHovered({
+      edgeId: id,
+      sourceId: source,
+      targetId: target,
+      hoveredNodeIds: ctx.hoveredNodeIds,
+      hoveredEdgeIds: ctx.hoveredEdgeIds,
+    }),
+  );
+  let isLabelVisible = $derived(Boolean(eventLabel) && isHovered);
+  let resolvedBadgeVariant = $derived(
+    isHovered ? BADGE_VARIANT.ACCENT : badgeVariant,
+  );
+  let badgeClass = $derived(
+    isHovered
+      ? "border border-accent-primary shadow-sm ring-1 ring-accent-primary/40"
+      : "border border-border-default/80 bg-surface-base shadow-sm",
+  );
 </script>
 
-<BaseEdge {id} {path} {markerStart} {markerEnd} {interactionWidth} {style} />
+<g
+  data-testid="timeline-edge-path"
+  data-edge-id={id}
+  data-edge-source={source}
+  data-edge-target={target}
+  data-edge-event={eventName || undefined}
+  data-edge-highlighted={isHovered ? "true" : undefined}
+  data-edge-hovered={isHovered ? "true" : undefined}
+>
+  <BaseEdge {id} {path} {markerStart} {markerEnd} {interactionWidth} {style} />
+</g>
 
-{#if eventLabel}
+{#if isLabelVisible}
   <EdgeLabel x={labelX} y={labelY} transparent>
-    {#if prEventStep}
-      <button
-        type="button"
-        data-testid="timeline-edge-label"
-        data-edge-event={eventName}
-        onclick={(e: MouseEvent) => {
-          e.stopPropagation();
-          ctx.onSelectStep?.(prEventStep);
-        }}
-        class="cursor-pointer rounded-ui-full focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
-        title={prEventStep.title || eventLabel}
-      >
+    <span
+      role="presentation"
+      class="inline-flex"
+      data-edge-label-id={id}
+      onpointerenter={() => ctx.onEdgeLabelPointerEnter?.(id)}
+      onpointerleave={() => ctx.onEdgeLabelPointerLeave?.(id)}
+    >
+      {#if prEventStep}
+        <button
+          type="button"
+          data-testid="timeline-edge-label"
+          data-edge-event={eventName}
+          data-edge-source={source}
+          data-edge-target={target}
+          data-edge-highlighted={isHovered ? "true" : undefined}
+          data-edge-hovered={isHovered ? "true" : undefined}
+          onclick={(e: MouseEvent) => {
+            e.stopPropagation();
+            ctx.onSelectStep?.(prEventStep);
+          }}
+          class="cursor-pointer rounded-ui-full focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
+          title={prEventStep.title || eventLabel}
+        >
+          <Badge
+            variant={resolvedBadgeVariant}
+            size={BADGE_SIZE.XS}
+            class={badgeClass}
+          >
+            {eventLabel}
+          </Badge>
+        </button>
+      {:else}
         <Badge
-          variant={badgeVariant}
+          data-testid="timeline-edge-label"
+          data-edge-event={eventName}
+          data-edge-source={source}
+          data-edge-target={target}
+          data-edge-highlighted={isHovered ? "true" : undefined}
+          data-edge-hovered={isHovered ? "true" : undefined}
+          variant={resolvedBadgeVariant}
           size={BADGE_SIZE.XS}
-          class="border border-border-default/80 bg-surface-base shadow-sm"
+          class={badgeClass}
         >
           {eventLabel}
         </Badge>
-      </button>
-    {:else}
-      <Badge
-        data-testid="timeline-edge-label"
-        data-edge-event={eventName}
-        variant={badgeVariant}
-        size={BADGE_SIZE.XS}
-        class="border border-border-default/80 bg-surface-base shadow-sm"
-      >
-        {eventLabel}
-      </Badge>
-    {/if}
+      {/if}
+    </span>
   </EdgeLabel>
 {/if}
+
+<style>
+  g[data-edge-highlighted="true"] :global(.svelte-flow__edge-path) {
+    --xy-edge-stroke: var(--ui-accent-primary);
+    --xy-edge-stroke-width: 2.5;
+  }
+</style>

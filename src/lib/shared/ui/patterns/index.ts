@@ -23,6 +23,11 @@ export type {
 } from "./actionMenu.js";
 export { default as Dialog } from "./Dialog.svelte";
 export { default as FlowAutoFit } from "./FlowAutoFit.svelte";
+export { createFlowHoverState, isFlowEdgeHovered } from "./flowHover.svelte.js";
+export type {
+  FlowEdgeHoverCheckParams,
+  FlowHoverState,
+} from "./flowHover.svelte.js";
 export { default as MarkdownContent } from "./MarkdownContent.svelte";
 export { default as MultiStepDialog } from "./MultiStepDialog.svelte";
 export { default as ResizablePanel } from "./ResizablePanel.svelte";

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import {
     Background,
     BackgroundVariant,
@@ -10,8 +11,17 @@
     type NodeTypes,
   } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
-  import { Button, BUTTON_SIZE, BUTTON_VARIANT, FlowAutoFit } from "$lib/ui";
-  import { getWorkflowFlowContext } from "../workflowFlowContext.js";
+  import {
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    createFlowHoverState,
+    FlowAutoFit,
+  } from "$lib/ui";
+  import {
+    getWorkflowFlowContext,
+    setWorkflowFlowContext,
+  } from "../workflowFlowContext.js";
   import {
     WORKFLOW_EDGE_TYPE,
     WORKFLOW_NODE_TYPE,
@@ -60,11 +70,45 @@
     onCreateLoopGroup,
   }: Props = $props();
 
-  const ctx = getWorkflowFlowContext();
+  const parentCtx = getWorkflowFlowContext();
+  const hoverState = createFlowHoverState();
+
+  setWorkflowFlowContext({
+    get selectedNodeId() {
+      return parentCtx?.selectedNodeId ?? null;
+    },
+    get hoveredNodeIds() {
+      return hoverState.hoveredNodeIds;
+    },
+    get hoveredEdgeIds() {
+      return hoverState.hoveredEdgeIds;
+    },
+    onSelectNode(nodeId) {
+      parentCtx?.onSelectNode?.(nodeId);
+    },
+    onOpenAddDialog(target) {
+      parentCtx?.onOpenAddDialog?.(target);
+    },
+    onRequestRemoveEdge(edgeLocalKey) {
+      parentCtx?.onRequestRemoveEdge?.(edgeLocalKey);
+    },
+    onEdgeLabelPointerEnter(edgeId) {
+      hoverState.enterEdgeLabel(edgeId);
+    },
+    onEdgeLabelPointerLeave(edgeId) {
+      hoverState.leaveEdgeLabel(edgeId);
+    },
+  });
+
   let canvasEl = $state<HTMLElement | null>(null);
   let flowNodes = $state.raw<Node[]>([]);
   let flowEdges = $state.raw<Edge[]>([]);
   let nodeIdsKey = $derived(flowNodes.map((node) => node.id).join("|"));
+
+  $effect.pre(() => {
+    void flowKey;
+    untrack(() => hoverState.clear());
+  });
 
   $effect.pre(() => {
     flowNodes = graph.nodes.map(({ height, ...node }) =>
@@ -75,12 +119,17 @@
   });
 
   $effect.pre(() => {
-    const selectedNodeId = ctx?.selectedNodeId ?? null;
+    const selectedNodeId = parentCtx?.selectedNodeId ?? null;
+    const hoveredNodeIds = hoverState.hoveredNodeIds;
+    const hoveredEdgeIds = hoverState.hoveredEdgeIds;
     flowEdges = graph.edges.map((edge) => {
       const { isHighlighted } = resolveWorkflowEdgeHighlight({
         edgeId: edge.id,
+        sourceId: edge.source,
         targetId: edge.target,
         selectedNodeId,
+        hoveredNodeIds,
+        hoveredEdgeIds,
       });
       if (!isHighlighted) return edge;
       return {
@@ -154,6 +203,11 @@
         defaultMarkerColor={undefined}
         forceColorMode="dark"
         proOptions={{ hideAttribution: true }}
+        onnodepointerenter={({ node }) => hoverState.enterNode(node.id)}
+        onnodepointerleave={({ node }) => hoverState.leaveNode(node.id)}
+        onedgepointerenter={({ edge }) => hoverState.enterEdgePath(edge.id)}
+        onedgepointerleave={({ edge }) => hoverState.leaveEdgePath(edge.id)}
+        onpointerleave={() => hoverState.clear()}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1.5} />
         <Controls
@@ -227,5 +281,10 @@
   [data-testid="workflow-flow-canvas"] :global(.workflow-edge--highlighted) {
     --xy-edge-stroke: var(--ui-accent-primary);
     --xy-edge-stroke-width: 2.5;
+  }
+
+  [data-testid="workflow-flow-canvas"]
+    :global(.svelte-flow__node-workflow_loop_group) {
+    pointer-events: none;
   }
 </style>

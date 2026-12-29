@@ -234,9 +234,18 @@ test.describe("F13 — Script Failure Branches & Retry Limit", () => {
     const subStep = app.timeline.stepByKey("failure_workflow_step_1_step_1");
     await expect(entryStep).toBeVisible();
     await expect(subStep).toBeVisible();
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
+
+    await app.timeline.hoverStepByKey("failure_workflow_step_1_step_0");
     await expect(
       app.timeline.edgeLabels.filter({ hasText: "Failed" }),
     ).toHaveCount(1);
+    await expect(
+      app.timeline.edgeLabels.filter({ hasText: "Failed" }),
+    ).toBeVisible();
+
+    await app.timeline.clearCanvasHover();
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
 
     const parentBox = await app.timeline
       .stepByKey("workflow_step_1")

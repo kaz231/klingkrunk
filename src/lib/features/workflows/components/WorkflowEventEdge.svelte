@@ -15,6 +15,7 @@
 
   let {
     id,
+    source,
     target,
     sourceX,
     sourceY,
@@ -30,8 +31,11 @@
   let highlight = $derived(
     resolveWorkflowEdgeHighlight({
       edgeId: id,
+      sourceId: source,
       targetId: target,
       selectedNodeId: ctx?.selectedNodeId,
+      hoveredNodeIds: ctx?.hoveredNodeIds,
+      hoveredEdgeIds: ctx?.hoveredEdgeIds,
     }),
   );
 
@@ -105,17 +109,25 @@
 <g
   data-testid="workflow-edge-path"
   data-edge-id={id}
+  data-edge-source={source}
   data-edge-target={target}
   data-edge-highlighted={highlight.isHighlighted ? "true" : undefined}
   data-edge-selected={highlight.isSelected ? "true" : undefined}
   data-edge-incoming={highlight.isIncoming ? "true" : undefined}
+  data-edge-hovered={highlight.isHovered ? "true" : undefined}
 >
   <BaseEdge {id} {path} {markerEnd} />
 </g>
 
 {#if data}
   <EdgeLabel x={labelX} y={labelY} transparent>
-    <span class="inline-flex">
+    <span
+      role="presentation"
+      class="inline-flex"
+      data-edge-label-id={id}
+      onpointerenter={() => ctx?.onEdgeLabelPointerEnter?.(id)}
+      onpointerleave={() => ctx?.onEdgeLabelPointerLeave?.(id)}
+    >
       <ActionMenu
         items={menuItems}
         label="Actions for {eventLabel} edge"
@@ -135,6 +147,7 @@
           "data-edge-highlighted": highlight.isHighlighted ? "true" : undefined,
           "data-edge-selected": highlight.isSelected ? "true" : undefined,
           "data-edge-incoming": highlight.isIncoming ? "true" : undefined,
+          "data-edge-hovered": highlight.isHovered ? "true" : undefined,
         }}
         onTriggerClick={() => ctx?.onSelectNode?.(id)}
         triggerClass="rounded-ui-full border px-ui-2 py-0.5 font-ui-mono text-2xs font-semibold shadow-sm hover:border-accent-hover hover:text-text-strong aria-expanded:border-accent-primary aria-expanded:bg-accent-subtle aria-expanded:text-text-strong aria-expanded:ring-1 aria-expanded:ring-accent-primary/40 {pillClass}"

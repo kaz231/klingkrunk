@@ -20,6 +20,10 @@ export interface TimelineFlowContext {
   readonly prError: string | null;
   readonly archiving: boolean;
   readonly pendingApprovalsByRunId: Record<string, AgentApprovalEvent[]>;
+  readonly hoveredNodeIds?: ReadonlySet<string>;
+  readonly hoveredEdgeIds?: ReadonlySet<string>;
+  readonly onEdgeLabelPointerEnter?: (edgeId: string) => void;
+  readonly onEdgeLabelPointerLeave?: (edgeId: string) => void;
   readonly onSelectTask?: (task: Task | null | undefined) => void;
   readonly onSelectStep?: (step: TaskStep | TimelineStepLike) => void;
   readonly onReviewStep?: (step: TaskStep | TimelineStepLike) => void;
