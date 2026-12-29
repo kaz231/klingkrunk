@@ -7,6 +7,7 @@ import {
   type GraphContainerJoinInput,
   type GraphNodeAddOptionsDescriptor,
   type GraphNodeAddOptionsInput,
+  type GraphNodeCreateOption,
   type GraphNodeMetadata,
   type GraphSize,
   type GraphValidationIssue,
@@ -26,6 +27,7 @@ import {
   WORKFLOW_NODE_TYPE,
   type EndNodeData,
   type WorkflowNodeAction,
+  type WorkflowNodeCanvasBuildInput,
   type WorkflowNodeConfigPropsInput,
   type WorkflowNodeHandler,
   type WorkflowNodeHandlerContext,
@@ -186,6 +188,18 @@ export class EndNodeHandler implements WorkflowNodeHandler<
   ): GraphCapabilityCheck =>
     denyGraphCapability("End node cannot belong to a loop group.");
 
+  readonly getCreateOptions = (
+    context: WorkflowNodeHandlerContext = {},
+  ): readonly GraphNodeCreateOption<WorkflowGraphNodeDraft>[] => [
+    {
+      id: "end",
+      label: "End Node",
+      description: "Add a new terminal end node for this branch.",
+      category: "terminal",
+      defaultData: this.createDefaultData(context),
+    },
+  ];
+
   readonly getAddOptions = (
     _input: GraphNodeAddOptionsInput<WorkflowGraphNodeDraft>,
     _context: WorkflowNodeHandlerContext = {},
@@ -228,6 +242,14 @@ export class EndNodeHandler implements WorkflowNodeHandler<
     isValid: validationError === null,
     validationError,
   });
+
+  readonly toCanvasData = (
+    input: WorkflowNodeCanvasBuildInput<WorkflowGraphNodeDraft>,
+  ): EndNodeData =>
+    this.buildCanvasData(input.data, {
+      incomingCount: input.incomingCount,
+      validationError: input.validationError,
+    });
 
   readonly getConfigProps = ({
     data,

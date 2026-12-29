@@ -5,23 +5,21 @@ import WorkflowEventEdge from "../components/WorkflowEventEdge.svelte";
 import WorkflowLoopGroupNode from "../components/WorkflowLoopGroupNode.svelte";
 import WorkflowStartNode from "../components/WorkflowStartNode.svelte";
 import WorkflowStepNode from "../components/WorkflowStepNode.svelte";
-import { eventEdgeHandler } from "../edges/index.js";
-import { WORKFLOW_GRAPH_NODE_TYPE } from "../types.js";
 import {
   createWorkflowGraphRegistry,
   endNodeHandler,
   getWorkflowEdgeHandler,
   getWorkflowNodeHandler,
   loopGroupNodeHandler,
-  resolveHandlerTypeForSelectedKind,
   resolveWorkflowNodeHandlerType,
-  SELECTED_NODE_KIND,
   startNodeHandler,
   stepNodeHandler,
   WORKFLOW_EDGE_TYPE,
   WORKFLOW_NODE_TYPE,
   workflowGraphRegistry,
 } from "./index.js";
+import { eventEdgeHandler } from "../edges/index.js";
+import { WORKFLOW_GRAPH_NODE_TYPE } from "../types.js";
 
 describe("workflowGraphRegistry", () => {
   it("registers all four workflow node handlers and the event edge handler", () => {
@@ -69,7 +67,7 @@ describe("workflowGraphRegistry", () => {
     });
   });
 
-  it("resolves persisted node types and selected node kinds to handlers", () => {
+  it("resolves persisted node types to handlers", () => {
     expect(resolveWorkflowNodeHandlerType(WORKFLOW_GRAPH_NODE_TYPE.START)).toBe(
       WORKFLOW_NODE_TYPE.START,
     );
@@ -92,22 +90,6 @@ describe("workflowGraphRegistry", () => {
     expect(getWorkflowNodeHandler(WORKFLOW_GRAPH_NODE_TYPE.AI_AGENT)).toBe(
       stepNodeHandler,
     );
-
-    expect(resolveHandlerTypeForSelectedKind(SELECTED_NODE_KIND.START)).toBe(
-      WORKFLOW_NODE_TYPE.START,
-    );
-    expect(resolveHandlerTypeForSelectedKind(SELECTED_NODE_KIND.STEP)).toBe(
-      WORKFLOW_NODE_TYPE.STEP,
-    );
-    expect(resolveHandlerTypeForSelectedKind(SELECTED_NODE_KIND.END)).toBe(
-      WORKFLOW_NODE_TYPE.END,
-    );
-    expect(
-      resolveHandlerTypeForSelectedKind(SELECTED_NODE_KIND.LOOP_GROUP),
-    ).toBe(WORKFLOW_NODE_TYPE.LOOP_GROUP);
-    expect(
-      resolveHandlerTypeForSelectedKind(SELECTED_NODE_KIND.EDGE),
-    ).toBeNull();
   });
 
   it("creates isolated registry instances with all handlers registered", () => {

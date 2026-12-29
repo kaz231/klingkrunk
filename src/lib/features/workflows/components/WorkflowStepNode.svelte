@@ -16,7 +16,7 @@
 
   const ctx = getWorkflowFlowContext();
   let summary = $derived(data.summary);
-  let isSelected = $derived(ctx?.selectedNodeId === id);
+  let isSelected = $derived(ctx?.selectedElementId === id);
   let hasError = $derived(!summary.isValid || Boolean(data.validationError));
 </script>
 
@@ -74,12 +74,12 @@
   <div
     role="button"
     tabindex="0"
-    onclick={() => ctx?.onSelectNode?.(id)}
+    onclick={() => ctx?.selectElement?.(id)}
     onkeydown={(e) => {
       if (e.target !== e.currentTarget) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        ctx?.onSelectNode?.(id);
+        ctx?.selectElement?.(id);
       }
     }}
     class="group w-full cursor-pointer rounded-ui-xl border p-ui-3-5 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
@@ -119,8 +119,7 @@
           <span>{summary.typeLabel}</span>
         </Badge>
         <WorkflowAddNodeMenu
-          nodeKey={data.nodeKey}
-          nodeType={data.nodeType}
+          nodeId={id}
           nodeTitle={summary.title}
           triggerTestId="workflow-add-node-step"
         />

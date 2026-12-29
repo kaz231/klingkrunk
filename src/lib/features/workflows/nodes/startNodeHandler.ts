@@ -34,6 +34,7 @@ import {
   type StartNodeData,
   type StartNodePatch,
   type WorkflowNodeAction,
+  type WorkflowNodeCanvasBuildInput,
   type WorkflowNodeConfigPropsInput,
   type WorkflowNodeHandler,
   type WorkflowNodeHandlerContext,
@@ -252,6 +253,17 @@ export class StartNodeHandler implements WorkflowNodeHandler<
       validationError: validationError,
     };
   };
+
+  readonly toCanvasData = (
+    input: WorkflowNodeCanvasBuildInput<WorkflowGraphNodeDraft>,
+  ): StartNodeData =>
+    this.buildCanvasData(input.data, {
+      branchTemplate: String(input.form?.branchTemplate ?? "").trim(),
+      baseBranch: String(input.form?.baseBranch ?? "").trim(),
+      outgoingCount: input.outgoingCount,
+      validationError: input.validationError,
+      context: input.context,
+    });
 
   readonly getConfigProps = ({
     data,

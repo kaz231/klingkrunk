@@ -1,22 +1,36 @@
 import { getContext, setContext } from "svelte";
+import type { GraphInput, GraphService } from "$lib/shared/graph";
+import type { WorkflowNodeHandlerContext } from "./nodes/shared.js";
 import type {
-  WorkflowEdgeHandler,
-  WorkflowEventEdgeRecord,
-} from "./edges/shared.js";
-import type { WorkflowAddTarget } from "./types.js";
+  WorkflowGraphEdgeDraft,
+  WorkflowGraphNodeDraft,
+  WorkflowLoopGroupDraft,
+} from "./types.js";
 
 const WORKFLOW_FLOW_CONTEXT_KEY = Symbol("workflow-flow-context");
 
+export type WorkflowFlowGraphService = GraphService<
+  WorkflowGraphNodeDraft | WorkflowLoopGroupDraft,
+  WorkflowGraphEdgeDraft,
+  WorkflowNodeHandlerContext
+>;
+
+export type WorkflowFlowGraphInput = GraphInput<
+  WorkflowGraphNodeDraft | WorkflowLoopGroupDraft,
+  WorkflowGraphEdgeDraft
+>;
+
 export interface WorkflowFlowContext {
-  readonly selectedNodeId: string | null;
+  readonly graphService?: WorkflowFlowGraphService;
+  readonly graphInput?: WorkflowFlowGraphInput;
+  readonly handlerContext?: WorkflowNodeHandlerContext;
+  readonly selectedElementId: string | null;
   readonly hoveredNodeIds?: ReadonlySet<string>;
   readonly hoveredEdgeIds?: ReadonlySet<string>;
-  readonly edgeHandler?: WorkflowEdgeHandler<WorkflowEventEdgeRecord>;
-  onSelectNode?: (nodeId: string | null) => void;
-  onOpenAddDialog?: (target: WorkflowAddTarget) => void;
-  onRequestRemoveEdge?: (edgeLocalKey: number) => void;
-  onEdgeLabelPointerEnter?: (edgeId: string) => void;
-  onEdgeLabelPointerLeave?: (edgeId: string) => void;
+  selectElement?: (elementId: string | null) => void;
+  openAddOptions?: (sourceNodeId: string, defaultTriggerId?: string) => void;
+  enterEdgeLabel?: (edgeId: string) => void;
+  leaveEdgeLabel?: (edgeId: string) => void;
 }
 
 export function setWorkflowFlowContext(

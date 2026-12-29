@@ -306,10 +306,24 @@ export class EventEdgeService {
   readonly isEquivalent = (
     a: WorkflowEventEdgeRecord,
     b: WorkflowEventEdgeRecord,
-  ): boolean =>
-    a.sourceNodeKey === b.sourceNodeKey &&
-    a.event === b.event &&
-    a.targetNodeKey === b.targetNodeKey;
+  ): boolean => {
+    if (a.event !== b.event) return false;
+    if (
+      a.sourceNodeKey &&
+      b.sourceNodeKey &&
+      a.sourceNodeKey !== b.sourceNodeKey
+    ) {
+      return false;
+    }
+    if (
+      a.targetNodeKey &&
+      b.targetNodeKey &&
+      a.targetNodeKey !== b.targetNodeKey
+    ) {
+      return false;
+    }
+    return true;
+  };
 
   readonly getLayoutHints = (
     input: GraphEdgeLayoutHintsInput<WorkflowEventEdgeRecord>,
@@ -396,7 +410,14 @@ export class EventEdgeService {
       {},
       { sourceNodeKey, event, targetNodeKey },
     );
-    if (form.edges.some((edge) => this.isEquivalent(edge, candidate))) {
+    if (
+      form.edges.some(
+        (edge) =>
+          edge.sourceNodeKey === sourceNodeKey &&
+          edge.targetNodeKey === targetNodeKey &&
+          this.isEquivalent(edge, candidate),
+      )
+    ) {
       return form.edges;
     }
     return [...form.edges, candidate];

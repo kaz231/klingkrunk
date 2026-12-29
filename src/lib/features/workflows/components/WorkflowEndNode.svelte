@@ -12,7 +12,7 @@
   let { id, data }: Props = $props();
 
   const ctx = getWorkflowFlowContext();
-  let isSelected = $derived(ctx?.selectedNodeId === id);
+  let isSelected = $derived(ctx?.selectedElementId === id);
   let title = $derived(String(data.label ?? "").trim() || "End");
   let branchLabel = $derived(
     data.incomingCount === 0
@@ -37,12 +37,12 @@
   <div
     role="button"
     tabindex="0"
-    onclick={() => ctx?.onSelectNode?.(id)}
+    onclick={() => ctx?.selectElement?.(id)}
     onkeydown={(e) => {
       if (e.target !== e.currentTarget) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        ctx?.onSelectNode?.(id);
+        ctx?.selectElement?.(id);
       }
     }}
     class="group w-full cursor-pointer rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected

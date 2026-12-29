@@ -7,7 +7,7 @@
     WorkflowProjectLike,
     WorkflowStepContext,
   } from "../types.js";
-  import { getGraphNodeDisplayTitle } from "../workflowGraph.js";
+  import { getGraphNodeDisplayTitle } from "../nodes/index.js";
 
   interface Props {
     open?: boolean;

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { Position } from "@xyflow/svelte";
 import { tick } from "svelte";
+import type { WorkflowEventEdgeData } from "../edges/shared.js";
 import { WORKFLOW_NODE_EVENT } from "../types.js";
-import type { WorkflowEventEdgeData } from "../workflowGraph.js";
 
 const flowState = vi.hoisted(() => ({
   selectedNodeId: null as string | null,
@@ -92,7 +92,7 @@ function renderEdge(
 
 vi.mock("../workflowFlowContext.js", () => ({
   getWorkflowFlowContext: () => ({
-    get selectedNodeId() {
+    get selectedElementId() {
       return reactiveSelectedNodeId;
     },
     get hoveredNodeIds() {
@@ -101,16 +101,16 @@ vi.mock("../workflowFlowContext.js", () => ({
     get hoveredEdgeIds() {
       return reactiveHoveredEdgeIds;
     },
-    onSelectNode(nodeId: string | null) {
-      reactiveSelectedNodeId = nodeId;
-      flowState.onSelectNode(nodeId);
+    selectElement(elementId: string | null) {
+      reactiveSelectedNodeId = elementId;
+      flowState.onSelectNode(elementId);
     },
-    onEdgeLabelPointerEnter(edgeId: string) {
+    enterEdgeLabel(edgeId: string) {
       const next = new Set(reactiveHoveredEdgeIds);
       next.add(edgeId);
       reactiveHoveredEdgeIds = next;
     },
-    onEdgeLabelPointerLeave(edgeId: string) {
+    leaveEdgeLabel(edgeId: string) {
       const next = new Set(reactiveHoveredEdgeIds);
       next.delete(edgeId);
       reactiveHoveredEdgeIds = next;
