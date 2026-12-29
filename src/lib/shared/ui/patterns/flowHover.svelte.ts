@@ -1,13 +1,12 @@
 import { untrack } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
+import {
+  isFlowEdgeHovered,
+  type FlowEdgeHoverCheckParams,
+} from "../../utils/flowHover.js";
 
-export interface FlowEdgeHoverCheckParams {
-  edgeId: string;
-  sourceId?: string | null;
-  targetId: string;
-  hoveredNodeIds?: ReadonlySet<string> | null;
-  hoveredEdgeIds?: ReadonlySet<string> | null;
-}
+export { isFlowEdgeHovered };
+export type { FlowEdgeHoverCheckParams };
 
 export interface FlowHoverState {
   readonly hoveredNodeIds: ReadonlySet<string>;
@@ -19,22 +18,6 @@ export interface FlowHoverState {
   enterEdgeLabel: (edgeId: string) => void;
   leaveEdgeLabel: (edgeId: string) => void;
   clear: () => void;
-}
-
-/**
- * Returns true when an edge itself or either of its connected nodes is hovered.
- */
-export function isFlowEdgeHovered({
-  edgeId,
-  sourceId,
-  targetId,
-  hoveredNodeIds,
-  hoveredEdgeIds,
-}: FlowEdgeHoverCheckParams): boolean {
-  if (hoveredEdgeIds?.has(edgeId)) return true;
-  if (sourceId && hoveredNodeIds?.has(sourceId)) return true;
-  if (hoveredNodeIds?.has(targetId)) return true;
-  return false;
 }
 
 /**
