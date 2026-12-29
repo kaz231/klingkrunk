@@ -1,25 +1,23 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import {
     Background,
     BackgroundVariant,
     Controls,
-    SmoothStepEdge,
     SvelteFlow,
     type Edge,
-    type EdgeTypes,
     type Node,
-    type NodeTypes,
   } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
   import type { AgentApprovalEvent } from "$lib/features/approvals";
+  import type { GraphEdgeHighlightState, GraphSize } from "$lib/shared/graph";
   import {
     BADGE_SIZE,
     BADGE_VARIANT,
     Badge,
     createFlowHoverState,
     FlowAutoFit,
-    isFlowEdgeHovered,
   } from "$lib/ui";
   import {
     formatExactDate,
@@ -29,40 +27,18 @@
   import AgentApprovalDialog, {
     type AgentApprovalResolvePayload,
   } from "./timeline/AgentApprovalDialog.svelte";
-  import TimelineArchiveStep from "./timeline/TimelineArchiveStep.svelte";
-  import TimelineEndNode from "./timeline/TimelineEndNode.svelte";
-  import TimelineEventEdge from "./timeline/TimelineEventEdge.svelte";
-  import TimelineIssueUpdateNode from "./timeline/TimelineIssueUpdateNode.svelte";
   import { setTimelineFlowContext } from "./timeline/timelineFlowContext.js";
-  import TimelineLoopGroupNode from "./timeline/TimelineLoopGroupNode.svelte";
-  import TimelineSlackNode from "./timeline/TimelineSlackNode.svelte";
-  import TimelineStartNode from "./timeline/TimelineStartNode.svelte";
-  import TimelineStepCard from "./timeline/TimelineStepCard.svelte";
   import type { TimelineStepLike, TimelineTelemetryLike } from "../timeline.js";
   import {
     buildTimelineGraph,
-    TIMELINE_EDGE_TYPE,
     TIMELINE_FLOW_LAYOUT,
-    TIMELINE_NODE_TYPE,
+    timelineGraphService,
   } from "../timelineGraph.js";
   import type { PullRequestDetails, Task, TaskStep } from "../types.js";
 
-  const NODE_TYPES: NodeTypes = {
-    [TIMELINE_NODE_TYPE.START]: TimelineStartNode,
-    [TIMELINE_NODE_TYPE.STEP]: TimelineStepCard,
-    [TIMELINE_NODE_TYPE.SLACK_NOTIFICATION]: TimelineSlackNode,
-    [TIMELINE_NODE_TYPE.ISSUE_UPDATE]: TimelineIssueUpdateNode,
-    [TIMELINE_NODE_TYPE.LOOP_GROUP]: TimelineLoopGroupNode,
-    [TIMELINE_NODE_TYPE.END]: TimelineEndNode,
-    [TIMELINE_NODE_TYPE.ARCHIVE]: TimelineArchiveStep,
-  } as unknown as NodeTypes;
-
-  const EDGE_TYPES: EdgeTypes = {
-    [TIMELINE_EDGE_TYPE.SEQUENCE]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.EVENT]: TimelineEventEdge,
-    [TIMELINE_EDGE_TYPE.NOTIFICATION]: SmoothStepEdge,
-    [TIMELINE_EDGE_TYPE.ARCHIVE]: SmoothStepEdge,
-  } as unknown as EdgeTypes;
+  const nodeTypes = timelineGraphService.getNodeTypes();
+  const edgeTypes = timelineGraphService.getEdgeTypes();
+  const layoutConfig = TIMELINE_FLOW_LAYOUT;
 
   const FIT_VIEW_OPTIONS = {
     padding: 0.16,
@@ -167,7 +143,7 @@
       steps,
       telemetryByStep,
       prDetails,
-      layout: TIMELINE_FLOW_LAYOUT,
+      layout: layoutConfig,
     }),
   );
 
@@ -179,31 +155,59 @@
   let flowEdges = $state.raw<Edge[]>([]);
   let nodeIdsKey = $derived(flowNodes.map((node) => node.id).join("|"));
 
+  const EMPTY_EDGE_HIGHLIGHTS: ReadonlyMap<string, GraphEdgeHighlightState> =
+    new SvelteMap();
+
+  let nodeSizes = $derived.by(() => {
+    const sizes = new SvelteMap<string, GraphSize>();
+    for (const node of graph.nodes) {
+      sizes.set(node.id, { width: node.width, height: node.height });
+    }
+    return sizes;
+  });
+
+  let edgeHighlights = $derived.by(() => {
+    const result = timelineGraphService.resolveHighlights(
+      graph,
+      {
+        hoveredNodeIds: hoverState.hoveredNodeIds,
+        hoveredEdgeIds: hoverState.hoveredEdgeIds,
+      },
+      {
+        layout: layoutConfig,
+        task,
+        selectedStepKey,
+        isTaskSelected,
+      },
+    );
+    return result.ok ? result.value.edges : EMPTY_EDGE_HIGHLIGHTS;
+  });
+
   $effect.pre(() => {
     void task?.id;
     untrack(() => hoverState.clear());
   });
 
   $effect.pre(() => {
-    flowNodes = graph.nodes.map(({ height, ...node }) =>
-      node.type === TIMELINE_NODE_TYPE.LOOP_GROUP
-        ? { ...node, height, initialHeight: height }
-        : { ...node, initialHeight: height },
-    ) as unknown as Node[];
+    flowNodes = graph.nodes.map(({ height, parentId: _parentId, ...node }) => {
+      const size = nodeSizes.get(node.id);
+      const resolvedHeight = size?.height ?? height;
+      const resolvedWidth = size?.width ?? node.width;
+      return {
+        ...node,
+        width: resolvedWidth,
+        ...(node.isContainer ? { height: resolvedHeight } : {}),
+        initialHeight: resolvedHeight,
+      };
+    }) as unknown as Node[];
   });
 
   $effect.pre(() => {
-    const hoveredNodeIds = hoverState.hoveredNodeIds;
-    const hoveredEdgeIds = hoverState.hoveredEdgeIds;
+    const currentHighlights = edgeHighlights;
     flowEdges = graph.edges.map((edge) => {
-      const isHovered = isFlowEdgeHovered({
-        edgeId: edge.id,
-        sourceId: edge.source,
-        targetId: edge.target,
-        hoveredNodeIds,
-        hoveredEdgeIds,
-      });
-      if (!isHovered) return edge as unknown as Edge;
+      const isHighlighted =
+        currentHighlights.get(edge.id)?.isHighlighted ?? false;
+      if (!isHighlighted) return edge as unknown as Edge;
       return {
         ...(edge as unknown as Edge),
         zIndex: 1,
@@ -242,6 +246,24 @@
     },
     get archiving() {
       return archiving;
+    },
+    get graphService() {
+      return timelineGraphService;
+    },
+    get nodeTypes() {
+      return nodeTypes;
+    },
+    get edgeTypes() {
+      return edgeTypes;
+    },
+    get layoutConfig() {
+      return layoutConfig;
+    },
+    get nodeSizes() {
+      return nodeSizes;
+    },
+    get edgeHighlights() {
+      return edgeHighlights;
     },
     get hoveredNodeIds() {
       return hoverState.hoveredNodeIds;
@@ -364,8 +386,8 @@
       <SvelteFlow
         bind:nodes={flowNodes}
         bind:edges={flowEdges}
-        nodeTypes={NODE_TYPES}
-        edgeTypes={EDGE_TYPES}
+        {nodeTypes}
+        {edgeTypes}
         fitView
         fitViewOptions={FIT_VIEW_OPTIONS}
         minZoom={0.1}

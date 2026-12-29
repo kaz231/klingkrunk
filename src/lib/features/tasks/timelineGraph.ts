@@ -1,339 +1,102 @@
+import { isRecord } from "$lib/shared/guards.js";
+import type {
+  GraphEdgeInput,
+  GraphNodeInput,
+  GraphSize,
+} from "$lib/shared/graph";
+import {
+  ARCHIVE_NODE_ID,
+  computeSidekickBlockDimensions,
+  formatTimelineEdgeClass,
+  measureLoopGroupUnit,
+  normalizeLayoutConfig,
+  START_NODE_ID,
+  TIMELINE_EDGE_MARKER,
+  TIMELINE_EDGE_TYPE,
+  TIMELINE_FLOW_LAYOUT,
+  TIMELINE_GRAPH_LAYOUT,
+  TIMELINE_HANDLE,
+  TIMELINE_NODE_TYPE,
+  timelineGraphRegistry,
+  timelineGraphService,
+  type BuildTimelineGraphParams,
+  type BuildTimelineGraphResult,
+  type LayoutTimelineGraphOptions,
+  type TimelineArchiveNodeData,
+  type TimelineEdgeData,
+  type TimelineEdgeType,
+  type TimelineEndNodeData,
+  type TimelineGraphContext,
+  type TimelineGraphEdge,
+  type TimelineGraphLayout,
+  type TimelineGraphNode,
+  type TimelineGraphResult,
+  type TimelineHandle,
+  type TimelineLoopGroupNodeData,
+  type TimelineNodeData,
+  type TimelineNodeType,
+  type TimelineSidekickNodeData,
+  type TimelineStartNodeData,
+  type TimelineStepNodeData,
+} from "./graph/index.js";
 import { STEP_STATUS } from "./stepStatus.js";
 import {
   deriveTimelineModel,
   formatWorkflowNodeEventLabel,
   GRAPH_EVENT,
+  STEP_TYPE_CREATE_PR,
   type TimelineGraphNodeRun,
   type TimelineLoopGroupRun,
   type TimelineModel,
   type TimelineReachedEndNode,
   type TimelineStepLike,
-  type TimelineTelemetryLike,
   type TimelineUnifiedWorkflowModel,
 } from "./timeline.js";
 import type { Task } from "./types.js";
 
-export const START_NODE_ID = "task_start";
-export const ARCHIVE_NODE_ID = "archive_step";
+export {
+  ARCHIVE_NODE_ID,
+  START_NODE_ID,
+  TIMELINE_EDGE_MARKER,
+  TIMELINE_EDGE_TYPE,
+  TIMELINE_FLOW_LAYOUT,
+  TIMELINE_GRAPH_LAYOUT,
+  TIMELINE_HANDLE,
+  TIMELINE_NODE_TYPE,
+  timelineGraphRegistry,
+  timelineGraphService,
+};
+export type {
+  BuildTimelineGraphParams,
+  BuildTimelineGraphResult,
+  LayoutTimelineGraphOptions,
+  TimelineEdgeData,
+  TimelineEdgeType,
+  TimelineGraphBounds,
+  TimelineGraphContext,
+  TimelineGraphEdge,
+  TimelineGraphLayout,
+  TimelineGraphNode,
+  TimelineGraphResult,
+  TimelineHandle,
+  TimelineNodeData,
+  TimelineNodeType,
+} from "./graph/index.js";
 
-export const TIMELINE_NODE_TYPE = Object.freeze({
-  START: "task_start",
-  STEP: "timeline_step",
-  SLACK_NOTIFICATION: "slack_notification",
-  ISSUE_UPDATE: "issue_update",
-  LOOP_GROUP: "loop_group",
-  END: "workflow_end",
-  ARCHIVE: "archive_step",
-} as const);
+type TimelineRawNode = GraphNodeInput<TimelineNodeData>;
+type TimelineRawEdge = GraphEdgeInput<TimelineEdgeData>;
 
-export type TimelineNodeType =
-  (typeof TIMELINE_NODE_TYPE)[keyof typeof TIMELINE_NODE_TYPE];
-
-export const TIMELINE_EDGE_TYPE = Object.freeze({
-  SEQUENCE: "sequence",
-  EVENT: "event",
-  NOTIFICATION: "notification",
-  ARCHIVE: "archive",
-} as const);
-
-export type TimelineEdgeType =
-  (typeof TIMELINE_EDGE_TYPE)[keyof typeof TIMELINE_EDGE_TYPE];
-
-export const TIMELINE_HANDLE = Object.freeze({
-  TOP: "top",
-  BOTTOM: "bottom",
-  LEFT: "left",
-  RIGHT: "right",
-} as const);
-
-export type TimelineHandle =
-  (typeof TIMELINE_HANDLE)[keyof typeof TIMELINE_HANDLE];
-
-export const TIMELINE_EDGE_MARKER = Object.freeze({
-  type: "arrowclosed" as const,
-  width: 16,
-  height: 16,
-});
-
-export interface TimelineGraphLayout {
-  mainX: number;
-  startY: number;
-  startWidth: number;
-  startHeight: number;
-  stepWidth: number;
-  stepHeight: number;
-  prStepExtraHeight: number;
-  verticalGap: number;
-  horizontalGap: number;
-  notifyWidth: number;
-  notifyHeight: number;
-  branchHorizontalGap: number;
-  branchVerticalGap: number;
-  loopHeaderHeight: number;
-  loopPaddingX: number;
-  loopPaddingTop: number;
-  loopPaddingBottom: number;
-  loopStepGapY: number;
-  loopIterGapX: number;
-  loopEmptyBodyHeight: number;
-  endWidth: number;
-  endHeight: number;
-  archiveWidth: number;
-  archiveHeight: number;
+function getNodeLayoutSize(
+  type: TimelineNodeType,
+  data: TimelineNodeData,
+  context: TimelineGraphContext,
+): GraphSize {
+  return timelineGraphRegistry
+    .getNodeHandler(type)
+    .getLayoutSize(data, context);
 }
 
-export const TIMELINE_GRAPH_LAYOUT: Readonly<TimelineGraphLayout> =
-  Object.freeze({
-    mainX: 0,
-    startY: 0,
-    startWidth: 360,
-    startHeight: 88,
-    stepWidth: 360,
-    stepHeight: 120,
-    prStepExtraHeight: 0,
-    verticalGap: 64,
-    horizontalGap: 64,
-    notifyWidth: 300,
-    notifyHeight: 64,
-    branchHorizontalGap: 48,
-    branchVerticalGap: 40,
-    loopHeaderHeight: 52,
-    loopPaddingX: 24,
-    loopPaddingTop: 20,
-    loopPaddingBottom: 24,
-    loopStepGapY: 56,
-    loopIterGapX: 72,
-    loopEmptyBodyHeight: 64,
-    endWidth: 260,
-    endHeight: 76,
-    archiveWidth: 360,
-    archiveHeight: 104,
-  });
-
-export const TIMELINE_FLOW_LAYOUT: Readonly<TimelineGraphLayout> =
-  Object.freeze({
-    mainX: 0,
-    startY: 0,
-    startWidth: 540,
-    startHeight: 96,
-    stepWidth: 540,
-    stepHeight: 148,
-    prStepExtraHeight: 96,
-    verticalGap: 68,
-    horizontalGap: 72,
-    notifyWidth: 360,
-    notifyHeight: 72,
-    branchHorizontalGap: 56,
-    branchVerticalGap: 36,
-    loopHeaderHeight: 56,
-    loopPaddingX: 28,
-    loopPaddingTop: 24,
-    loopPaddingBottom: 28,
-    loopStepGapY: 64,
-    loopIterGapX: 88,
-    loopEmptyBodyHeight: 72,
-    endWidth: 300,
-    endHeight: 84,
-    archiveWidth: 540,
-    archiveHeight: 112,
-  });
-
-export interface TimelineGraphNode {
-  id: string;
-  type: TimelineNodeType;
-  position: { x: number; y: number };
-  width: number;
-  height: number;
-  zIndex?: number;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  data: Record<string, any>;
-}
-
-export interface TimelineGraphEdge {
-  id: string;
-  source: string;
-  target: string;
-  sourceHandle: TimelineHandle;
-  targetHandle: TimelineHandle;
-  type: TimelineEdgeType;
-  label?: string;
-  animated: boolean;
-  markerEnd: { type: "arrowclosed"; width: number; height: number };
-  class: string;
-  data: Record<string, unknown>;
-}
-
-export interface TimelineGraphBounds {
-  width: number;
-  height: number;
-}
-
-export interface TimelineGraphResult {
-  nodes: TimelineGraphNode[];
-  edges: TimelineGraphEdge[];
-  bounds: TimelineGraphBounds;
-}
-
-export interface BuildTimelineGraphResult extends TimelineGraphResult {
-  model: TimelineModel;
-}
-
-export interface LayoutTimelineGraphOptions {
-  task?: Task | Record<string, unknown> | null;
-  telemetryByStep?: Record<
-    string,
-    TimelineTelemetryLike | null | undefined
-  > | null;
-  layout?: Partial<TimelineGraphLayout> | null;
-}
-
-export interface BuildTimelineGraphParams {
-  task?: Task | Record<string, unknown> | null;
-  steps?: TimelineStepLike[] | null;
-  telemetryByStep?: Record<
-    string,
-    TimelineTelemetryLike | null | undefined
-  > | null;
-  prDetails?: { state?: string | null } | null;
-  layout?: Partial<TimelineGraphLayout> | null;
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function isRecord(value: unknown): value is Record<string, any> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function finiteNumberOr(
-  value: unknown,
-  fallback: number,
-  { min = -Infinity }: { min?: number } = {},
-): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= min
-    ? value
-    : fallback;
-}
-
-function normalizeLayoutConfig(
-  overrides: Partial<TimelineGraphLayout> | null | undefined,
-): TimelineGraphLayout {
-  if (!isRecord(overrides)) return TIMELINE_GRAPH_LAYOUT;
-  return {
-    mainX: finiteNumberOr(overrides.mainX, TIMELINE_GRAPH_LAYOUT.mainX),
-    startY: finiteNumberOr(overrides.startY, TIMELINE_GRAPH_LAYOUT.startY),
-    startWidth: finiteNumberOr(
-      overrides.startWidth,
-      TIMELINE_GRAPH_LAYOUT.startWidth,
-      { min: 1 },
-    ),
-    startHeight: finiteNumberOr(
-      overrides.startHeight,
-      TIMELINE_GRAPH_LAYOUT.startHeight,
-      { min: 1 },
-    ),
-    stepWidth: finiteNumberOr(
-      overrides.stepWidth,
-      TIMELINE_GRAPH_LAYOUT.stepWidth,
-      { min: 1 },
-    ),
-    stepHeight: finiteNumberOr(
-      overrides.stepHeight,
-      TIMELINE_GRAPH_LAYOUT.stepHeight,
-      { min: 1 },
-    ),
-    prStepExtraHeight: finiteNumberOr(
-      overrides.prStepExtraHeight,
-      TIMELINE_GRAPH_LAYOUT.prStepExtraHeight,
-      { min: 0 },
-    ),
-    verticalGap: finiteNumberOr(
-      overrides.verticalGap,
-      TIMELINE_GRAPH_LAYOUT.verticalGap,
-      { min: 0 },
-    ),
-    horizontalGap: finiteNumberOr(
-      overrides.horizontalGap,
-      TIMELINE_GRAPH_LAYOUT.horizontalGap,
-      { min: 0 },
-    ),
-    notifyWidth: finiteNumberOr(
-      overrides.notifyWidth,
-      TIMELINE_GRAPH_LAYOUT.notifyWidth,
-      { min: 1 },
-    ),
-    notifyHeight: finiteNumberOr(
-      overrides.notifyHeight,
-      TIMELINE_GRAPH_LAYOUT.notifyHeight,
-      { min: 1 },
-    ),
-    branchHorizontalGap: finiteNumberOr(
-      overrides.branchHorizontalGap,
-      TIMELINE_GRAPH_LAYOUT.branchHorizontalGap,
-      { min: 0 },
-    ),
-    branchVerticalGap: finiteNumberOr(
-      overrides.branchVerticalGap,
-      TIMELINE_GRAPH_LAYOUT.branchVerticalGap,
-      { min: 0 },
-    ),
-    loopHeaderHeight: finiteNumberOr(
-      overrides.loopHeaderHeight,
-      TIMELINE_GRAPH_LAYOUT.loopHeaderHeight,
-      { min: 1 },
-    ),
-    loopPaddingX: finiteNumberOr(
-      overrides.loopPaddingX,
-      TIMELINE_GRAPH_LAYOUT.loopPaddingX,
-      { min: 0 },
-    ),
-    loopPaddingTop: finiteNumberOr(
-      overrides.loopPaddingTop,
-      TIMELINE_GRAPH_LAYOUT.loopPaddingTop,
-      { min: 0 },
-    ),
-    loopPaddingBottom: finiteNumberOr(
-      overrides.loopPaddingBottom,
-      TIMELINE_GRAPH_LAYOUT.loopPaddingBottom,
-      { min: 0 },
-    ),
-    loopStepGapY: finiteNumberOr(
-      overrides.loopStepGapY,
-      TIMELINE_GRAPH_LAYOUT.loopStepGapY,
-      { min: 0 },
-    ),
-    loopIterGapX: finiteNumberOr(
-      overrides.loopIterGapX,
-      TIMELINE_GRAPH_LAYOUT.loopIterGapX,
-      { min: 0 },
-    ),
-    loopEmptyBodyHeight: finiteNumberOr(
-      overrides.loopEmptyBodyHeight,
-      TIMELINE_GRAPH_LAYOUT.loopEmptyBodyHeight,
-      { min: 1 },
-    ),
-    endWidth: finiteNumberOr(
-      overrides.endWidth,
-      TIMELINE_GRAPH_LAYOUT.endWidth,
-      { min: 1 },
-    ),
-    endHeight: finiteNumberOr(
-      overrides.endHeight,
-      TIMELINE_GRAPH_LAYOUT.endHeight,
-      { min: 1 },
-    ),
-    archiveWidth: finiteNumberOr(
-      overrides.archiveWidth,
-      TIMELINE_GRAPH_LAYOUT.archiveWidth,
-      { min: 1 },
-    ),
-    archiveHeight: finiteNumberOr(
-      overrides.archiveHeight,
-      TIMELINE_GRAPH_LAYOUT.archiveHeight,
-      { min: 1 },
-    ),
-  };
-}
-
-function reserveNodeId(
+function reserveUniqueId(
   rawId: unknown,
   fallbackId: string,
   usedIds: Set<string>,
@@ -350,7 +113,7 @@ function reserveNodeId(
   return candidate;
 }
 
-function createEdge({
+function createRawEdge({
   source,
   target,
   type,
@@ -359,6 +122,7 @@ function createEdge({
   label,
   animated = false,
   data = {},
+  usedEdgeIds,
 }: {
   source: string;
   target: string;
@@ -367,54 +131,59 @@ function createEdge({
   targetHandle?: TimelineHandle;
   label?: string;
   animated?: boolean;
-  data?: Record<string, unknown>;
-}): TimelineGraphEdge {
-  const isHorizontalDefault = type === TIMELINE_EDGE_TYPE.NOTIFICATION;
-  const resolvedSourceHandle =
-    sourceHandle ??
-    (isHorizontalDefault ? TIMELINE_HANDLE.RIGHT : TIMELINE_HANDLE.BOTTOM);
-  const resolvedTargetHandle =
-    targetHandle ??
-    (isHorizontalDefault ? TIMELINE_HANDLE.LEFT : TIMELINE_HANDLE.TOP);
-  const eventSuffix =
-    typeof data.event === "string" && data.event
-      ? ` timeline-edge--event-${data.event}`
+  data?: TimelineEdgeData;
+  usedEdgeIds: Set<string>;
+}): TimelineRawEdge {
+  const eventSegment =
+    isRecord(data) && typeof data.event === "string" && data.event
+      ? `${data.event}:`
       : "";
+  const rawId = `edge:${type}:${eventSegment}${source}->${target}`;
+  const id = reserveUniqueId(rawId, rawId, usedEdgeIds);
 
   return {
-    id: `edge:${type}:${typeof data.event === "string" ? `${data.event}:` : ""}${source}->${target}`,
+    id,
     source,
     target,
-    sourceHandle: resolvedSourceHandle,
-    targetHandle: resolvedTargetHandle,
+    ...(sourceHandle ? { sourceHandle } : {}),
+    ...(targetHandle ? { targetHandle } : {}),
     type,
     ...(label ? { label } : {}),
     animated,
-    markerEnd: { ...TIMELINE_EDGE_MARKER },
-    class: `timeline-edge timeline-edge--${type}${eventSuffix}`,
+    class: formatTimelineEdgeClass(type, data),
     data,
   };
 }
 
-function computeGraphBounds(nodes: TimelineGraphNode[]): TimelineGraphBounds {
-  if (nodes.length === 0) return { width: 0, height: 0 };
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const node of nodes) {
-    minX = Math.min(minX, node.position.x);
-    minY = Math.min(minY, node.position.y);
-    maxX = Math.max(maxX, node.position.x + node.width);
-    maxY = Math.max(maxY, node.position.y + node.height);
+function finalizeTimelineGraph(
+  nodes: TimelineRawNode[],
+  edges: TimelineRawEdge[],
+  context: TimelineGraphContext,
+): TimelineGraphResult {
+  const built = timelineGraphService.buildGraph(
+    { nodes, edges },
+    { preservePositions: true },
+    context,
+  );
+  if (!built.ok) {
+    throw new Error(`Failed to build timeline graph: ${built.error.message}`);
   }
+
   return {
-    width: Math.max(0, maxX - minX),
-    height: Math.max(0, maxY - minY),
+    nodes: built.value.nodes.map(
+      (node) => node as unknown as TimelineGraphNode,
+    ),
+    edges: built.value.edges.map((edge) => ({
+      ...edge,
+      markerEnd: { ...TIMELINE_EDGE_MARKER },
+    })) as unknown as TimelineGraphEdge[],
+    bounds: built.value.bounds,
   };
 }
 
-function buildStartNodeData(task: Task | Record<string, unknown>) {
+function buildStartNodeData(
+  task: Task | Record<string, unknown>,
+): TimelineStartNodeData {
   const rec = task as Record<string, unknown>;
   return {
     task,
@@ -426,21 +195,6 @@ function buildStartNodeData(task: Task | Record<string, unknown>) {
   };
 }
 
-function computeSidekickBlockDimensions(
-  slackStep: TimelineStepLike | null | undefined,
-  issueUpdateStep: TimelineStepLike | null | undefined,
-  layout: TimelineGraphLayout,
-): { hasSidekick: boolean; totalHeight: number } {
-  const count =
-    (isRecord(slackStep) ? 1 : 0) + (isRecord(issueUpdateStep) ? 1 : 0);
-  if (count === 0) return { hasSidekick: false, totalHeight: 0 };
-  return {
-    hasSidekick: true,
-    totalHeight:
-      count * layout.notifyHeight + (count - 1) * layout.branchVerticalGap,
-  };
-}
-
 function appendSidekickNodesAndEdges({
   parentNodeId,
   parentX,
@@ -449,7 +203,9 @@ function appendSidekickNodesAndEdges({
   slackStep,
   issueUpdateStep,
   layout,
-  usedIds,
+  context,
+  usedNodeIds,
+  usedEdgeIds,
   nodes,
   edges,
 }: {
@@ -460,68 +216,75 @@ function appendSidekickNodesAndEdges({
   slackStep: TimelineStepLike | null | undefined;
   issueUpdateStep: TimelineStepLike | null | undefined;
   layout: TimelineGraphLayout;
-  usedIds: Set<string>;
-  nodes: TimelineGraphNode[];
-  edges: TimelineGraphEdge[];
+  context: TimelineGraphContext;
+  usedNodeIds: Set<string>;
+  usedEdgeIds: Set<string>;
+  nodes: TimelineRawNode[];
+  edges: TimelineRawEdge[];
 }): void {
   const sideStartX = parentX + stepWidth + layout.horizontalGap;
   let sideCursorY = parentY;
 
   if (isRecord(slackStep)) {
-    const notifyNodeId = reserveNodeId(
+    const notifyNodeId = reserveUniqueId(
       slackStep.step_key,
       `${parentNodeId}_notify`,
-      usedIds,
+      usedNodeIds,
+    );
+    const data: TimelineSidekickNodeData = {
+      step: slackStep,
+      stepKey: notifyNodeId,
+      parentStepKey: parentNodeId,
+    };
+    const size = getNodeLayoutSize(
+      TIMELINE_NODE_TYPE.SLACK_NOTIFICATION,
+      data,
+      context,
     );
     nodes.push({
       id: notifyNodeId,
       type: TIMELINE_NODE_TYPE.SLACK_NOTIFICATION,
       position: { x: sideStartX, y: sideCursorY },
-      width: layout.notifyWidth,
-      height: layout.notifyHeight,
       zIndex: 2,
-      data: {
-        step: slackStep,
-        stepKey: notifyNodeId,
-        parentStepKey: parentNodeId,
-      },
+      data,
     });
     edges.push(
-      createEdge({
+      createRawEdge({
         source: parentNodeId,
         target: notifyNodeId,
         type: TIMELINE_EDGE_TYPE.NOTIFICATION,
         animated: slackStep.status === STEP_STATUS.IN_PROGRESS,
+        usedEdgeIds,
       }),
     );
-    sideCursorY += layout.notifyHeight + layout.branchVerticalGap;
+    sideCursorY += size.height + layout.branchVerticalGap;
   }
 
   if (isRecord(issueUpdateStep)) {
-    const issueUpdateNodeId = reserveNodeId(
+    const issueUpdateNodeId = reserveUniqueId(
       issueUpdateStep.step_key,
       `${parentNodeId}_issue_update`,
-      usedIds,
+      usedNodeIds,
     );
+    const data: TimelineSidekickNodeData = {
+      step: issueUpdateStep,
+      stepKey: issueUpdateNodeId,
+      parentStepKey: parentNodeId,
+    };
     nodes.push({
       id: issueUpdateNodeId,
       type: TIMELINE_NODE_TYPE.ISSUE_UPDATE,
       position: { x: sideStartX, y: sideCursorY },
-      width: layout.notifyWidth,
-      height: layout.notifyHeight,
       zIndex: 2,
-      data: {
-        step: issueUpdateStep,
-        stepKey: issueUpdateNodeId,
-        parentStepKey: parentNodeId,
-      },
+      data,
     });
     edges.push(
-      createEdge({
+      createRawEdge({
         source: parentNodeId,
         target: issueUpdateNodeId,
         type: TIMELINE_EDGE_TYPE.NOTIFICATION,
         animated: issueUpdateStep.status === STEP_STATUS.IN_PROGRESS,
+        usedEdgeIds,
       }),
     );
   }
@@ -551,117 +314,42 @@ interface UnifiedLayoutUnit {
   };
 }
 
-function measureLoopGroupUnit(
-  loopGroup: TimelineLoopGroupRun,
-  task: Task | Record<string, unknown> | null,
-  layout: TimelineGraphLayout,
-): {
-  width: number;
-  height: number;
-  iterWidths: number[];
-  iterHeights: number[];
-  runDimensions: Map<
-    string,
-    { width: number; height: number; sidekickHeight: number }
-  >;
-} {
-  const runDimensions = new Map<
-    string,
-    { width: number; height: number; sidekickHeight: number }
-  >();
-  if (loopGroup.iterations.length === 0) {
-    return {
-      width: layout.stepWidth,
-      height: layout.loopHeaderHeight + layout.loopEmptyBodyHeight,
-      iterWidths: [],
-      iterHeights: [],
-      runDimensions,
-    };
-  }
-
-  const iterWidths: number[] = [];
-  const iterHeights: number[] = [];
-
-  for (const iter of loopGroup.iterations) {
-    let colWidth = layout.stepWidth;
-    let colHeight = 0;
-
-    for (let i = 0; i < iter.runs.length; i += 1) {
-      const run = iter.runs[i];
-      const isPrStep = run.step.step_type === "create_pull_request";
-      const baseHeight =
-        layout.stepHeight +
-        (isPrStep && isRecord(task) && task.pr_url
-          ? layout.prStepExtraHeight
-          : 0);
-      const sidekick = computeSidekickBlockDimensions(
-        run.slackNotifyStep,
-        run.issueUpdateStep,
-        layout,
-      );
-      const rowHeight = Math.max(baseHeight, sidekick.totalHeight);
-      const rowWidth = sidekick.hasSidekick
-        ? layout.stepWidth + layout.horizontalGap + layout.notifyWidth
-        : layout.stepWidth;
-
-      colWidth = Math.max(colWidth, rowWidth);
-      colHeight += rowHeight + (i > 0 ? layout.loopStepGapY : 0);
-      runDimensions.set(run.id, {
-        width: layout.stepWidth,
-        height: baseHeight,
-        sidekickHeight: sidekick.totalHeight,
-      });
-    }
-
-    iterWidths.push(colWidth);
-    iterHeights.push(colHeight);
-  }
-
-  const bodyWidth =
-    iterWidths.reduce((sum, w) => sum + w, 0) +
-    Math.max(0, iterWidths.length - 1) * layout.loopIterGapX;
-  const bodyHeight = Math.max(0, ...iterHeights);
-
-  return {
-    width: Math.max(layout.stepWidth, bodyWidth + layout.loopPaddingX * 2),
-    height:
-      layout.loopHeaderHeight +
-      layout.loopPaddingTop +
-      bodyHeight +
-      layout.loopPaddingBottom,
-    iterWidths,
-    iterHeights,
-    runDimensions,
-  };
-}
-
 function layoutUnifiedWorkflowGraph({
   model,
   unified,
   task,
   layout,
+  context,
 }: {
   model: TimelineModel;
   unified: TimelineUnifiedWorkflowModel;
   task: Task | Record<string, unknown> | null;
   layout: TimelineGraphLayout;
+  context: TimelineGraphContext;
 }): TimelineGraphResult {
-  const nodes: TimelineGraphNode[] = [];
-  const edges: TimelineGraphEdge[] = [];
-  const usedIds = new Set<string>();
+  const nodes: TimelineRawNode[] = [];
+  const edges: TimelineRawEdge[] = [];
+  const usedNodeIds = new Set<string>();
+  const usedEdgeIds = new Set<string>();
 
   const units = new Map<string, UnifiedLayoutUnit>();
   const runIdToUnitId = new Map<string, string>();
   let orderCounter = 0;
 
   if (isRecord(task)) {
+    const startData = buildStartNodeData(task);
+    const startSize = getNodeLayoutSize(
+      TIMELINE_NODE_TYPE.START,
+      startData,
+      context,
+    );
     units.set(START_NODE_ID, {
       id: START_NODE_ID,
       kind: "start",
-      coreWidth: layout.startWidth,
-      coreHeight: layout.startHeight,
-      width: layout.startWidth,
-      height: layout.startHeight,
+      coreWidth: startSize.width,
+      coreHeight: startSize.height,
+      width: startSize.width,
+      height: startSize.height,
       x: layout.mainX,
       y: layout.startY,
       layer: 0,
@@ -674,13 +362,25 @@ function layoutUnifiedWorkflowGraph({
     typeof worktreeStep?.step_key === "string" && worktreeStep.step_key.trim()
       ? worktreeStep.step_key.trim()
       : "worktree_created";
+  const worktreeData: TimelineStepNodeData = {
+    step: worktreeStep,
+    stepKey: worktreeKey,
+    telemetry: null,
+    isWorktree: true,
+    isPrStep: false,
+  };
+  const worktreeSize = getNodeLayoutSize(
+    TIMELINE_NODE_TYPE.STEP,
+    worktreeData,
+    context,
+  );
   units.set(worktreeKey, {
     id: worktreeKey,
     kind: "worktree",
-    coreWidth: layout.stepWidth,
-    coreHeight: layout.stepHeight,
-    width: layout.stepWidth,
-    height: layout.stepHeight,
+    coreWidth: worktreeSize.width,
+    coreHeight: worktreeSize.height,
+    width: worktreeSize.width,
+    height: worktreeSize.height,
     x: layout.mainX,
     y: layout.startY,
     layer: isRecord(task) ? 1 : 0,
@@ -689,13 +389,31 @@ function layoutUnifiedWorkflowGraph({
 
   for (const loopGroup of unified.loopGroups) {
     const measured = measureLoopGroupUnit(loopGroup, task, layout);
+    const loopData: TimelineLoopGroupNodeData = {
+      loopGroup,
+      step: loopGroup.loopStep,
+      stepKey: loopGroup.loopStep?.step_key ?? loopGroup.id,
+      groupKey: loopGroup.groupKey,
+      label: loopGroup.label,
+      iterationCount: loopGroup.iterationCount,
+      iterationLimit: loopGroup.iterationLimit,
+      exitStatus: loopGroup.exitStatus,
+      exitLabel: loopGroup.exitLabel,
+      duration: loopGroup.duration,
+      totalCost: loopGroup.totalCost,
+    };
+    const loopSize = getNodeLayoutSize(
+      TIMELINE_NODE_TYPE.LOOP_GROUP,
+      loopData,
+      context,
+    );
     units.set(loopGroup.id, {
       id: loopGroup.id,
       kind: "loop_group",
-      coreWidth: measured.width,
-      coreHeight: measured.height,
-      width: measured.width,
-      height: measured.height,
+      coreWidth: loopSize.width,
+      coreHeight: loopSize.height,
+      width: loopSize.width,
+      height: loopSize.height,
       x: layout.mainX,
       y: layout.startY,
       layer: (isRecord(task) ? 1 : 0) + 1,
@@ -717,27 +435,35 @@ function layoutUnifiedWorkflowGraph({
   for (const run of unified.nodeRuns) {
     if (run.loopContainerId) continue;
     runIdToUnitId.set(run.id, run.id);
-    const isPrStep = run.step.step_type === "create_pull_request";
-    const coreHeight =
-      layout.stepHeight +
-      (isPrStep && isRecord(task) && task.pr_url
-        ? layout.prStepExtraHeight
-        : 0);
+    const stepData: TimelineStepNodeData = {
+      step: run.step,
+      stepKey: run.id,
+      nodeKey: run.nodeKey,
+      telemetry: run.telemetry,
+      prEventStep: run.prEventStep,
+      isWorktree: false,
+      isPrStep: run.step.step_type === STEP_TYPE_CREATE_PR,
+    };
+    const coreSize = getNodeLayoutSize(
+      TIMELINE_NODE_TYPE.STEP,
+      stepData,
+      context,
+    );
     const sidekick = computeSidekickBlockDimensions(
       run.slackNotifyStep,
       run.issueUpdateStep,
       layout,
     );
     const width = sidekick.hasSidekick
-      ? layout.stepWidth + layout.horizontalGap + layout.notifyWidth
-      : layout.stepWidth;
-    const height = Math.max(coreHeight, sidekick.totalHeight);
+      ? coreSize.width + layout.horizontalGap + layout.notifyWidth
+      : coreSize.width;
+    const height = Math.max(coreSize.height, sidekick.totalHeight);
 
     units.set(run.id, {
       id: run.id,
       kind: "step",
-      coreWidth: layout.stepWidth,
-      coreHeight,
+      coreWidth: coreSize.width,
+      coreHeight: coreSize.height,
       width,
       height,
       x: layout.mainX,
@@ -749,13 +475,20 @@ function layoutUnifiedWorkflowGraph({
   }
 
   for (const endNode of unified.reachedEndNodes) {
+    const endData: TimelineEndNodeData = {
+      nodeKey: endNode.nodeKey,
+      label: endNode.label,
+      reachedStatus: endNode.reachedStatus,
+      reachedFromRunIds: endNode.reachedFromRunIds,
+    };
+    const endSize = getNodeLayoutSize(TIMELINE_NODE_TYPE.END, endData, context);
     units.set(endNode.id, {
       id: endNode.id,
       kind: "end",
-      coreWidth: layout.endWidth,
-      coreHeight: layout.endHeight,
-      width: layout.endWidth,
-      height: layout.endHeight,
+      coreWidth: endSize.width,
+      coreHeight: endSize.height,
+      width: endSize.width,
+      height: endSize.height,
       x: layout.mainX,
       y: layout.startY,
       layer: (isRecord(task) ? 1 : 0) + 2,
@@ -812,13 +545,23 @@ function layoutUnifiedWorkflowGraph({
   }
 
   if (model.showFinalArchiveStep) {
+    const archiveData: TimelineArchiveNodeData = {
+      task: isRecord(task) ? task : null,
+      isArchived: Boolean(model.isArchived),
+      isPrMerged: Boolean(model.isPrMerged),
+    };
+    const archiveSize = getNodeLayoutSize(
+      TIMELINE_NODE_TYPE.ARCHIVE,
+      archiveData,
+      context,
+    );
     const archiveUnit: UnifiedLayoutUnit = {
       id: ARCHIVE_NODE_ID,
       kind: "archive",
-      coreWidth: layout.archiveWidth,
-      coreHeight: layout.archiveHeight,
-      width: layout.archiveWidth,
-      height: layout.archiveHeight,
+      coreWidth: archiveSize.width,
+      coreHeight: archiveSize.height,
+      width: archiveSize.width,
+      height: archiveSize.height,
       x: layout.mainX,
       y: layout.startY,
       layer: maxLayer + 1,
@@ -876,7 +619,6 @@ function layoutUnifiedWorkflowGraph({
         layerUnits.reduce((sum, u) => sum + u.width, 0) +
         (layerUnits.length - 1) * layout.branchHorizontalGap;
 
-      // Center around parent centers when possible
       const parentCenters: number[] = [];
       for (const u of layerUnits) {
         for (const pid of unitParents.get(u.id) ?? []) {
@@ -901,7 +643,7 @@ function layoutUnifiedWorkflowGraph({
     currentY += layerMaxHeight + layout.verticalGap;
   }
 
-  // Emit Svelte Flow nodes
+  // Emit raw graph nodes
   const innerRunCoords = new Map<
     string,
     { x: number; y: number; iterIndex: number }
@@ -909,24 +651,25 @@ function layoutUnifiedWorkflowGraph({
 
   for (const unit of units.values()) {
     if (unit.kind === "start" && isRecord(task)) {
-      const startNodeId = reserveNodeId(START_NODE_ID, START_NODE_ID, usedIds);
+      const startNodeId = reserveUniqueId(
+        START_NODE_ID,
+        START_NODE_ID,
+        usedNodeIds,
+      );
       nodes.push({
         id: startNodeId,
         type: TIMELINE_NODE_TYPE.START,
         position: { x: unit.x, y: unit.y },
-        width: unit.coreWidth,
-        height: unit.coreHeight,
         zIndex: 2,
+        isRoot: true,
         data: buildStartNodeData(task),
       });
     } else if (unit.kind === "worktree") {
-      const wtId = reserveNodeId(worktreeKey, worktreeKey, usedIds);
+      const wtId = reserveUniqueId(worktreeKey, worktreeKey, usedNodeIds);
       nodes.push({
         id: wtId,
         type: TIMELINE_NODE_TYPE.STEP,
         position: { x: unit.x, y: unit.y },
-        width: unit.coreWidth,
-        height: unit.coreHeight,
         zIndex: 2,
         data: {
           step: worktreeStep,
@@ -938,13 +681,11 @@ function layoutUnifiedWorkflowGraph({
       });
     } else if (unit.kind === "step" && unit.run) {
       const run = unit.run;
-      const stepId = reserveNodeId(run.id, run.stepKey, usedIds);
+      const stepId = reserveUniqueId(run.id, run.stepKey, usedNodeIds);
       nodes.push({
         id: stepId,
         type: TIMELINE_NODE_TYPE.STEP,
         position: { x: unit.x, y: unit.y },
-        width: unit.coreWidth,
-        height: unit.coreHeight,
         zIndex: 2,
         data: {
           step: run.step,
@@ -953,7 +694,7 @@ function layoutUnifiedWorkflowGraph({
           telemetry: run.telemetry,
           prEventStep: run.prEventStep,
           isWorktree: false,
-          isPrStep: run.step.step_type === "create_pull_request",
+          isPrStep: run.step.step_type === STEP_TYPE_CREATE_PR,
         },
       });
       appendSidekickNodesAndEdges({
@@ -964,19 +705,19 @@ function layoutUnifiedWorkflowGraph({
         slackStep: run.slackNotifyStep,
         issueUpdateStep: run.issueUpdateStep,
         layout,
-        usedIds,
+        context,
+        usedNodeIds,
+        usedEdgeIds,
         nodes,
         edges,
       });
     } else if (unit.kind === "loop_group" && unit.loopGroup) {
       const lg = unit.loopGroup;
-      const containerId = reserveNodeId(lg.id, lg.id, usedIds);
+      const containerId = reserveUniqueId(lg.id, lg.id, usedNodeIds);
       nodes.push({
         id: containerId,
         type: TIMELINE_NODE_TYPE.LOOP_GROUP,
         position: { x: unit.x, y: unit.y },
-        width: unit.width,
-        height: unit.height,
         zIndex: 0,
         data: {
           loopGroup: lg,
@@ -1010,13 +751,11 @@ function layoutUnifiedWorkflowGraph({
               height: layout.stepHeight,
               sidekickHeight: 0,
             };
-            const runNodeId = reserveNodeId(run.id, run.stepKey, usedIds);
+            const runNodeId = reserveUniqueId(run.id, run.stepKey, usedNodeIds);
             nodes.push({
               id: runNodeId,
               type: TIMELINE_NODE_TYPE.STEP,
               position: { x: iterX, y: rowY },
-              width: dims.width,
-              height: dims.height,
               zIndex: 2,
               data: {
                 step: run.step,
@@ -1028,7 +767,7 @@ function layoutUnifiedWorkflowGraph({
                 iterationNumber: iter.iterationNumber,
                 prEventStep: run.prEventStep,
                 isWorktree: false,
-                isPrStep: run.step.step_type === "create_pull_request",
+                isPrStep: run.step.step_type === STEP_TYPE_CREATE_PR,
               },
             });
             innerRunCoords.set(runNodeId, {
@@ -1044,7 +783,9 @@ function layoutUnifiedWorkflowGraph({
               slackStep: run.slackNotifyStep,
               issueUpdateStep: run.issueUpdateStep,
               layout,
-              usedIds,
+              context,
+              usedNodeIds,
+              usedEdgeIds,
               nodes,
               edges,
             });
@@ -1057,13 +798,11 @@ function layoutUnifiedWorkflowGraph({
       }
     } else if (unit.kind === "end" && unit.endNode) {
       const end = unit.endNode;
-      const endNodeId = reserveNodeId(end.id, end.id, usedIds);
+      const endNodeId = reserveUniqueId(end.id, end.id, usedNodeIds);
       nodes.push({
         id: endNodeId,
         type: TIMELINE_NODE_TYPE.END,
         position: { x: unit.x, y: unit.y },
-        width: unit.coreWidth,
-        height: unit.coreHeight,
         zIndex: 2,
         data: {
           nodeKey: end.nodeKey,
@@ -1073,17 +812,15 @@ function layoutUnifiedWorkflowGraph({
         },
       });
     } else if (unit.kind === "archive") {
-      const archiveNodeId = reserveNodeId(
+      const archiveNodeId = reserveUniqueId(
         ARCHIVE_NODE_ID,
         ARCHIVE_NODE_ID,
-        usedIds,
+        usedNodeIds,
       );
       nodes.push({
         id: archiveNodeId,
         type: TIMELINE_NODE_TYPE.ARCHIVE,
         position: { x: unit.x, y: unit.y },
-        width: unit.coreWidth,
-        height: unit.coreHeight,
         zIndex: 2,
         data: {
           task: isRecord(task) ? task : null,
@@ -1094,14 +831,15 @@ function layoutUnifiedWorkflowGraph({
     }
   }
 
-  // Emit edges
+  // Emit raw graph edges
   if (units.has(START_NODE_ID)) {
     edges.push(
-      createEdge({
+      createRawEdge({
         source: START_NODE_ID,
         target: worktreeKey,
         type: TIMELINE_EDGE_TYPE.SEQUENCE,
         animated: worktreeStep?.status === STEP_STATUS.IN_PROGRESS,
+        usedEdgeIds,
       }),
     );
   }
@@ -1119,7 +857,7 @@ function layoutUnifiedWorkflowGraph({
     );
 
     edges.push(
-      createEdge({
+      createRawEdge({
         source: t.sourceId,
         target: t.targetId,
         type: TIMELINE_EDGE_TYPE.EVENT,
@@ -1138,6 +876,7 @@ function layoutUnifiedWorkflowGraph({
           targetNodeKey: t.targetNodeKey,
           prEventStep: t.prEventStep ?? null,
         },
+        usedEdgeIds,
       }),
     );
   }
@@ -1151,20 +890,17 @@ function layoutUnifiedWorkflowGraph({
       const resolvedSrc = nodeIdSet.has(src) ? src : worktreeKey;
       if (!nodeIdSet.has(resolvedSrc)) continue;
       edges.push(
-        createEdge({
+        createRawEdge({
           source: resolvedSrc,
           target: ARCHIVE_NODE_ID,
           type: TIMELINE_EDGE_TYPE.ARCHIVE,
+          usedEdgeIds,
         }),
       );
     }
   }
 
-  return {
-    nodes,
-    edges,
-    bounds: computeGraphBounds(nodes),
-  };
+  return finalizeTimelineGraph(nodes, edges, context);
 }
 
 interface LegacyBranchDescriptor {
@@ -1239,26 +975,31 @@ function layoutLegacyBranch({
   startX,
   startY,
   layout,
+  context,
   telemetryByStep,
-  usedIds,
+  usedNodeIds,
+  usedEdgeIds,
 }: {
   branch: LegacyBranchDescriptor;
   parentId: string | null;
   startX: number;
   startY: number;
   layout: TimelineGraphLayout;
+  context: TimelineGraphContext;
   telemetryByStep: Record<string, unknown>;
-  usedIds: Set<string>;
+  usedNodeIds: Set<string>;
+  usedEdgeIds: Set<string>;
 }): {
-  nodes: TimelineGraphNode[];
-  edges: TimelineGraphEdge[];
+  nodes: TimelineRawNode[];
+  edges: TimelineRawEdge[];
   bottomY: number;
 } {
-  const nodes: TimelineGraphNode[] = [];
-  const edges: TimelineGraphEdge[] = [];
+  const nodes: TimelineRawNode[] = [];
+  const edges: TimelineRawEdge[] = [];
   const chainSteps = [branch.entryStep, ...branch.steps];
   const colStride = layout.stepWidth + layout.branchHorizontalGap;
   let prevNodeId = parentId;
+  let maxBottomY = startY + layout.stepHeight;
 
   for (let i = 0; i < chainSteps.length; i += 1) {
     const step = chainSteps[i];
@@ -1266,23 +1007,24 @@ function layoutLegacyBranch({
       typeof step.step_key === "string" && step.step_key.trim()
         ? step.step_key.trim()
         : `branch_step_${i}`;
-    const nodeId = reserveNodeId(step.step_key, rawKey, usedIds);
+    const nodeId = reserveUniqueId(step.step_key, rawKey, usedNodeIds);
     const x = startX + i * colStride;
+    const data: TimelineStepNodeData = {
+      step,
+      stepKey: nodeId,
+      telemetry: telemetryByStep[rawKey] ?? null,
+      isWorktree: false,
+      isPrStep: false,
+    };
+    const size = getNodeLayoutSize(TIMELINE_NODE_TYPE.STEP, data, context);
+    maxBottomY = Math.max(maxBottomY, startY + size.height);
 
     nodes.push({
       id: nodeId,
       type: TIMELINE_NODE_TYPE.STEP,
       position: { x, y: startY },
-      width: layout.stepWidth,
-      height: layout.stepHeight,
       zIndex: 2,
-      data: {
-        step,
-        stepKey: nodeId,
-        telemetry: telemetryByStep[rawKey] ?? null,
-        isWorktree: false,
-        isPrStep: false,
-      },
+      data,
     });
 
     if (prevNodeId) {
@@ -1290,7 +1032,7 @@ function layoutLegacyBranch({
       const edgeEvent = isEntryEdge ? branch.event : GRAPH_EVENT.COMPLETED;
       const edgeLabel = formatWorkflowNodeEventLabel(edgeEvent);
       edges.push(
-        createEdge({
+        createRawEdge({
           source: prevNodeId,
           target: nodeId,
           type: TIMELINE_EDGE_TYPE.EVENT,
@@ -1304,6 +1046,7 @@ function layoutLegacyBranch({
             event: edgeEvent,
             eventLabel: edgeLabel,
           },
+          usedEdgeIds,
         }),
       );
     }
@@ -1314,7 +1057,7 @@ function layoutLegacyBranch({
   return {
     nodes,
     edges,
-    bottomY: startY + layout.stepHeight,
+    bottomY: maxBottomY,
   };
 }
 
@@ -1323,6 +1066,7 @@ function layoutLegacyTimelineGraph(
   task: Task | Record<string, unknown> | null,
   safeTelemetry: Record<string, unknown>,
   layout: TimelineGraphLayout,
+  context: TimelineGraphContext,
 ): TimelineGraphResult {
   const slackByParent = isRecord(model.slackNotifyByParent)
     ? model.slackNotifyByParent
@@ -1335,9 +1079,10 @@ function layoutLegacyTimelineGraph(
     ? model.timelineSteps.filter(isRecord)
     : [];
 
-  const nodes: TimelineGraphNode[] = [];
-  const edges: TimelineGraphEdge[] = [];
-  const usedIds = new Set<string>();
+  const nodes: TimelineRawNode[] = [];
+  const edges: TimelineRawEdge[] = [];
+  const usedNodeIds = new Set<string>();
+  const usedEdgeIds = new Set<string>();
   const attachedBranchParents = new Set<string>();
   const sideStartX = layout.mainX + layout.stepWidth + layout.horizontalGap;
 
@@ -1345,18 +1090,27 @@ function layoutLegacyTimelineGraph(
   let prevMainNodeId: string | null = null;
 
   if (isRecord(task)) {
-    const startNodeId = reserveNodeId(START_NODE_ID, START_NODE_ID, usedIds);
+    const startNodeId = reserveUniqueId(
+      START_NODE_ID,
+      START_NODE_ID,
+      usedNodeIds,
+    );
+    const startData = buildStartNodeData(task);
+    const startSize = getNodeLayoutSize(
+      TIMELINE_NODE_TYPE.START,
+      startData,
+      context,
+    );
     nodes.push({
       id: startNodeId,
       type: TIMELINE_NODE_TYPE.START,
       position: { x: layout.mainX, y: currentY },
-      width: layout.startWidth,
-      height: layout.startHeight,
       zIndex: 2,
-      data: buildStartNodeData(task),
+      isRoot: true,
+      data: startData,
     });
     prevMainNodeId = startNodeId;
-    currentY += layout.startHeight + layout.verticalGap;
+    currentY += startSize.height + layout.verticalGap;
   }
 
   for (let i = 0; i < timelineSteps.length; i += 1) {
@@ -1365,42 +1119,42 @@ function layoutLegacyTimelineGraph(
       typeof step.step_key === "string" && step.step_key.trim()
         ? step.step_key.trim()
         : `step_${i}`;
-    const stepNodeId = reserveNodeId(step.step_key, stepKey, usedIds);
-    const isPrStep = step.step_type === "create_pull_request";
-    const stepNodeHeight =
-      layout.stepHeight +
-      (isPrStep && isRecord(task) && task.pr_url
-        ? layout.prStepExtraHeight
-        : 0);
+    const stepNodeId = reserveUniqueId(step.step_key, stepKey, usedNodeIds);
+    const isPrStep = step.step_type === STEP_TYPE_CREATE_PR;
+    const stepData: TimelineStepNodeData = {
+      step,
+      stepKey: stepNodeId,
+      telemetry: safeTelemetry[stepKey] ?? null,
+      isWorktree: stepKey === "worktree_created",
+      isPrStep,
+    };
+    const stepSize = getNodeLayoutSize(
+      TIMELINE_NODE_TYPE.STEP,
+      stepData,
+      context,
+    );
 
     nodes.push({
       id: stepNodeId,
       type: TIMELINE_NODE_TYPE.STEP,
       position: { x: layout.mainX, y: currentY },
-      width: layout.stepWidth,
-      height: stepNodeHeight,
       zIndex: 2,
-      data: {
-        step,
-        stepKey: stepNodeId,
-        telemetry: safeTelemetry[stepKey] ?? null,
-        isWorktree: stepKey === "worktree_created",
-        isPrStep,
-      },
+      data: stepData,
     });
 
     if (prevMainNodeId) {
       edges.push(
-        createEdge({
+        createRawEdge({
           source: prevMainNodeId,
           target: stepNodeId,
           type: TIMELINE_EDGE_TYPE.SEQUENCE,
           animated: step.status === STEP_STATUS.IN_PROGRESS,
+          usedEdgeIds,
         }),
       );
     }
 
-    let rowBottomY = currentY + stepNodeHeight;
+    let rowBottomY = currentY + stepSize.height;
     let sideCursorY = currentY;
 
     const slackStep = isRecord(slackByParent[stepKey])
@@ -1414,11 +1168,13 @@ function layoutLegacyTimelineGraph(
         parentNodeId: stepNodeId,
         parentX: layout.mainX,
         parentY: sideCursorY,
-        stepWidth: layout.stepWidth,
+        stepWidth: stepSize.width,
         slackStep,
         issueUpdateStep: issueStep,
         layout,
-        usedIds,
+        context,
+        usedNodeIds,
+        usedEdgeIds,
         nodes,
         edges,
       });
@@ -1442,8 +1198,10 @@ function layoutLegacyTimelineGraph(
           startX: sideStartX,
           startY: sideCursorY,
           layout,
+          context,
           telemetryByStep: safeTelemetry,
-          usedIds,
+          usedNodeIds,
+          usedEdgeIds,
         });
         nodes.push(...result.nodes);
         edges.push(...result.edges);
@@ -1465,8 +1223,10 @@ function layoutLegacyTimelineGraph(
         startX: sideStartX,
         startY: currentY,
         layout,
+        context,
         telemetryByStep: safeTelemetry,
-        usedIds,
+        usedNodeIds,
+        usedEdgeIds,
       });
       nodes.push(...result.nodes);
       edges.push(...result.edges);
@@ -1475,17 +1235,15 @@ function layoutLegacyTimelineGraph(
   }
 
   if (model.showFinalArchiveStep) {
-    const archiveNodeId = reserveNodeId(
+    const archiveNodeId = reserveUniqueId(
       ARCHIVE_NODE_ID,
       ARCHIVE_NODE_ID,
-      usedIds,
+      usedNodeIds,
     );
     nodes.push({
       id: archiveNodeId,
       type: TIMELINE_NODE_TYPE.ARCHIVE,
       position: { x: layout.mainX, y: currentY },
-      width: layout.archiveWidth,
-      height: layout.archiveHeight,
       zIndex: 2,
       data: {
         task: isRecord(task) ? task : null,
@@ -1495,24 +1253,22 @@ function layoutLegacyTimelineGraph(
     });
     if (prevMainNodeId) {
       edges.push(
-        createEdge({
+        createRawEdge({
           source: prevMainNodeId,
           target: archiveNodeId,
           type: TIMELINE_EDGE_TYPE.ARCHIVE,
+          usedEdgeIds,
         }),
       );
     }
   }
 
-  return {
-    nodes,
-    edges,
-    bounds: computeGraphBounds(nodes),
-  };
+  return finalizeTimelineGraph(nodes, edges, context);
 }
 
 /**
- * Maps `deriveTimelineModel` output into positioned graph nodes and event-labeled edges.
+ * Maps `deriveTimelineModel` output into positioned graph nodes and event-labeled edges
+ * via the shared {@link timelineGraphService}.
  */
 export function layoutTimelineGraph(
   model: Partial<TimelineModel> | Record<string, unknown> | null | undefined,
@@ -1534,21 +1290,24 @@ export function layoutTimelineGraph(
   const layout = normalizeLayoutConfig(
     safeOptions.layout as Partial<TimelineGraphLayout> | null | undefined,
   );
+  const context: TimelineGraphContext = { layout, task };
 
   if (isRecord(model.unifiedWorkflow)) {
     return layoutUnifiedWorkflowGraph({
       model: model as TimelineModel,
-      unified: model.unifiedWorkflow as TimelineUnifiedWorkflowModel,
+      unified: model.unifiedWorkflow as unknown as TimelineUnifiedWorkflowModel,
       task,
       layout,
+      context,
     });
   }
 
-  return layoutLegacyTimelineGraph(model, task, safeTelemetry, layout);
+  return layoutLegacyTimelineGraph(model, task, safeTelemetry, layout, context);
 }
 
 /**
- * Derives a timeline model from raw task/step inputs and builds its graph layout.
+ * Derives a timeline model from raw task/step inputs and builds its graph layout
+ * through the shared {@link timelineGraphService}.
  */
 export function buildTimelineGraph(
   params: BuildTimelineGraphParams | null | undefined = {},
@@ -1559,11 +1318,14 @@ export function buildTimelineGraph(
     : null;
   const steps = Array.isArray(safeParams.steps) ? safeParams.steps : [];
   const telemetryByStep = isRecord(safeParams.telemetryByStep)
-    ? safeParams.telemetryByStep
+    ? (safeParams.telemetryByStep as BuildTimelineGraphParams["telemetryByStep"])
     : {};
   const prDetails = isRecord(safeParams.prDetails)
-    ? safeParams.prDetails
+    ? (safeParams.prDetails as BuildTimelineGraphParams["prDetails"])
     : null;
+  const layout = isRecord(safeParams.layout)
+    ? (safeParams.layout as BuildTimelineGraphParams["layout"])
+    : undefined;
 
   const model = deriveTimelineModel({
     task,
@@ -1575,7 +1337,7 @@ export function buildTimelineGraph(
   const graph = layoutTimelineGraph(model, {
     task,
     telemetryByStep,
-    layout: safeParams.layout,
+    layout,
   });
 
   return {
