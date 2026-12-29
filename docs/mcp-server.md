@@ -150,16 +150,17 @@ If you run a development instance with a custom `KLINGKRUNK_DATA_DIR` (see [Para
 
 | Tool               | Description                                                                                          | Required Arguments                                                                                                |
 | ------------------ | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `projects_list`    | Enumerate all registered repositories and workspaces across the running KlingKrunk desktop app       | None                                                                                                              |
+| `projects_list`    | Enumerate registered repositories with concise summary fields (default cap 20, max 100)              | None (optional: `limit`, `query`, `issue_source`)                                                                 |
 | `projects_get`     | Fetch full configuration metadata for one repository by `project_id`                                 | `project_id` (integer >= 1)                                                                                       |
-| `workflows_list`   | Inspect every automation pipeline configured under one `project_id`                                  | `project_id` (integer >= 1)                                                                                       |
+| `workflows_list`   | List concise workflow summaries under one `project_id` (default cap 20, max 100, omits graph arrays) | `project_id` (integer >= 1; optional: `limit`, `query`, `is_default`)                                             |
+| `workflows_get`    | Fetch the complete workflow graph (`nodes`, `edges`, `loop_groups`) for one `workflow_id`            | `workflow_id` (integer >= 1)                                                                                      |
 | `workflows_create` | Add a brand-new workflow onto a target project (subject to host scope and approval policy)           | `project_id`, `name`, `branch_template` (optional: `is_default`, `base_branch`, `nodes`, `edges`, `loop_groups`)  |
 | `workflows_update` | Replace an existing workflow definition by `workflow_id` (subject to host scope and approval policy) | `workflow_id`, `name`, `branch_template` (optional: `is_default`, `base_branch`, `nodes`, `edges`, `loop_groups`) |
 
 ## Security & Host Approval Policy
 
 - **Local Isolation**: The IPC directory (`0700`), Unix socket (`0600`), and session metadata file (`0600`) are restricted to the current OS user, with peer UID verification and a per-session bearer token handshake (`authenticate`). Symlinked IPC paths are rejected.
-- **Read-Only & Standard Writes**: `projects_list`, `projects_get`, and `workflows_list` are read-only and execute directly. `workflows_create` is classified as a standard write when `is_default` is `false` and its nodes do not include privileged node types.
+- **Read-Only & Standard Writes**: `projects_list`, `projects_get`, `workflows_list`, and `workflows_get` are read-only and execute directly. `workflows_create` is classified as a standard write when `is_default` is `false` and its nodes do not include privileged node types.
 - **Fail-Closed Privileged Guard**: `workflows_update`, `workflows_create` with `is_default: true`, and workflows containing shell/build nodes (`script`, `js_script`, `js_install`, `makefile`), external git/provider mutations (`commit_push`, `create_pull_request`, `update_pr_description`, `github_mcp`, `issue_update`, `slack_notification`), or non-sandboxed/non-`plan` `ai_agent` nodes require secondary host approval and currently fail closed with `ApprovalRequired`.
 
 ## Verification & Troubleshooting

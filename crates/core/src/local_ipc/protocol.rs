@@ -10,6 +10,7 @@ pub const METHOD_AUTHENTICATE: &str = "authenticate";
 pub const METHOD_LIST_PROJECTS: &str = "list_projects";
 pub const METHOD_GET_PROJECT: &str = "get_project";
 pub const METHOD_LIST_WORKFLOWS: &str = "list_workflows";
+pub const METHOD_GET_WORKFLOW: &str = "get_workflow";
 pub const METHOD_CREATE_WORKFLOW: &str = "create_workflow";
 pub const METHOD_UPDATE_WORKFLOW: &str = "update_workflow";
 
@@ -54,6 +55,7 @@ pub enum IpcRequestPayload {
     ListProjects(ListProjectsRequest),
     GetProject(GetProjectRequest),
     ListWorkflows(ListWorkflowsRequest),
+    GetWorkflow(GetWorkflowRequest),
     CreateWorkflow(CreateWorkflowRequest),
     UpdateWorkflow(UpdateWorkflowRequest),
 }
@@ -65,6 +67,7 @@ impl IpcRequestPayload {
             Self::ListProjects(_) => METHOD_LIST_PROJECTS,
             Self::GetProject(_) => METHOD_GET_PROJECT,
             Self::ListWorkflows(_) => METHOD_LIST_WORKFLOWS,
+            Self::GetWorkflow(_) => METHOD_GET_WORKFLOW,
             Self::CreateWorkflow(_) => METHOD_CREATE_WORKFLOW,
             Self::UpdateWorkflow(_) => METHOD_UPDATE_WORKFLOW,
         }
@@ -98,6 +101,12 @@ pub struct GetProjectRequest {
 #[serde(deny_unknown_fields)]
 pub struct ListWorkflowsRequest {
     pub project_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GetWorkflowRequest {
+    pub workflow_id: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -212,6 +221,7 @@ pub enum IpcResponseData {
     ListProjects(ListProjectsResponse),
     GetProject(GetProjectResponse),
     ListWorkflows(ListWorkflowsResponse),
+    GetWorkflow(GetWorkflowResponse),
     CreateWorkflow(CreateWorkflowResponse),
     UpdateWorkflow(UpdateWorkflowResponse),
 }
@@ -239,6 +249,12 @@ pub struct GetProjectResponse {
 #[serde(deny_unknown_fields)]
 pub struct ListWorkflowsResponse {
     pub workflows: Vec<Workflow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GetWorkflowResponse {
+    pub workflow: Option<Workflow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -456,6 +472,10 @@ mod tests {
                 IpcRequestPayload::ListWorkflows(ListWorkflowsRequest { project_id: 1 }),
             ),
             IpcRequest::new(
+                Some("req-3b".to_string()),
+                IpcRequestPayload::GetWorkflow(GetWorkflowRequest { workflow_id: 10 }),
+            ),
+            IpcRequest::new(
                 Some("req-4".to_string()),
                 IpcRequestPayload::CreateWorkflow({
                     let g = sample_graph_inputs();
@@ -520,6 +540,12 @@ mod tests {
                 Some("req-3".to_string()),
                 IpcResponseData::ListWorkflows(ListWorkflowsResponse {
                     workflows: vec![sample_workflow()],
+                }),
+            ),
+            IpcResponse::ok(
+                Some("req-3b".to_string()),
+                IpcResponseData::GetWorkflow(GetWorkflowResponse {
+                    workflow: Some(sample_workflow()),
                 }),
             ),
             IpcResponse::ok(

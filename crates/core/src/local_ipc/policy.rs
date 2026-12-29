@@ -336,7 +336,9 @@ pub fn required_scopes(
         IpcRequestPayload::ListProjects(_) | IpcRequestPayload::GetProject(_) => {
             vec![IpcScope::ProjectsRead]
         }
-        IpcRequestPayload::ListWorkflows(_) => vec![IpcScope::WorkflowsRead],
+        IpcRequestPayload::ListWorkflows(_) | IpcRequestPayload::GetWorkflow(_) => {
+            vec![IpcScope::WorkflowsRead]
+        }
         IpcRequestPayload::CreateWorkflow(_) | IpcRequestPayload::UpdateWorkflow(_) => {
             vec![IpcScope::WorkflowsWrite]
         }
@@ -354,7 +356,8 @@ pub fn classify_ipc_action(payload: &IpcRequestPayload) -> ActionClassification 
         IpcRequestPayload::Authenticate(_)
         | IpcRequestPayload::ListProjects(_)
         | IpcRequestPayload::GetProject(_)
-        | IpcRequestPayload::ListWorkflows(_) => ActionClassification {
+        | IpcRequestPayload::ListWorkflows(_)
+        | IpcRequestPayload::GetWorkflow(_) => ActionClassification {
             risk_class: ActionRiskClass::ReadOnly,
             reasons: Vec::new(),
         },
@@ -492,6 +495,15 @@ fn validate_request_inputs(
         }
         IpcRequestPayload::ListWorkflows(req) => {
             validate_positive_project_id(req.project_id, scope_policy, target_project)
+        }
+        IpcRequestPayload::GetWorkflow(req) => {
+            if req.workflow_id <= 0 {
+                return Err(IpcError::new(
+                    IpcErrorCode::InvalidInput,
+                    "workflow_id must be positive",
+                ));
+            }
+            Ok(())
         }
         IpcRequestPayload::CreateWorkflow(req) => {
             validate_positive_project_id(req.project_id, scope_policy, target_project)?;
