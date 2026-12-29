@@ -291,9 +291,35 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
 
     await app.boot(seed);
 
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
+
+    await app.timeline.hoverStepByKey("workflow_step_2");
     await expect(
       app.timeline.edgeLabels.filter({ hasText: "Code review" }),
     ).toHaveCount(2);
+    await expect(
+      app.timeline.edgeLabels.filter({ hasText: "Code review" }).first(),
+    ).toBeVisible();
+
+    await app.timeline.clearCanvasHover();
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
+
+    // Hovering a review edge path reveals and highlights its label, and leaving hides it
+    const review2EdgePath = app.timeline.edgePathFor(
+      "workflow_step_2",
+      "review_902_step_0",
+    );
+    await app.timeline.hoverEdgePath(review2EdgePath);
+    await expect(
+      app.timeline.edgeLabelFor("workflow_step_2", "review_902_step_0"),
+    ).toBeVisible();
+    await expect(review2EdgePath).toHaveAttribute(
+      "data-edge-highlighted",
+      "true",
+    );
+
+    await app.timeline.clearCanvasHover();
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
 
     const reviewStep1 = app.timeline.stepByKey("review_901_step_0");
     const subStep1 = app.timeline.stepByKey("review_901_step_1");

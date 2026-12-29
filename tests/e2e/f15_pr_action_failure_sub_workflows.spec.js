@@ -176,9 +176,18 @@ test.describe("F15 — PR GitHub Action Failure Sub-Workflows", () => {
       }),
     );
 
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
+
+    await app.timeline.hoverStepByKey("action_failure_1_step_0");
     await expect(
       app.timeline.edgeLabels.filter({ hasText: "Action failed" }),
     ).toHaveCount(1);
+    await expect(
+      app.timeline.edgeLabels.filter({ hasText: "Action failed" }),
+    ).toBeVisible();
+
+    await app.timeline.clearCanvasHover();
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
     await expect(
       app.timeline.stepByKey("action_failure_1_step_0"),
     ).toContainText("CI");

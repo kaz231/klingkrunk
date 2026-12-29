@@ -58,6 +58,8 @@ function makeEdgeData(
 }
 
 let reactiveSelectedNodeId = $state<string | null>(null);
+let reactiveHoveredNodeIds = $state.raw<ReadonlySet<string>>(new Set());
+let reactiveHoveredEdgeIds = $state.raw<ReadonlySet<string>>(new Set());
 
 function renderEdge(
   overrides: {
@@ -93,15 +95,33 @@ vi.mock("../workflowFlowContext.js", () => ({
     get selectedNodeId() {
       return reactiveSelectedNodeId;
     },
+    get hoveredNodeIds() {
+      return reactiveHoveredNodeIds;
+    },
+    get hoveredEdgeIds() {
+      return reactiveHoveredEdgeIds;
+    },
     onSelectNode(nodeId: string | null) {
       reactiveSelectedNodeId = nodeId;
       flowState.onSelectNode(nodeId);
+    },
+    onEdgeLabelPointerEnter(edgeId: string) {
+      const next = new Set(reactiveHoveredEdgeIds);
+      next.add(edgeId);
+      reactiveHoveredEdgeIds = next;
+    },
+    onEdgeLabelPointerLeave(edgeId: string) {
+      const next = new Set(reactiveHoveredEdgeIds);
+      next.delete(edgeId);
+      reactiveHoveredEdgeIds = next;
     },
   }),
 }));
 
 beforeEach(() => {
   reactiveSelectedNodeId = null;
+  reactiveHoveredNodeIds = new Set();
+  reactiveHoveredEdgeIds = new Set();
   vi.clearAllMocks();
 });
 
@@ -222,5 +242,62 @@ describe("WorkflowEventEdge", () => {
     expect(loopBackLabel.getAttribute("data-edge-highlighted")).toBeNull();
     expect(exitLabel.getAttribute("data-edge-highlighted")).toBe("true");
     expect(exitLabel.textContent?.trim()).toBe("↪ Completed");
+  });
+
+  it("keeps edge labels visible by default and highlights when hovering the edge, its label, source node, or target node", async () => {
+    renderEdge({
+      id: "edge:1",
+      source: "node:start",
+      target: "node:step_1",
+      data: { localKey: 1, sourceNodeKey: "start", targetNodeKey: "step_1" },
+    });
+
+    const pathGroup = screen.getByTestId("workflow-edge-path");
+    const labelBtn = screen.getByTestId("workflow-edge-label");
+
+    // Visible by default and unhighlighted
+    expect(labelBtn.textContent?.trim()).toBe("Completed");
+    expect(pathGroup.getAttribute("data-edge-highlighted")).toBeNull();
+    expect(labelBtn.getAttribute("data-edge-hovered")).toBeNull();
+
+    // Hovering source node highlights edge path and label
+    reactiveHoveredNodeIds = new Set(["node:start"]);
+    await tick();
+    expect(pathGroup.getAttribute("data-edge-highlighted")).toBe("true");
+    expect(pathGroup.getAttribute("data-edge-hovered")).toBe("true");
+    expect(labelBtn.getAttribute("data-edge-highlighted")).toBe("true");
+    expect(labelBtn.getAttribute("data-edge-hovered")).toBe("true");
+    expect(labelBtn.classList.contains("border-accent-primary")).toBe(true);
+
+    // Leaving source node clears hover highlight
+    reactiveHoveredNodeIds = new Set();
+    await tick();
+    expect(pathGroup.getAttribute("data-edge-highlighted")).toBeNull();
+    expect(labelBtn.getAttribute("data-edge-highlighted")).toBeNull();
+
+    // Hovering target node highlights edge
+    reactiveHoveredNodeIds = new Set(["node:step_1"]);
+    await tick();
+    expect(pathGroup.getAttribute("data-edge-highlighted")).toBe("true");
+    expect(labelBtn.getAttribute("data-edge-highlighted")).toBe("true");
+
+    reactiveHoveredNodeIds = new Set();
+    await tick();
+    expect(pathGroup.getAttribute("data-edge-highlighted")).toBeNull();
+
+    // Hovering the edge label directly highlights edge and clears on leave
+    const labelWrapper = labelBtn.closest(
+      '[data-edge-label-id="edge:1"]',
+    ) as HTMLElement;
+    expect(labelWrapper).toBeTruthy();
+    await fireEvent.pointerEnter(labelWrapper);
+    await tick();
+    expect(pathGroup.getAttribute("data-edge-highlighted")).toBe("true");
+    expect(labelBtn.getAttribute("data-edge-hovered")).toBe("true");
+
+    await fireEvent.pointerLeave(labelWrapper);
+    await tick();
+    expect(pathGroup.getAttribute("data-edge-highlighted")).toBeNull();
+    expect(labelBtn.getAttribute("data-edge-hovered")).toBeNull();
   });
 });

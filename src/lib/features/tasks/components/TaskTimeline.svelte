@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import {
     Background,
     BackgroundVariant,
@@ -12,7 +13,14 @@
   } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
   import type { AgentApprovalEvent } from "$lib/features/approvals";
-  import { BADGE_SIZE, BADGE_VARIANT, Badge, FlowAutoFit } from "$lib/ui";
+  import {
+    BADGE_SIZE,
+    BADGE_VARIANT,
+    Badge,
+    createFlowHoverState,
+    FlowAutoFit,
+    isFlowEdgeHovered,
+  } from "$lib/ui";
   import {
     formatExactDate,
     formatRelativeTime,
@@ -165,10 +173,16 @@
 
   let model = $derived(graph.model);
 
+  const hoverState = createFlowHoverState();
   let canvasEl = $state<HTMLElement | null>(null);
   let flowNodes = $state.raw<Node[]>([]);
   let flowEdges = $state.raw<Edge[]>([]);
   let nodeIdsKey = $derived(flowNodes.map((node) => node.id).join("|"));
+
+  $effect.pre(() => {
+    void task?.id;
+    untrack(() => hoverState.clear());
+  });
 
   $effect.pre(() => {
     flowNodes = graph.nodes.map(({ height, ...node }) =>
@@ -176,7 +190,26 @@
         ? { ...node, height, initialHeight: height }
         : { ...node, initialHeight: height },
     ) as unknown as Node[];
-    flowEdges = graph.edges as unknown as Edge[];
+  });
+
+  $effect.pre(() => {
+    const hoveredNodeIds = hoverState.hoveredNodeIds;
+    const hoveredEdgeIds = hoverState.hoveredEdgeIds;
+    flowEdges = graph.edges.map((edge) => {
+      const isHovered = isFlowEdgeHovered({
+        edgeId: edge.id,
+        sourceId: edge.source,
+        targetId: edge.target,
+        hoveredNodeIds,
+        hoveredEdgeIds,
+      });
+      if (!isHovered) return edge as unknown as Edge;
+      return {
+        ...(edge as unknown as Edge),
+        zIndex: 1,
+        class: `${edge.class ?? ""} timeline-edge--highlighted`.trim(),
+      };
+    });
   });
 
   setTimelineFlowContext({
@@ -209,6 +242,18 @@
     },
     get archiving() {
       return archiving;
+    },
+    get hoveredNodeIds() {
+      return hoverState.hoveredNodeIds;
+    },
+    get hoveredEdgeIds() {
+      return hoverState.hoveredEdgeIds;
+    },
+    onEdgeLabelPointerEnter(edgeId: string) {
+      hoverState.enterEdgeLabel(edgeId);
+    },
+    onEdgeLabelPointerLeave(edgeId: string) {
+      hoverState.leaveEdgeLabel(edgeId);
     },
     get onSelectTask() {
       return onSelectTask;
@@ -335,6 +380,11 @@
         defaultMarkerColor={undefined}
         forceColorMode="dark"
         proOptions={{ hideAttribution: true }}
+        onnodepointerenter={({ node }) => hoverState.enterNode(node.id)}
+        onnodepointerleave={({ node }) => hoverState.leaveNode(node.id)}
+        onedgepointerenter={({ edge }) => hoverState.enterEdgePath(edge.id)}
+        onedgepointerleave={({ edge }) => hoverState.leaveEdgePath(edge.id)}
+        onpointerleave={() => hoverState.clear()}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1.5} />
         <Controls
@@ -418,5 +468,14 @@
 
   [data-testid="timeline-flow-canvas"] :global(.timeline-edge--archive) {
     --xy-edge-stroke: var(--ui-accent-secondary-border);
+  }
+
+  [data-testid="timeline-flow-canvas"] :global(.timeline-edge--highlighted) {
+    --xy-edge-stroke: var(--ui-accent-primary);
+    --xy-edge-stroke-width: 2.5;
+  }
+
+  [data-testid="timeline-flow-canvas"] :global(.svelte-flow__node-loop_group) {
+    pointer-events: none;
   }
 </style>

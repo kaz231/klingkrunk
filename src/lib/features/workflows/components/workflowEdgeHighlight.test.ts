@@ -12,6 +12,7 @@ describe("resolveWorkflowEdgeHighlight", () => {
     ).toEqual({
       isSelected: true,
       isIncoming: false,
+      isHovered: false,
       isHighlighted: true,
     });
   });
@@ -26,6 +27,7 @@ describe("resolveWorkflowEdgeHighlight", () => {
     ).toEqual({
       isSelected: false,
       isIncoming: true,
+      isHovered: false,
       isHighlighted: true,
     });
 
@@ -38,6 +40,7 @@ describe("resolveWorkflowEdgeHighlight", () => {
     ).toEqual({
       isSelected: false,
       isIncoming: true,
+      isHovered: false,
       isHighlighted: true,
     });
   });
@@ -52,6 +55,7 @@ describe("resolveWorkflowEdgeHighlight", () => {
     ).toEqual({
       isSelected: false,
       isIncoming: false,
+      isHovered: false,
       isHighlighted: false,
     });
 
@@ -64,6 +68,7 @@ describe("resolveWorkflowEdgeHighlight", () => {
     ).toEqual({
       isSelected: false,
       isIncoming: false,
+      isHovered: false,
       isHighlighted: false,
     });
 
@@ -76,6 +81,73 @@ describe("resolveWorkflowEdgeHighlight", () => {
     ).toEqual({
       isSelected: false,
       isIncoming: false,
+      isHovered: false,
+      isHighlighted: false,
+    });
+  });
+
+  it("highlights an edge when the edge or either connected node is hovered", () => {
+    expect(
+      resolveWorkflowEdgeHighlight({
+        edgeId: "edge:1",
+        sourceId: "node:start",
+        targetId: "node:step_1",
+        selectedNodeId: null,
+        hoveredEdgeIds: new Set(["edge:1"]),
+        hoveredNodeIds: new Set(),
+      }),
+    ).toEqual({
+      isSelected: false,
+      isIncoming: false,
+      isHovered: true,
+      isHighlighted: true,
+    });
+
+    expect(
+      resolveWorkflowEdgeHighlight({
+        edgeId: "edge:1",
+        sourceId: "node:start",
+        targetId: "node:step_1",
+        selectedNodeId: null,
+        hoveredEdgeIds: new Set(),
+        hoveredNodeIds: new Set(["node:start"]),
+      }),
+    ).toEqual({
+      isSelected: false,
+      isIncoming: false,
+      isHovered: true,
+      isHighlighted: true,
+    });
+
+    expect(
+      resolveWorkflowEdgeHighlight({
+        edgeId: "edge:1",
+        sourceId: "node:start",
+        targetId: "node:step_1",
+        selectedNodeId: null,
+        hoveredEdgeIds: new Set(),
+        hoveredNodeIds: new Set(["node:step_1"]),
+      }),
+    ).toEqual({
+      isSelected: false,
+      isIncoming: false,
+      isHovered: true,
+      isHighlighted: true,
+    });
+
+    expect(
+      resolveWorkflowEdgeHighlight({
+        edgeId: "edge:1",
+        sourceId: "node:start",
+        targetId: "node:step_1",
+        selectedNodeId: null,
+        hoveredEdgeIds: new Set(["edge:other"]),
+        hoveredNodeIds: new Set(["node:unrelated"]),
+      }),
+    ).toEqual({
+      isSelected: false,
+      isIncoming: false,
+      isHovered: false,
       isHighlighted: false,
     });
   });

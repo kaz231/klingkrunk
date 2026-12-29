@@ -327,13 +327,50 @@ test.describe("Unified Workflow Graph & Loop Iterations Timeline", () => {
     expect(Math.abs(branchABox.y - branchBBox.y)).toBeLessThan(10);
     expect(branchABox.x).toBeLessThan(branchBBox.x);
 
-    // Event-labeled edges are displayed (Completed + Failed)
+    // Event-labeled edges are hidden by default until hovering an edge or connected node
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
+    await expect(app.timeline.highlightedEdgePaths()).toHaveCount(0);
+
+    // Hovering a connected node reveals and highlights connected edges (Completed + Failed)
+    await app.timeline.hoverStepByKey("workflow_step_1");
     await expect(
       app.timeline.edgeLabels.filter({ hasText: "Failed" }),
     ).toHaveCount(1);
     await expect(
       app.timeline.edgeLabels.filter({ hasText: "Completed" }).first(),
     ).toBeVisible();
+    await expect(app.timeline.highlightedEdgeLabels()).toHaveCount(2);
+    await expect(app.timeline.highlightedEdgePaths()).toHaveCount(2);
+
+    // Leaving connected node hides labels and clears highlight
+    await app.timeline.clearCanvasHover();
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
+    await expect(app.timeline.highlightedEdgePaths()).toHaveCount(0);
+
+    // Hovering an edge path reveals and highlights it, and moving onto the label keeps it visible
+    const failedEdgePath = app.timeline.edgePathByEvent("failed").first();
+    await app.timeline.hoverEdgePath(failedEdgePath);
+    const failedEdgeLabel = app.timeline.edgeLabels.filter({
+      hasText: "Failed",
+    });
+    await expect(failedEdgeLabel).toHaveCount(1);
+    await expect(failedEdgeLabel).toBeVisible();
+    await expect(failedEdgePath).toHaveAttribute(
+      "data-edge-highlighted",
+      "true",
+    );
+
+    await failedEdgeLabel.hover();
+    await expect(failedEdgeLabel).toBeVisible();
+    await expect(failedEdgePath).toHaveAttribute(
+      "data-edge-highlighted",
+      "true",
+    );
+
+    // Leaving the edge label within the canvas hides the label and clears highlight
+    await app.timeline.controls.hover();
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
+    await expect(app.timeline.highlightedEdgePaths()).toHaveCount(0);
 
     // Only reached end nodes are displayed (end_a and end_b, not end_unused)
     await expect(app.timeline.endNodes).toHaveCount(2);

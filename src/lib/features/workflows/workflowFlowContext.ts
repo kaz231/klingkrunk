@@ -5,9 +5,13 @@ const WORKFLOW_FLOW_CONTEXT_KEY = Symbol("workflow-flow-context");
 
 export interface WorkflowFlowContext {
   readonly selectedNodeId: string | null;
+  readonly hoveredNodeIds?: ReadonlySet<string>;
+  readonly hoveredEdgeIds?: ReadonlySet<string>;
   onSelectNode?: (nodeId: string | null) => void;
   onOpenAddDialog?: (target: WorkflowAddTarget) => void;
   onRequestRemoveEdge?: (edgeLocalKey: number) => void;
+  onEdgeLabelPointerEnter?: (edgeId: string) => void;
+  onEdgeLabelPointerLeave?: (edgeId: string) => void;
 }
 
 export function setWorkflowFlowContext(

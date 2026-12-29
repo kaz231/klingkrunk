@@ -52,6 +52,7 @@ export class TaskTimelineView {
     });
     this.loopGroups = this.main.getByTestId("timeline-loop-group");
     this.endNodes = this.main.getByTestId("timeline-end-node");
+    this.edgePaths = this.main.getByTestId("timeline-edge-path");
     this.edgeLabels = this.main.getByTestId("timeline-edge-label");
     this.prSummary = this.main.getByTestId("timeline-pr-summary");
     this.prChecksBadge = this.main.getByTestId("pr-checks-badge");
@@ -107,6 +108,73 @@ export class TaskTimelineView {
     return this.main.locator(
       `[data-testid="timeline-end-node"][data-node-key="${nodeKey}"]`,
     );
+  }
+
+  edgePathFor(sourceId, targetId) {
+    return this.main.locator(
+      `[data-testid="timeline-edge-path"][data-edge-source="${sourceId}"][data-edge-target="${targetId}"]`,
+    );
+  }
+
+  edgePathByEvent(event) {
+    return this.main.locator(
+      `[data-testid="timeline-edge-path"][data-edge-event="${event}"]`,
+    );
+  }
+
+  edgeLabelFor(sourceId, targetId) {
+    return this.main.locator(
+      `[data-testid="timeline-edge-label"][data-edge-source="${sourceId}"][data-edge-target="${targetId}"]`,
+    );
+  }
+
+  highlightedEdgePaths() {
+    return this.main.locator(
+      '[data-testid="timeline-edge-path"][data-edge-highlighted="true"]',
+    );
+  }
+
+  highlightedEdgeLabels() {
+    return this.main.locator(
+      '[data-testid="timeline-edge-label"][data-edge-highlighted="true"]',
+    );
+  }
+
+  async hoverStepByKey(stepKey) {
+    await this.waitForLayoutSettled();
+    await this.stepByKey(stepKey).hover();
+  }
+
+  async hoverEdgePath(edgePathLocator) {
+    await this.waitForLayoutSettled();
+    const point = await edgePathLocator
+      .locator(".svelte-flow__edge-path")
+      .evaluate((pathEl) => {
+        const totalLength = pathEl.getTotalLength();
+        const mid = pathEl.getPointAtLength(totalLength / 2);
+        const ctm = pathEl.getScreenCTM();
+        if (!ctm) {
+          const rect = pathEl.getBoundingClientRect();
+          return {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+          };
+        }
+        return {
+          x: mid.x * ctm.a + mid.y * ctm.c + ctm.e,
+          y: mid.x * ctm.b + mid.y * ctm.d + ctm.f,
+        };
+      });
+    await this.page.mouse.move(point.x, point.y);
+  }
+
+  async clearCanvasHover() {
+    await this.heading.hover();
+  }
+
+  async clickEdgeLabel(sourceId, targetId) {
+    await this.hoverEdgePath(this.edgePathFor(sourceId, targetId).first());
+    await this.edgeLabelFor(sourceId, targetId).first().click();
   }
 
   stepAttemptBadge(stepKey) {

@@ -2330,5 +2330,30 @@ test.describe("Tier 3 — Unified Graph Branches, Loop Groups & Validation", () 
     await app.workflows.closeDrawer();
     await expect(app.workflows.highlightedEdgeLabels()).toHaveCount(0);
     await expect(app.workflows.highlightedEdgePaths()).toHaveCount(0);
+
+    // 5. Hovering a node highlights both incoming and outgoing connected edges while keeping all labels visible
+    await app.workflows.stepNodes.nth(1).hover();
+    await expect(app.workflows.edgeLabels).toHaveCount(4);
+    await expect(app.workflows.highlightedEdgeLabels()).toHaveCount(2);
+    await expect(app.workflows.highlightedEdgePaths()).toHaveCount(2);
+    await expect(
+      app.workflows.edgeLabelFor("step_1", "step_2"),
+    ).toHaveAttribute("data-edge-hovered", "true");
+    await expect(
+      app.workflows.edgeLabelFor("step_2", "step_1"),
+    ).toHaveAttribute("data-edge-hovered", "true");
+
+    // 6. Hovering an edge label highlights that edge and leaving clears the hover highlight
+    await app.workflows.edgeLabelFor("step_1", "end").hover();
+    await expect(app.workflows.highlightedEdgeLabels()).toHaveCount(1);
+    await expect(app.workflows.highlightedEdgePaths()).toHaveCount(1);
+    await expect(app.workflows.edgeLabelFor("step_1", "end")).toHaveAttribute(
+      "data-edge-hovered",
+      "true",
+    );
+
+    await app.workflows.canvas.locator(".svelte-flow__controls").hover();
+    await expect(app.workflows.highlightedEdgeLabels()).toHaveCount(0);
+    await expect(app.workflows.highlightedEdgePaths()).toHaveCount(0);
   });
 });

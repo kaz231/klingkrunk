@@ -192,9 +192,15 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
       }),
     );
 
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
+
+    await app.timeline.hoverStepByKey(prStepKey);
     await expect(
       app.timeline.edgeLabels.filter({ hasText: "PR conflict" }),
     ).toHaveCount(2);
+
+    await app.timeline.clearCanvasHover();
+    await expect(app.timeline.edgeLabels).toHaveCount(0);
     await expect(app.timeline.stepByKey("conflict_1_step_0")).toContainText(
       "Merge Conflict · abc1234",
     );
