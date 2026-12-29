@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  allowGraphCapability,
   createGraphValidationResult,
+  denyGraphCapability,
   GRAPH_VALIDATION_SEVERITY,
   resolveDefaultEdgeHighlight,
+  resolveDefaultNodeHighlight,
 } from "./index.js";
 
 describe("shared/graph/contracts", () => {
@@ -128,6 +131,67 @@ describe("shared/graph/contracts", () => {
         isIncoming: false,
         isHovered: false,
         isHighlighted: false,
+      });
+    });
+  });
+
+  describe("resolveDefaultNodeHighlight", () => {
+    it("resolves selected, hovered, and connected highlight states", () => {
+      expect(
+        resolveDefaultNodeHighlight({
+          nodeId: "node:1",
+          selectedId: "node:1",
+        }),
+      ).toEqual({
+        isSelected: true,
+        isHovered: false,
+        isConnected: false,
+        isHighlighted: true,
+      });
+
+      expect(
+        resolveDefaultNodeHighlight({
+          nodeId: "node:1",
+          hoveredNodeIds: new Set(["node:1"]),
+        }),
+      ).toEqual({
+        isSelected: false,
+        isHovered: true,
+        isConnected: false,
+        isHighlighted: true,
+      });
+
+      expect(
+        resolveDefaultNodeHighlight({
+          nodeId: "node:1",
+          connectedToSelected: true,
+        }),
+      ).toEqual({
+        isSelected: false,
+        isHovered: false,
+        isConnected: true,
+        isHighlighted: true,
+      });
+
+      expect(
+        resolveDefaultNodeHighlight({
+          nodeId: "node:1",
+        }),
+      ).toEqual({
+        isSelected: false,
+        isHovered: false,
+        isConnected: false,
+        isHighlighted: false,
+      });
+    });
+  });
+
+  describe("capability helpers", () => {
+    it("constructs allowed and denied capability results", () => {
+      expect(allowGraphCapability()).toEqual({ allowed: true });
+      expect(denyGraphCapability("Not removable")).toEqual({
+        allowed: false,
+        reason: "Not removable",
       });
     });
   });
