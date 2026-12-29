@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { JiraIssueSummary } from "$lib/features/connectors";
 import {
   ARCHIVED_ITEM_FALLBACK,
   GITHUB_ISSUE_FALLBACK,
@@ -15,6 +16,7 @@ import {
   PROJECT_SYNC_STATUS,
   PROJECT_TAB_KIND,
   PULL_SYNC_ERROR_KIND,
+  buildJiraSubtasksJql,
   buildLocalBranchMenuItems,
   buildLocalBranchOptions,
   buildProjectActionMenuItems,
@@ -49,7 +51,9 @@ import {
   isIssueAssignedToLogin,
   isOpenGithubIssue,
   mergeCachedGithubSubtasks,
+  mergeCachedJiraSubtasks,
   mergeCreatedProjectIssues,
+  normalizeFetchedJiraSubtasks,
   normalizeGithubIssueKey,
   normalizeJiraIssueKey,
   prepareArchivedTasks,
@@ -1945,6 +1949,251 @@ describe("Jira project JQL composition and issue formatting helpers", () => {
         { id: 2, issue_source: "github", path: "/tmp/app" },
         { key: "#220", number: 220, repo: "acme/app" },
         { fetchGithubSubtasks, detectGithubRepo },
+      ),
+    ).rejects.toThrow("Cannot start orchestrator: issue has no subtasks.");
+  });
+
+  it("populates subIssuesCount and inline subtasks in formatProjectJiraIssueItem and merges JQL/inline subtasks in groupProjectIssues", () => {
+    const formatted = formatProjectJiraIssueItem({
+      key: "SF-300",
+      summary: "Story with inline subtasks",
+      status: "In Progress",
+      issue_type: "Story",
+      subtask_count: 2,
+      subtasks: [
+        {
+          key: "SF-301",
+          summary: "Inline child 1",
+          status: "To Do",
+          priority: "High",
+          issue_type: "Sub-task",
+          assignee: null,
+          updated: null,
+          url: "https://acme.atlassian.net/browse/SF-301",
+        },
+        {
+          key: "SF-302",
+          summary: "Inline child 2",
+          status: "Done",
+          priority: null,
+          issue_type: "Sub-task",
+          assignee: null,
+          updated: null,
+          url: "https://acme.atlassian.net/browse/SF-302",
+        },
+      ],
+    });
+
+    expect(formatted.subIssuesCount).toBe(2);
+    expect(formatted.subtasks).toHaveLength(2);
+    expect(formatted.subtasks?.[0]).toMatchObject({
+      key: "SF-301",
+      parentKey: "SF-300",
+      isSubtask: true,
+    });
+
+    // Merges full top-level search subtask with inline subtasks (outside JQL filter/limit) without duplication
+    const prepared = prepareProjectJiraIssues([
+      {
+        key: "SF-300",
+        summary: "Story with partial JQL match",
+        status: "In Progress",
+        subtask_count: 2,
+        subtasks: [
+          {
+            key: "SF-301",
+            summary: "Inline child 1",
+            status: "To Do",
+            priority: null,
+            issue_type: "Sub-task",
+            assignee: null,
+            updated: null,
+            url: null,
+          },
+          {
+            key: "SF-302",
+            summary: "Done child outside active JQL",
+            status: "Done",
+            priority: null,
+            issue_type: "Sub-task",
+            assignee: null,
+            updated: null,
+            url: "https://acme.atlassian.net/browse/SF-302",
+          },
+        ],
+      },
+      {
+        key: "SF-301",
+        summary: "Full JQL child 1",
+        status: "To Do",
+        assignee: "Ada Lovelace",
+        parent_key: "SF-300",
+        is_subtask: true,
+      },
+    ]);
+
+    const grouped = groupProjectIssues(prepared, { isJira: true });
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0].subIssuesCount).toBe(2);
+    expect(grouped[0].subtasks.map((s) => s.key)).toEqual(["SF-301", "SF-302"]);
+    // Full top-level JQL item wins for SF-301 while inline SF-302 is preserved
+    expect(grouped[0].subtasks[0].assignee).toBe("Ada Lovelace");
+    expect(grouped[0].subtasks[1].status).toBe("Done");
+  });
+
+  it("merges cached Jira sub-tasks and fetches missing Jira sub-tasks on demand in prepareOrchestratorStartPayload", async () => {
+    expect(buildJiraSubtasksJql(" sf-356 ")).toBe(
+      'parent = "SF-356" ORDER BY created ASC',
+    );
+    expect(
+      normalizeFetchedJiraSubtasks(
+        [
+          { key: "SF-356", summary: "Parent self-reference" },
+          { key: "  ", summary: "Blank key" },
+          { key: " SF-357 ", summary: "Child 1" },
+        ],
+        "sf-356",
+      ),
+    ).toEqual([
+      {
+        key: "SF-357",
+        summary: "Child 1",
+        parent_key: "SF-356",
+        is_subtask: true,
+      },
+    ]);
+
+    const grouped = groupProjectIssues(
+      prepareProjectJiraIssues([
+        {
+          key: "SF-356",
+          summary: "Story missing inline subtasks",
+          status: "In Progress",
+          subtask_count: 2,
+          subtasks: [],
+        },
+        {
+          key: "SF-360",
+          summary: "Standalone story",
+          status: "To Do",
+        },
+      ]),
+      { isJira: true },
+    );
+
+    const merged = mergeCachedJiraSubtasks(
+      grouped,
+      {
+        "SF-356": [
+          {
+            key: "SF-357",
+            summary: "Fetched sub-task 1",
+            status: "To Do",
+            url: "https://acme.atlassian.net/browse/SF-357",
+          },
+          {
+            key: "SF-358",
+            summary: "Fetched sub-task 2",
+            status: "Done",
+            url: "https://acme.atlassian.net/browse/SF-358",
+          },
+        ],
+      },
+      { projectId: 1, tasks: [] },
+    );
+    expect(merged[0].subtasks.map((s) => s.key)).toEqual(["SF-357", "SF-358"]);
+    expect(merged[1]).toBe(grouped[1]);
+
+    // Fetches missing Jira sub-tasks when grouped subtasks are empty or fewer than subIssuesCount
+    const fetchJiraSubtasks = vi.fn(async (): Promise<JiraIssueSummary[]> => [
+      {
+        key: "SF-357",
+        summary: "Fetched sub-task 1",
+        status: "To Do",
+        priority: "High",
+        issue_type: "Sub-task",
+        assignee: "Ada",
+        updated: null,
+        url: "https://acme.atlassian.net/browse/SF-357",
+        parent_key: "SF-356",
+        is_subtask: true,
+      },
+      {
+        key: "SF-358",
+        summary: "Fetched sub-task 2",
+        status: "Done",
+        priority: "Medium",
+        issue_type: "Sub-task",
+        assignee: null,
+        updated: null,
+        url: "https://acme.atlassian.net/browse/SF-358",
+        parent_key: "SF-356",
+        is_subtask: true,
+      },
+    ]);
+
+    const payloadFromMissing = await prepareOrchestratorStartPayload(
+      { id: 3, issue_source: "jira", path: "/tmp/app" },
+      {
+        key: "SF-356",
+        summary: "Story with unexpanded subtasks",
+        status: "In Progress",
+        subIssuesCount: 2,
+        subtasks: [{ key: "SF-357", summary: "Partial inline sub-task 1" }],
+      },
+      { fetchJiraSubtasks },
+    );
+    expect(fetchJiraSubtasks).toHaveBeenCalledTimes(1);
+    expect(fetchJiraSubtasks).toHaveBeenCalledWith("SF-356");
+    expect(payloadFromMissing).toMatchObject({
+      project_id: 3,
+      issue_provider: "jira",
+      key: "SF-356",
+      summary: "Story with unexpanded subtasks",
+    });
+    expect(payloadFromMissing.subtasks.map((s) => s.key)).toEqual([
+      "SF-357",
+      "SF-358",
+    ]);
+    expect(payloadFromMissing.subtasks[0].priority).toBe("High");
+
+    // Uses inline subtasks directly without re-fetching when all expected subtasks are already present
+    fetchJiraSubtasks.mockClear();
+    const payloadFromInline = await prepareOrchestratorStartPayload(
+      { id: 3, issue_source: "jira", path: "/tmp/app" },
+      {
+        key: "SF-356",
+        summary: "Story with all inline subtasks",
+        subIssuesCount: 2,
+        subtasks: [
+          { key: "SF-357", summary: "Inline 1" },
+          { key: "SF-358", summary: "Inline 2" },
+        ],
+      },
+      { fetchJiraSubtasks },
+    );
+    expect(fetchJiraSubtasks).not.toHaveBeenCalled();
+    expect(payloadFromInline.subtasks.map((s) => s.key)).toEqual([
+      "SF-357",
+      "SF-358",
+    ]);
+
+    // Propagates fetch errors and throws when no subtasks exist
+    fetchJiraSubtasks.mockRejectedValueOnce(new Error("Jira MCP unavailable"));
+    await expect(
+      prepareOrchestratorStartPayload(
+        { id: 3, issue_source: "jira", path: "/tmp/app" },
+        { key: "SF-356", summary: "Story", subIssuesCount: 1, subtasks: [] },
+        { fetchJiraSubtasks },
+      ),
+    ).rejects.toThrow("Jira MCP unavailable");
+
+    fetchJiraSubtasks.mockResolvedValueOnce([]);
+    await expect(
+      prepareOrchestratorStartPayload(
+        { id: 3, issue_source: "jira", path: "/tmp/app" },
+        { key: "SF-356", summary: "Story", subIssuesCount: 1, subtasks: [] },
+        { fetchJiraSubtasks },
       ),
     ).rejects.toThrow("Cannot start orchestrator: issue has no subtasks.");
   });

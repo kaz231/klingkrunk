@@ -305,12 +305,10 @@
 
 <ul class="space-y-ui-2-5" data-testid="project-issues-list">
   {#each groupedItems as item, index (`${item.key}:${index}`)}
-    {@const subtaskCount =
-      item.subtasks.length > 0
-        ? item.subtasks.length
-        : Number(item.subIssuesCount ?? 0) > 0
-          ? Number(item.subIssuesCount)
-          : 0}
+    {@const subtaskCount = Math.max(
+      item.subtasks.length,
+      Number(item.subIssuesCount ?? 0) > 0 ? Number(item.subIssuesCount) : 0,
+    )}
     {@const hasSubtasks = subtaskCount > 0}
     {@const isExpanded = hasSubtasks && expandedParentKeys.has(item.key)}
     {@const subtasksLoading = Boolean(loadingSubtaskKeys?.has(item.key))}
