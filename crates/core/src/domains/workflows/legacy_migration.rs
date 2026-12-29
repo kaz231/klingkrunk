@@ -638,7 +638,7 @@ impl GraphBuilder {
         &mut self,
         source_key: &str,
         item: &LegacyStepItem,
-        terminal_end_key: &str,
+        terminal_end_key: Option<&str>,
     ) {
         for (idx, slack) in item.slack_sidekicks.iter().enumerate() {
             let suffix = if idx == 0 {
@@ -658,11 +658,13 @@ impl GraphBuilder {
                 WorkflowNodeEvent::Completed,
                 slack_key.clone(),
             ));
-            self.edges.push(WorkflowEdgeInput::new(
-                slack_key,
-                WorkflowNodeEvent::Completed,
-                terminal_end_key,
-            ));
+            if let Some(end_key) = terminal_end_key {
+                self.edges.push(WorkflowEdgeInput::new(
+                    slack_key,
+                    WorkflowNodeEvent::Completed,
+                    end_key,
+                ));
+            }
         }
 
         for (idx, upd) in item.issue_update_sidekicks.iter().enumerate() {
@@ -708,11 +710,13 @@ impl GraphBuilder {
                     ));
                 }
             }
-            self.edges.push(WorkflowEdgeInput::new(
-                upd_key,
-                WorkflowNodeEvent::Completed,
-                terminal_end_key,
-            ));
+            if let Some(end_key) = terminal_end_key {
+                self.edges.push(WorkflowEdgeInput::new(
+                    upd_key,
+                    WorkflowNodeEvent::Completed,
+                    end_key,
+                ));
+            }
         }
     }
 
@@ -790,7 +794,11 @@ impl GraphBuilder {
                 next_key,
             ));
 
-            self.attach_sidekicks(&node_key, item, sidekick_end_key);
+            self.attach_sidekicks(
+                &node_key,
+                item,
+                loop_group_key.is_none().then_some(sidekick_end_key),
+            );
 
             if let Some(group_key) = created_loop_group {
                 self.loop_groups.push(WorkflowLoopGroupInput {

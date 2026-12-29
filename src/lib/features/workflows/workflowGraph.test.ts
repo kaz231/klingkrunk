@@ -24,7 +24,9 @@ import {
   createLoopGroupFromNodeInForm,
   edgeCanvasId,
   getAddableOptionsForTarget,
+  getEligibleLoopGroupCandidateKeys,
   getSelectedNodeTitle,
+  isNodeEligibleForLoopGroup,
   loopGroupCanvasId,
   nodeCanvasId,
   planEdgeRemoval,
@@ -740,7 +742,7 @@ describe("workflowGraph", () => {
       form.nodes.filter((n) => n.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END),
     ).toHaveLength(2);
 
-    // 4. Create loop group from step_2, add step_1 or another node, update limit, remove loop group
+    // 4. Create loop group from step_2: step_1 has paths to end/end_1 outside {step_2}, so addition is blocked
     const createdLoop = createLoopGroupFromNodeInForm(
       form,
       "step_2",
@@ -760,11 +762,15 @@ describe("workflowGraph", () => {
     form.loopGroups = updateLoopGroupInForm(form, gk, { iterationLimit: 5 });
     expect(form.loopGroups[0].iterationLimit).toBe(5);
 
-    const toggled = setNodeLoopGroupMembershipInForm(form, gk, "step_1", true);
-    form = { ...form, ...toggled };
-    expect(form.nodes.find((n) => n.nodeKey === "step_1")?.loopGroupKey).toBe(
+    const blockedToggle = setNodeLoopGroupMembershipInForm(
+      form,
       gk,
+      "step_1",
+      true,
     );
+    expect(
+      blockedToggle.nodes.find((n) => n.nodeKey === "step_1")?.loopGroupKey,
+    ).toBeNull();
 
     // Wire loop-back edge via addEdgeToForm / updateEdgeInForm / removeEdgeFromForm
     form.edges = addEdgeToForm(
@@ -1162,5 +1168,322 @@ describe("workflowGraph", () => {
       mergedItem.onSelect?.(mergedItem);
     }
     expect(selected).toEqual([WORKFLOW_NODE_EVENT.MERGED]);
+  });
+
+  it("limits loop group candidate additions to adjacent nodes outside end paths (O -> A -> B -> C -> End, B -> D, A -> E)", () => {
+    const step = (localKey: number, label: string) =>
+      makeScriptStep(label, `echo ${label}`, { localKey });
+
+    const makeExampleForm = (memberKeys: string[]): WorkflowFormState => {
+      const memberSet = new Set(memberKeys);
+      return {
+        name: "Eligibility Example",
+        isDefault: true,
+        branchTemplate: "{key}",
+        baseBranch: "main",
+        nodes: [
+          {
+            localKey: 1,
+            nodeKey: "start",
+            nodeType: WORKFLOW_GRAPH_NODE_TYPE.START,
+            label: "",
+            loopGroupKey: null,
+            step: null,
+          },
+          ...["O", "A", "B", "C", "D", "E"].map((key, idx) => ({
+            localKey: idx + 2,
+            nodeKey: key,
+            nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+            label: key,
+            loopGroupKey: memberSet.has(key) ? "loop_1" : null,
+            step: step(idx + 2, key),
+          })),
+          {
+            localKey: 20,
+            nodeKey: "End",
+            nodeType: WORKFLOW_GRAPH_NODE_TYPE.END,
+            label: "End",
+            loopGroupKey: null,
+            step: null,
+          },
+        ],
+        edges: [
+          {
+            localKey: 100,
+            sourceNodeKey: "start",
+            event: WORKFLOW_NODE_EVENT.COMPLETED,
+            targetNodeKey: "O",
+          },
+          {
+            localKey: 101,
+            sourceNodeKey: "O",
+            event: WORKFLOW_NODE_EVENT.COMPLETED,
+            targetNodeKey: "A",
+          },
+          {
+            localKey: 102,
+            sourceNodeKey: "A",
+            event: WORKFLOW_NODE_EVENT.COMPLETED,
+            targetNodeKey: "B",
+          },
+          {
+            localKey: 103,
+            sourceNodeKey: "B",
+            event: WORKFLOW_NODE_EVENT.COMPLETED,
+            targetNodeKey: "C",
+          },
+          {
+            localKey: 104,
+            sourceNodeKey: "C",
+            event: WORKFLOW_NODE_EVENT.COMPLETED,
+            targetNodeKey: "End",
+          },
+          {
+            localKey: 105,
+            sourceNodeKey: "B",
+            event: WORKFLOW_NODE_EVENT.FAILED,
+            targetNodeKey: "D",
+          },
+          {
+            localKey: 106,
+            sourceNodeKey: "A",
+            event: WORKFLOW_NODE_EVENT.FAILED,
+            targetNodeKey: "E",
+          },
+        ],
+        loopGroups: [
+          {
+            localKey: 200,
+            groupKey: "loop_1",
+            label: "Loop 1",
+            iterationLimit: 3,
+            entryNodeKey: memberKeys[0] ?? "",
+          },
+        ],
+      };
+    };
+
+    // With A in the group: O (incoming, path to End goes through A) and E (outgoing, no path to End)
+    // are allowed; B (path B -> C -> End), C (non-adjacent + path to End), and D (non-adjacent) are excluded.
+    let form = makeExampleForm(["A"]);
+    expect(
+      [...getEligibleLoopGroupCandidateKeys(form, "loop_1")].sort(),
+    ).toEqual(["E", "O"]);
+    expect(isNodeEligibleForLoopGroup(form, "loop_1", "A")).toBe(true);
+    expect(isNodeEligibleForLoopGroup(form, "loop_1", "O")).toBe(true);
+    expect(isNodeEligibleForLoopGroup(form, "loop_1", "E")).toBe(true);
+    expect(isNodeEligibleForLoopGroup(form, "loop_1", "B")).toBe(false);
+    expect(isNodeEligibleForLoopGroup(form, "loop_1", "C")).toBe(false);
+    expect(isNodeEligibleForLoopGroup(form, "loop_1", "D")).toBe(false);
+    expect(isNodeEligibleForLoopGroup(form, "loop_1", "start")).toBe(false);
+    expect(isNodeEligibleForLoopGroup(form, "loop_1", "End")).toBe(false);
+
+    // setNodeLoopGroupMembershipInForm blocks B, C, D and allows O and E
+    for (const blockedKey of ["B", "C", "D"]) {
+      const blocked = setNodeLoopGroupMembershipInForm(
+        form,
+        "loop_1",
+        blockedKey,
+        true,
+      );
+      expect(
+        blocked.nodes.find((n) => n.nodeKey === blockedKey)?.loopGroupKey,
+      ).toBeNull();
+    }
+    form = {
+      ...form,
+      ...setNodeLoopGroupMembershipInForm(form, "loop_1", "O", true),
+    };
+    expect(form.nodes.find((n) => n.nodeKey === "O")?.loopGroupKey).toBe(
+      "loop_1",
+    );
+    form = {
+      ...form,
+      ...setNodeLoopGroupMembershipInForm(form, "loop_1", "E", true),
+    };
+    expect(form.nodes.find((n) => n.nodeKey === "E")?.loopGroupKey).toBe(
+      "loop_1",
+    );
+
+    // Removing all members leaves an empty group where any ungrouped step node can seed
+    for (const key of ["O", "A", "E"]) {
+      form = {
+        ...form,
+        ...setNodeLoopGroupMembershipInForm(form, "loop_1", key, false),
+      };
+    }
+    expect(
+      [...getEligibleLoopGroupCandidateKeys(form, "loop_1")].sort(),
+    ).toEqual(["A", "B", "C", "D", "E", "O"]);
+  });
+
+  it("excludes nodes in other loop groups and nodes reaching End via external cycles or direct edges", () => {
+    const step = (localKey: number, label: string) =>
+      makeScriptStep(label, `echo ${label}`, { localKey });
+
+    const form: WorkflowFormState = {
+      name: "Edge Cases",
+      isDefault: true,
+      branchTemplate: "{key}",
+      baseBranch: "main",
+      nodes: [
+        {
+          localKey: 1,
+          nodeKey: "start",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.START,
+          label: "",
+          loopGroupKey: null,
+          step: null,
+        },
+        {
+          localKey: 2,
+          nodeKey: "entry",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+          label: "Entry",
+          loopGroupKey: "loop_1",
+          step: step(2, "Entry"),
+        },
+        {
+          localKey: 3,
+          nodeKey: "leaf_1",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+          label: "Leaf 1",
+          loopGroupKey: null,
+          step: step(3, "Leaf 1"),
+        },
+        {
+          localKey: 4,
+          nodeKey: "leaf_2",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+          label: "Leaf 2",
+          loopGroupKey: null,
+          step: step(4, "Leaf 2"),
+        },
+        {
+          localKey: 5,
+          nodeKey: "other_member",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+          label: "Other",
+          loopGroupKey: "loop_2",
+          step: step(5, "Other"),
+        },
+        {
+          localKey: 6,
+          nodeKey: "direct_end_branch",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+          label: "Direct End",
+          loopGroupKey: null,
+          step: step(6, "Direct End"),
+        },
+        {
+          localKey: 7,
+          nodeKey: "cycle_to_end",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+          label: "Cycle End",
+          loopGroupKey: null,
+          step: step(7, "Cycle End"),
+        },
+        {
+          localKey: 8,
+          nodeKey: "end",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.END,
+          label: "End",
+          loopGroupKey: null,
+          step: null,
+        },
+      ],
+      edges: [
+        {
+          localKey: 10,
+          sourceNodeKey: "start",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "entry",
+        },
+        {
+          localKey: 11,
+          sourceNodeKey: "entry",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "end",
+        },
+        {
+          localKey: 12,
+          sourceNodeKey: "entry",
+          event: WORKFLOW_NODE_EVENT.FAILED,
+          targetNodeKey: "leaf_1",
+        },
+        {
+          localKey: 13,
+          sourceNodeKey: "leaf_1",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "leaf_2",
+        },
+        {
+          localKey: 14,
+          sourceNodeKey: "entry",
+          event: WORKFLOW_NODE_EVENT.FAILED,
+          targetNodeKey: "other_member",
+        },
+        {
+          localKey: 15,
+          sourceNodeKey: "entry",
+          event: WORKFLOW_NODE_EVENT.FAILED,
+          targetNodeKey: "direct_end_branch",
+        },
+        {
+          localKey: 16,
+          sourceNodeKey: "direct_end_branch",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "end",
+        },
+        {
+          localKey: 17,
+          sourceNodeKey: "direct_end_branch",
+          event: WORKFLOW_NODE_EVENT.FAILED,
+          targetNodeKey: "entry",
+        },
+        {
+          localKey: 18,
+          sourceNodeKey: "entry",
+          event: WORKFLOW_NODE_EVENT.FAILED,
+          targetNodeKey: "cycle_to_end",
+        },
+        {
+          localKey: 19,
+          sourceNodeKey: "cycle_to_end",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "direct_end_branch",
+        },
+      ],
+      loopGroups: [
+        {
+          localKey: 20,
+          groupKey: "loop_1",
+          label: "Loop 1",
+          iterationLimit: 3,
+          entryNodeKey: "entry",
+        },
+        {
+          localKey: 21,
+          groupKey: "loop_2",
+          label: "Loop 2",
+          iterationLimit: 2,
+          entryNodeKey: "other_member",
+        },
+      ],
+    };
+
+    // Initially only leaf_1 is adjacent without an end path or another loop group
+    expect([...getEligibleLoopGroupCandidateKeys(form, "loop_1")]).toEqual([
+      "leaf_1",
+    ]);
+
+    // After adding leaf_1, leaf_2 becomes adjacent and eligible
+    const nextForm: WorkflowFormState = {
+      ...form,
+      ...setNodeLoopGroupMembershipInForm(form, "loop_1", "leaf_1", true),
+    };
+    expect([...getEligibleLoopGroupCandidateKeys(nextForm, "loop_1")]).toEqual([
+      "leaf_2",
+    ]);
   });
 });

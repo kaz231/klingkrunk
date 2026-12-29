@@ -32,6 +32,10 @@ import {
   deserializeWorkflowToFormGraph,
   serializeFormGraphToInput,
 } from "./graphCodec.js";
+import {
+  findIneligibleLoopGroupMembers,
+  INELIGIBLE_LOOP_MEMBER_REASON,
+} from "./loopGroupEligibility.js";
 import { isScriptStepType, WORKFLOW_STEP_TYPE } from "./steps/shared.js";
 import {
   WORKFLOW_GRAPH_NODE_TYPE,
@@ -1101,6 +1105,7 @@ export function validateWorkflowGraphDraft(
   }
 
   const adj: number[][] = Array.from({ length: nodes.length }, () => []);
+  const reverseAdj: number[][] = Array.from({ length: nodes.length }, () => []);
   const seenEdges = new Set<string>();
 
   for (const edge of edges) {
@@ -1157,8 +1162,10 @@ export function validateWorkflowGraphDraft(
     }
     seenEdges.add(triple);
     adj[srcIdx].push(tgtIdx);
+    reverseAdj[tgtIdx].push(srcIdx);
   }
 
+  const endIndicesSet = new Set<number>(endIndices);
   const groupKeys = new Set<string>();
   for (const group of loopGroups) {
     const groupKey = String(group.groupKey ?? "").trim();
@@ -1298,6 +1305,27 @@ export function validateWorkflowGraphDraft(
         message: `Loop group '${groupLabel}' contains a nested cycle that does not pass through entry node '${describeNodeForError(entryNode)}'.`,
         groupKey,
         nodeKey: entryKey,
+      });
+    }
+
+    const ineligibleMembers = findIneligibleLoopGroupMembers(
+      entryIdx,
+      memberSet,
+      endIndicesSet,
+      adj,
+      reverseAdj,
+    );
+    for (const ineligible of ineligibleMembers) {
+      const memberNode = nodes[ineligible.idx];
+      const detail =
+        ineligible.reason === INELIGIBLE_LOOP_MEMBER_REASON.END_PATH
+          ? `has a directed path to an end node outside the loop group`
+          : `is not adjacent to an eligible member of the loop group`;
+      issues.push({
+        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
+        message: `Node '${describeNodeForError(memberNode)}' inside loop group '${groupLabel}' ${detail}.`,
+        groupKey,
+        nodeKey: memberNode.nodeKey,
       });
     }
   }

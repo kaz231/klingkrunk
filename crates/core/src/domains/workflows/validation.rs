@@ -1246,12 +1246,128 @@ fn has_directed_cycle(subset: &HashSet<usize>, adj: &[Vec<usize>]) -> bool {
     false
 }
 
+fn build_reverse_adjacency(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut reverse = vec![Vec::new(); adj.len()];
+    for (u, targets) in adj.iter().enumerate() {
+        for &v in targets {
+            reverse[v].push(u);
+        }
+    }
+    reverse
+}
+
+fn is_adjacent_to_member_set(
+    candidate_idx: usize,
+    member_indices: &HashSet<usize>,
+    adj: &[Vec<usize>],
+    reverse_adj: &[Vec<usize>],
+) -> bool {
+    adj[candidate_idx]
+        .iter()
+        .any(|v| member_indices.contains(v))
+        || reverse_adj[candidate_idx]
+            .iter()
+            .any(|u| member_indices.contains(u))
+}
+
+fn has_directed_path_to_end_outside_group(
+    start_idx: usize,
+    blocked_indices: &HashSet<usize>,
+    end_indices: &HashSet<usize>,
+    adj: &[Vec<usize>],
+) -> bool {
+    if blocked_indices.contains(&start_idx) {
+        return false;
+    }
+    if end_indices.contains(&start_idx) {
+        return true;
+    }
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::new();
+    visited.insert(start_idx);
+    queue.push_back(start_idx);
+    while let Some(u) = queue.pop_front() {
+        for &v in &adj[u] {
+            if blocked_indices.contains(&v) {
+                continue;
+            }
+            if end_indices.contains(&v) {
+                return true;
+            }
+            if visited.insert(v) {
+                queue.push_back(v);
+            }
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IneligibleLoopMemberReason {
+    NotAdjacent,
+    EndPath,
+}
+
+fn find_first_ineligible_loop_member(
+    entry_idx: usize,
+    member_set: &HashSet<usize>,
+    end_indices: &HashSet<usize>,
+    adj: &[Vec<usize>],
+    reverse_adj: &[Vec<usize>],
+) -> Option<(usize, IneligibleLoopMemberReason)> {
+    let mut eligible = HashSet::with_capacity(member_set.len());
+    eligible.insert(entry_idx);
+
+    let mut ordered_members: Vec<usize> = member_set.iter().copied().collect();
+    ordered_members.sort_unstable();
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &member_idx in &ordered_members {
+            if eligible.contains(&member_idx) {
+                continue;
+            }
+            if is_adjacent_to_member_set(member_idx, &eligible, adj, reverse_adj)
+                && !has_directed_path_to_end_outside_group(member_idx, &eligible, end_indices, adj)
+            {
+                eligible.insert(member_idx);
+                changed = true;
+            }
+        }
+    }
+
+    for member_idx in ordered_members {
+        if !eligible.contains(&member_idx) {
+            let reason = if has_directed_path_to_end_outside_group(
+                member_idx,
+                &eligible,
+                end_indices,
+                adj,
+            ) {
+                IneligibleLoopMemberReason::EndPath
+            } else {
+                IneligibleLoopMemberReason::NotAdjacent
+            };
+            return Some((member_idx, reason));
+        }
+    }
+    None
+}
+
 fn validate_loop_group_structure(
     loop_groups: &[WorkflowLoopGroupInput],
     nodes: &[WorkflowNodeInput],
+    node_types: &[WorkflowNodeType],
     key_to_idx: &HashMap<String, usize>,
     adj: &[Vec<usize>],
 ) -> Result<(), WorkflowValidationError> {
+    let reverse_adj = build_reverse_adjacency(adj);
+    let end_indices: HashSet<usize> = node_types
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, nt)| nt.is_end().then_some(idx))
+        .collect();
     for group in loop_groups {
         let group_key = group.group_key.as_str();
         let entry_idx = key_to_idx[group.entry_node_key.as_str()];
@@ -1313,6 +1429,32 @@ fn validate_loop_group_structure(
                 ),
             )
             .with_group_key(group_key));
+        }
+
+        if let Some((member_idx, reason)) = find_first_ineligible_loop_member(
+            entry_idx,
+            &member_set,
+            &end_indices,
+            adj,
+            &reverse_adj,
+        ) {
+            let detail = match reason {
+                IneligibleLoopMemberReason::EndPath => {
+                    "has a directed path to an end node outside the loop group"
+                }
+                IneligibleLoopMemberReason::NotAdjacent => {
+                    "is not adjacent to an eligible member of the loop group"
+                }
+            };
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::LoopGroup,
+                format!(
+                    "Node '{}' inside loop group '{group_key}' {detail}",
+                    nodes[member_idx].node_key
+                ),
+            )
+            .with_group_key(group_key)
+            .with_node_key(&nodes[member_idx].node_key));
         }
 
         // Every node in the loop group must be reachable from entry_node_key within the group.
@@ -1476,7 +1618,7 @@ pub fn validate_workflow_graph_structured(
 
     validate_connectivity(&nodes, &node_types, &adj)?;
     validate_cycles_and_nesting(&nodes, &adj)?;
-    validate_loop_group_structure(&loop_groups, &nodes, &key_to_idx, &adj)?;
+    validate_loop_group_structure(&loop_groups, &nodes, &node_types, &key_to_idx, &adj)?;
 
     Ok(WorkflowGraphInput {
         nodes,
@@ -1817,14 +1959,12 @@ mod tests {
                 test_node.clone(),
                 fix_node.clone(),
                 WorkflowNodeInput::end("end_ok", Some("Done")),
-                WorkflowNodeInput::end("end_fail", Some("Failed")),
             ],
             edges: vec![
                 WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "test"),
                 WorkflowEdgeInput::new("test", WorkflowNodeEvent::Completed, "end_ok"),
                 WorkflowEdgeInput::new("test", WorkflowNodeEvent::Failed, "fix"),
                 WorkflowEdgeInput::new("fix", WorkflowNodeEvent::Completed, "test"),
-                WorkflowEdgeInput::new("fix", WorkflowNodeEvent::Failed, "end_fail"),
             ],
             loop_groups: vec![WorkflowLoopGroupInput {
                 group_key: "retry_loop".to_string(),
@@ -1948,6 +2088,118 @@ mod tests {
             validate_workflow_graph(&nested_loops)
                 .unwrap_err()
                 .contains("Nested loop groups are not allowed")
+        );
+    }
+
+    #[test]
+    fn validate_workflow_graph_rejects_ineligible_loop_group_members() {
+        let mut node_o = WorkflowNodeInput::script("O", Some("O"), "echo O");
+        let mut node_a = WorkflowNodeInput::script("A", Some("A"), "echo A");
+        let mut node_b = WorkflowNodeInput::script("B", Some("B"), "echo B");
+        let mut node_c = WorkflowNodeInput::script("C", Some("C"), "echo C");
+        let mut node_d = WorkflowNodeInput::script("D", Some("D"), "echo D");
+        let mut node_e = WorkflowNodeInput::script("E", Some("E"), "echo E");
+
+        let mut make_graph = |members: &[&str], extra_edges: Vec<WorkflowEdgeInput>| {
+            let member_set: HashSet<&str> = members.iter().copied().collect();
+            node_o.loop_group_key = member_set.contains("O").then(|| "loop_1".to_string());
+            node_a.loop_group_key = member_set.contains("A").then(|| "loop_1".to_string());
+            node_b.loop_group_key = member_set.contains("B").then(|| "loop_1".to_string());
+            node_c.loop_group_key = member_set.contains("C").then(|| "loop_1".to_string());
+            node_d.loop_group_key = member_set.contains("D").then(|| "loop_1".to_string());
+            node_e.loop_group_key = member_set.contains("E").then(|| "loop_1".to_string());
+
+            let mut edges = vec![
+                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "A"),
+                WorkflowEdgeInput::new("O", WorkflowNodeEvent::Completed, "A"),
+                WorkflowEdgeInput::new("A", WorkflowNodeEvent::Completed, "B"),
+                WorkflowEdgeInput::new("B", WorkflowNodeEvent::Completed, "C"),
+                WorkflowEdgeInput::new("C", WorkflowNodeEvent::Completed, "End"),
+                WorkflowEdgeInput::new("B", WorkflowNodeEvent::Failed, "D"),
+                WorkflowEdgeInput::new("A", WorkflowNodeEvent::Failed, "E"),
+            ];
+            edges.extend(extra_edges);
+
+            WorkflowGraphInput {
+                nodes: vec![
+                    WorkflowNodeInput::start("start"),
+                    node_o.clone(),
+                    node_a.clone(),
+                    node_b.clone(),
+                    node_c.clone(),
+                    node_d.clone(),
+                    node_e.clone(),
+                    WorkflowNodeInput::end("End", Some("End")),
+                ],
+                edges,
+                loop_groups: vec![WorkflowLoopGroupInput {
+                    group_key: "loop_1".to_string(),
+                    label: Some("Loop 1".to_string()),
+                    iteration_limit: 3,
+                    entry_node_key: "A".to_string(),
+                }],
+            }
+        };
+
+        // Valid loop with O (incoming to A) and E (outgoing from A, looped via E -> O -> A).
+        let valid_graph = make_graph(
+            &["A", "O", "E"],
+            vec![WorkflowEdgeInput::new(
+                "E",
+                WorkflowNodeEvent::Completed,
+                "O",
+            )],
+        );
+        assert!(validate_workflow_graph(&valid_graph).is_ok());
+
+        // Rejects B when B has a directed path to End outside the group (B -> C -> End), even with B -> A loop-back.
+        let invalid_b = make_graph(
+            &["A", "B"],
+            vec![
+                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "O"),
+                WorkflowEdgeInput::new("B", WorkflowNodeEvent::Failed, "A"),
+            ],
+        );
+        let err_b = validate_workflow_graph(&invalid_b).unwrap_err();
+        assert!(
+            err_b.contains("directed path to an end node"),
+            "unexpected error for B: {err_b}"
+        );
+
+        // Rejects C when C is not adjacent to A and reaches End.
+        let invalid_c = make_graph(
+            &["A", "E", "C"],
+            vec![
+                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "O"),
+                WorkflowEdgeInput::new("E", WorkflowNodeEvent::Completed, "A"),
+            ],
+        );
+        assert!(validate_workflow_graph(&invalid_c).is_err());
+
+        // Rejects D when D is not adjacent to any eligible group member (even without a path to End).
+        let invalid_d = make_graph(
+            &["A", "E", "D"],
+            vec![
+                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "O"),
+                WorkflowEdgeInput::new("E", WorkflowNodeEvent::Completed, "A"),
+            ],
+        );
+        assert!(validate_workflow_graph(&invalid_d).is_err());
+
+        // Direct structural check confirms non-adjacent member D is rejected with NotAdjacent.
+        let adj = vec![
+            vec![1],    // 0: A -> B
+            vec![2, 3], // 1: B -> C, D
+            vec![4],    // 2: C -> End
+            vec![],     // 3: D
+            vec![],     // 4: End
+        ];
+        let reverse_adj = build_reverse_adjacency(&adj);
+        let member_set: HashSet<usize> = [0, 3].into_iter().collect();
+        let end_indices: HashSet<usize> = [4].into_iter().collect();
+        assert_eq!(
+            find_first_ineligible_loop_member(0, &member_set, &end_indices, &adj, &reverse_adj),
+            Some((3, IneligibleLoopMemberReason::NotAdjacent))
         );
     }
 

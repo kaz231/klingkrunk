@@ -23,7 +23,10 @@
     type WorkflowLoopGroupDraft,
     type WorkflowNodeEvent,
   } from "../types.js";
-  import { getGraphNodeDisplayTitle } from "../workflowGraph.js";
+  import {
+    getEligibleLoopGroupCandidateKeys,
+    getGraphNodeDisplayTitle,
+  } from "../workflowGraph.js";
 
   interface Props {
     group: WorkflowLoopGroupDraft;
@@ -72,6 +75,9 @@
     candidateNodes.filter((n) => n.loopGroupKey === group.groupKey),
   );
   let memberKeySet = $derived(new Set(memberNodes.map((n) => n.nodeKey)));
+  let eligibleCandidateKeys = $derived(
+    getEligibleLoopGroupCandidateKeys({ nodes, edges }, group.groupKey),
+  );
   let outsideTargets = $derived(
     nodes.filter(
       (n) =>
@@ -269,18 +275,23 @@
         {#each candidateNodes as cand (cand.nodeKey)}
           {@const inThisGroup = cand.loopGroupKey === group.groupKey}
           {@const inOtherGroup = Boolean(cand.loopGroupKey) && !inThisGroup}
+          {@const isEligible =
+            inThisGroup ||
+            (!inOtherGroup && eligibleCandidateKeys.has(cand.nodeKey))}
           <label
-            class="flex cursor-pointer items-center justify-between gap-ui-2 rounded-ui-md px-ui-2 py-ui-1 text-ui-xs hover:bg-surface-elevated/60"
+            class="flex items-center justify-between gap-ui-2 rounded-ui-md px-ui-2 py-ui-1 text-ui-xs {isEligible
+              ? 'cursor-pointer hover:bg-surface-elevated/60'
+              : 'cursor-not-allowed opacity-60'}"
           >
             <span class="flex min-w-0 items-center gap-ui-2">
               <input
                 type="checkbox"
                 checked={inThisGroup}
-                disabled={inOtherGroup}
+                disabled={!isEligible}
                 data-testid="loop-group-member-{cand.nodeKey}"
                 onchange={(e) =>
                   onToggleMember?.(cand.nodeKey, e.currentTarget.checked)}
-                class="size-3.5 rounded-ui-sm border-border-strong bg-surface-base text-accent-primary focus:ring-focus-ring"
+                class="size-3.5 rounded-ui-sm border-border-strong bg-surface-base text-accent-primary focus:ring-focus-ring disabled:cursor-not-allowed"
               />
               <span class="truncate text-text-primary">
                 {getGraphNodeDisplayTitle(cand)}
@@ -292,6 +303,8 @@
               </Badge>
             {:else if inOtherGroup}
               <span class="text-2xs text-text-subtle">In another loop</span>
+            {:else if !isEligible}
+              <span class="text-2xs text-text-subtle">Ineligible</span>
             {/if}
           </label>
         {/each}

@@ -1758,7 +1758,11 @@ test.describe("Tier 3 — Unified Graph Branches, Loop Groups & Validation", () 
     await app.workflows.drawer.getByLabel(/Label/).fill("Run Tests");
     await app.workflows.drawer.getByLabel("Command").fill("pnpm test");
 
-    await app.workflows.addStep("ai_agent");
+    await app.workflows.addBranchFromStep(0, {
+      event: "failed",
+      stepType: "ai_agent",
+      mode: "parallel",
+    });
     await app.workflows.drawer.getByLabel(/Label/).fill("Fix Failures");
     await app.workflows.drawer.getByLabel("Prompt").fill("Fix failing tests");
 
