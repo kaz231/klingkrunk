@@ -8,6 +8,7 @@ export const ISSUE_HOSTING = Object.freeze({
 export type IssueHosting = (typeof ISSUE_HOSTING)[keyof typeof ISSUE_HOSTING];
 
 export const GH_ASSIGNED_TO_ME = "is:open assignee:@me" as const;
+export const DEFAULT_ADDITIONAL_CONTEXT = "None";
 
 export const GITHUB_ISSUE_STATUS = Object.freeze({
   OPEN: "open",

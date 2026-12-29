@@ -13,14 +13,10 @@
     WorkflowGraphEdgeDraft,
     WorkflowGraphNodeDraft,
   } from "../types.js";
-  import { getGraphNodeDisplayTitle } from "../workflowGraph.js";
+  import { getGraphNodeDisplayTitle } from "../nodes/displayTitle.js";
+  import type { StartNodePatch } from "../nodes/shared.js";
   import AddContextButton from "./AddContextButton.svelte";
   import PlaceholderWarning from "./PlaceholderWarning.svelte";
-
-  interface StartPatch {
-    branchTemplate?: string;
-    baseBranch?: string;
-  }
 
   interface Props {
     node: WorkflowGraphNodeDraft;
@@ -31,7 +27,7 @@
     remoteBranches?: string[];
     blackboardTree?: BlackboardTreeNode[];
     projectId?: number | null;
-    onUpdate?: (patch: StartPatch) => void;
+    onUpdate?: (patch: StartNodePatch) => void;
     onOpenAddBranch?: () => void;
     onRemoveEdge?: (edgeLocalKey: number) => void;
   }

@@ -4,7 +4,7 @@
   import goIconUrl from "../../../../assets/go.svg";
   import javascriptIconUrl from "../../../../assets/javascript.svg";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
-  import { WORKFLOW_HANDLE, type StepNodeData } from "../workflowGraph.js";
+  import { WORKFLOW_HANDLE, type StepNodeData } from "../nodes/shared.js";
   import WorkflowAddNodeMenu from "./WorkflowAddNodeMenu.svelte";
 
   interface Props {

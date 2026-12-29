@@ -3,7 +3,7 @@
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import { WORKFLOW_GRAPH_NODE_TYPE } from "../types.js";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
-  import { WORKFLOW_HANDLE, type StartNodeData } from "../workflowGraph.js";
+  import { WORKFLOW_HANDLE, type StartNodeData } from "../nodes/shared.js";
   import WorkflowAddNodeMenu from "./WorkflowAddNodeMenu.svelte";
 
   interface Props {

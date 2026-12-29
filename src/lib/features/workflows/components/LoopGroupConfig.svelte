@@ -23,10 +23,8 @@
     type WorkflowLoopGroupDraft,
     type WorkflowNodeEvent,
   } from "../types.js";
-  import {
-    getEligibleLoopGroupCandidateKeys,
-    getGraphNodeDisplayTitle,
-  } from "../workflowGraph.js";
+  import { getEligibleLoopGroupCandidateKeys } from "../loopGroupEligibility.js";
+  import { getGraphNodeDisplayTitle } from "../nodes/displayTitle.js";
 
   interface Props {
     group: WorkflowLoopGroupDraft;

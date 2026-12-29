@@ -31,11 +31,9 @@
     type WorkflowStepAny,
     type WorkflowStepContext,
   } from "../types.js";
-  import {
-    getGraphNodeDisplayTitle,
-    isNodeEligibleForLoopGroup,
-    type StepPatch,
-  } from "../workflowGraph.js";
+  import { isNodeEligibleForLoopGroup } from "../loopGroupEligibility.js";
+  import { getGraphNodeDisplayTitle } from "../nodes/displayTitle.js";
+  import type { StepPatch } from "../nodes/shared.js";
   import ScriptRetryLimitField from "./ScriptRetryLimitField.svelte";
 
   interface Props {

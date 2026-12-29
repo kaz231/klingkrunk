@@ -1,7 +1,7 @@
 <script lang="ts">
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
-  import type { LoopGroupNodeData } from "../workflowGraph.js";
+  import type { LoopGroupNodeData } from "../nodes/shared.js";
 
   interface Props {
     id: string;

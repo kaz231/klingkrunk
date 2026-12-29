@@ -12,7 +12,7 @@
     WorkflowGraphEdgeDraft,
     WorkflowGraphNodeDraft,
   } from "../types.js";
-  import { getGraphNodeDisplayTitle } from "../workflowGraph.js";
+  import { getGraphNodeDisplayTitle } from "../nodes/displayTitle.js";
 
   interface Props {
     node: WorkflowGraphNodeDraft;

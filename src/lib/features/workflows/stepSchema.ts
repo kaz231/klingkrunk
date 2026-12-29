@@ -8,7 +8,7 @@ import type {
   ProjectTechnologies,
   PrTemplateInfo,
 } from "$lib/features/projects";
-import { DEFAULT_ADDITIONAL_CONTEXT } from "$lib/features/tasks";
+import { DEFAULT_ADDITIONAL_CONTEXT } from "$lib/shared/utils/issueHosting.js";
 import {
   agentSupportsEffort,
   agentSupportsSandbox,
@@ -32,10 +32,7 @@ import {
   deserializeWorkflowToFormGraph,
   serializeFormGraphToInput,
 } from "./graphCodec.js";
-import {
-  findIneligibleLoopGroupMembers,
-  INELIGIBLE_LOOP_MEMBER_REASON,
-} from "./loopGroupEligibility.js";
+import { validateLoopGroupStructure } from "./loopGroupEligibility.js";
 import { isScriptStepType, WORKFLOW_STEP_TYPE } from "./steps/shared.js";
 import {
   WORKFLOW_GRAPH_NODE_TYPE,
@@ -911,30 +908,6 @@ function bfsReachable(
   return visited;
 }
 
-function hasDirectedCycleInSubset(
-  subset: ReadonlySet<number>,
-  adjacency: readonly number[][],
-): boolean {
-  const state = new Map<number, number>();
-  function dfs(u: number): boolean {
-    state.set(u, 1);
-    for (const v of adjacency[u]) {
-      if (!subset.has(v)) continue;
-      const st = state.get(v) ?? 0;
-      if (st === 1) return true;
-      if (st === 0 && dfs(v)) return true;
-    }
-    state.set(u, 2);
-    return false;
-  }
-  for (const nodeIdx of subset) {
-    if ((state.get(nodeIdx) ?? 0) === 0 && dfs(nodeIdx)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function tarjanSccs(adjacency: readonly number[][]): number[][] {
   const n = adjacency.length;
   let index = 0;
@@ -1169,8 +1142,6 @@ export function validateWorkflowGraphDraft(
   const groupKeys = new Set<string>();
   for (const group of loopGroups) {
     const groupKey = String(group.groupKey ?? "").trim();
-    const groupLabel =
-      String(group.label ?? "").trim() || groupKey || "Loop group";
     if (!groupKey) {
       issues.push({
         kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
@@ -1188,146 +1159,18 @@ export function validateWorkflowGraphDraft(
     }
     groupKeys.add(groupKey);
 
-    const limitErr = validateLoopIterationLimit(group.iterationLimit);
-    if (limitErr) {
-      issues.push({
-        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
-        message: `Loop group '${groupLabel}': ${limitErr}`,
-        groupKey,
-      });
-    }
-
-    const entryKey = String(group.entryNodeKey ?? "").trim();
-    const entryIdx = keyToIdx.get(entryKey);
-    if (!entryKey || entryIdx === undefined) {
-      issues.push({
-        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
-        message: `Loop group '${groupLabel}' must specify a valid entry node.`,
-        groupKey,
-      });
-      continue;
-    }
-    const entryNode = nodes[entryIdx];
-    if (
-      entryNode.nodeType === WORKFLOW_GRAPH_NODE_TYPE.START ||
-      entryNode.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END
-    ) {
-      issues.push({
-        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
-        message: `Loop group '${groupLabel}' entry node cannot be a start or end node.`,
-        groupKey,
-        nodeKey: entryKey,
-      });
-      continue;
-    }
-    if (entryNode.loopGroupKey !== groupKey) {
-      issues.push({
-        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
-        message: `Loop group '${groupLabel}' entry node '${describeNodeForError(entryNode)}' must belong to the loop group.`,
-        groupKey,
-        nodeKey: entryKey,
-      });
-      continue;
-    }
-
-    const memberSet = new Set<number>();
-    for (let idx = 0; idx < nodes.length; idx += 1) {
-      if (nodes[idx].loopGroupKey === groupKey) {
-        memberSet.add(idx);
-      }
-    }
-
-    for (let u = 0; u < adj.length; u += 1) {
-      if (memberSet.has(u)) continue;
-      for (const v of adj[u]) {
-        if (memberSet.has(v) && v !== entryIdx) {
-          issues.push({
-            kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
-            message: `Edge from '${describeNodeForError(nodes[u])}' enters loop group '${groupLabel}' at non-entry node '${describeNodeForError(nodes[v])}'.`,
-            groupKey,
-            nodeKey: nodes[v].nodeKey,
-          });
-        }
-      }
-    }
-
-    let hasLoopBack = false;
-    let hasExit = false;
-    for (const u of memberSet) {
-      for (const v of adj[u]) {
-        if (v === entryIdx) hasLoopBack = true;
-        if (!memberSet.has(v)) hasExit = true;
-      }
-    }
-    if (!hasLoopBack) {
-      issues.push({
-        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
-        message: `Loop group '${groupLabel}' must have at least one loop-back edge targeting '${describeNodeForError(entryNode)}'.`,
-        groupKey,
-        nodeKey: entryKey,
-      });
-    }
-    if (!hasExit) {
-      issues.push({
-        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
-        message: `Loop group '${groupLabel}' must have at least one exit edge leaving the loop group.`,
-        groupKey,
-      });
-    }
-
-    const visitedInGroup = new Set<number>([entryIdx]);
-    const queue = [entryIdx];
-    for (let head = 0; head < queue.length; head += 1) {
-      const u = queue[head];
-      for (const v of adj[u]) {
-        if (memberSet.has(v) && !visitedInGroup.has(v)) {
-          visitedInGroup.add(v);
-          queue.push(v);
-        }
-      }
-    }
-    for (const memberIdx of memberSet) {
-      if (!visitedInGroup.has(memberIdx)) {
-        issues.push({
-          kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
-          message: `Node '${describeNodeForError(nodes[memberIdx])}' inside loop group '${groupLabel}' is unreachable from entry node '${describeNodeForError(entryNode)}'.`,
-          groupKey,
-          nodeKey: nodes[memberIdx].nodeKey,
-        });
-      }
-    }
-
-    const bodyWithoutEntry = new Set(memberSet);
-    bodyWithoutEntry.delete(entryIdx);
-    if (hasDirectedCycleInSubset(bodyWithoutEntry, adj)) {
-      issues.push({
-        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
-        message: `Loop group '${groupLabel}' contains a nested cycle that does not pass through entry node '${describeNodeForError(entryNode)}'.`,
-        groupKey,
-        nodeKey: entryKey,
-      });
-    }
-
-    const ineligibleMembers = findIneligibleLoopGroupMembers(
-      entryIdx,
-      memberSet,
-      endIndicesSet,
-      adj,
-      reverseAdj,
+    issues.push(
+      ...validateLoopGroupStructure({
+        group,
+        nodes,
+        keyToIdx,
+        endIndicesSet,
+        adj,
+        reverseAdj,
+        limitError: validateLoopIterationLimit(group.iterationLimit),
+        describeNode: describeNodeForError,
+      }),
     );
-    for (const ineligible of ineligibleMembers) {
-      const memberNode = nodes[ineligible.idx];
-      const detail =
-        ineligible.reason === INELIGIBLE_LOOP_MEMBER_REASON.END_PATH
-          ? `has a directed path to an end node outside the loop group`
-          : `is not adjacent to an eligible member of the loop group`;
-      issues.push({
-        kind: WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP,
-        message: `Node '${describeNodeForError(memberNode)}' inside loop group '${groupLabel}' ${detail}.`,
-        groupKey,
-        nodeKey: memberNode.nodeKey,
-      });
-    }
   }
 
   for (const node of nodes) {
