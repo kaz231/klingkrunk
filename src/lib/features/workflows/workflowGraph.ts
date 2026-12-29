@@ -5,6 +5,10 @@ import {
   projectSupportsIssueUpdate,
 } from "$lib/shared/utils/issueHosting.js";
 import {
+  buildIndexedAdjacency,
+  computeEligibleCandidateIndices,
+} from "./loopGroupEligibility.js";
+import {
   allocLocalKey,
   createWorkflowStep,
   DEFAULT_LOOP_ITERATION_LIMIT,
@@ -2056,6 +2060,76 @@ export function updateLoopGroupInForm(
   );
 }
 
+/**
+ * Computes the set of node keys eligible to be added to `groupKey`:
+ * non-start, non-end, ungrouped nodes that either seed an empty group or have
+ * an incoming/outgoing edge to a current member and no directed path to an end
+ * node without passing through a current group member.
+ */
+export function getEligibleLoopGroupCandidateKeys(
+  form: WorkflowFormLike | null | undefined,
+  groupKey: string,
+): Set<string> {
+  const nodes: readonly WorkflowGraphNodeDraft[] = Array.isArray(form?.nodes)
+    ? form.nodes
+    : [];
+  const edges: readonly WorkflowGraphEdgeDraft[] = Array.isArray(form?.edges)
+    ? form.edges
+    : [];
+  if (!groupKey || nodes.length === 0) return new Set();
+
+  const keyToIdx = new Map<string, number>();
+  const endIndices = new Set<number>();
+  const memberIndices = new Set<number>();
+  for (let idx = 0; idx < nodes.length; idx += 1) {
+    const node = nodes[idx];
+    keyToIdx.set(node.nodeKey, idx);
+    if (node.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END) {
+      endIndices.add(idx);
+    } else if (
+      node.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.START &&
+      node.loopGroupKey === groupKey
+    ) {
+      memberIndices.add(idx);
+    }
+  }
+
+  const { adj, reverseAdj } = buildIndexedAdjacency(
+    nodes.length,
+    edges,
+    keyToIdx,
+  );
+  const eligibleIndices = computeEligibleCandidateIndices(
+    nodes,
+    memberIndices,
+    endIndices,
+    adj,
+    reverseAdj,
+  );
+  return new Set([...eligibleIndices].map((idx) => nodes[idx].nodeKey));
+}
+
+/**
+ * Returns `true` when `nodeKey` can be added to `groupKey` (or is already a member).
+ */
+export function isNodeEligibleForLoopGroup(
+  form: WorkflowFormLike | null | undefined,
+  groupKey: string,
+  nodeKey: string,
+): boolean {
+  const nodes: readonly WorkflowGraphNodeDraft[] = Array.isArray(form?.nodes)
+    ? form.nodes
+    : [];
+  const target = nodes.find((n) => n.nodeKey === nodeKey);
+  if (target?.loopGroupKey === groupKey) {
+    return (
+      target.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.START &&
+      target.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.END
+    );
+  }
+  return getEligibleLoopGroupCandidateKeys(form, groupKey).has(nodeKey);
+}
+
 export function setNodeLoopGroupMembershipInForm(
   form: WorkflowFormState,
   groupKey: string,
@@ -2069,6 +2143,14 @@ export function setNodeLoopGroupMembershipInForm(
     target.nodeType === WORKFLOW_GRAPH_NODE_TYPE.END
   ) {
     return { nodes: form.nodes, loopGroups: form.loopGroups };
+  }
+  if (included) {
+    if (target.loopGroupKey === groupKey) {
+      return { nodes: form.nodes, loopGroups: form.loopGroups };
+    }
+    if (!getEligibleLoopGroupCandidateKeys(form, groupKey).has(nodeKey)) {
+      return { nodes: form.nodes, loopGroups: form.loopGroups };
+    }
   }
   const nodes = form.nodes.map((n) =>
     n.nodeKey === nodeKey

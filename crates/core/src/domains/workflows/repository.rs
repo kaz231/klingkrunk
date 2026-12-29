@@ -800,7 +800,6 @@ mod tests {
                 WorkflowEdgeInput::new("run_tests", WorkflowNodeEvent::Completed, "open_pr"),
                 WorkflowEdgeInput::new("run_tests", WorkflowNodeEvent::Failed, "ai_fix"),
                 WorkflowEdgeInput::new("ai_fix", WorkflowNodeEvent::Completed, "run_tests"),
-                WorkflowEdgeInput::new("ai_fix", WorkflowNodeEvent::Failed, "end_failed"),
                 WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Completed, "sync_pr_desc"),
                 WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Failed, "end_failed"),
                 // Multiple outgoing edges for same (open_pr, merged):

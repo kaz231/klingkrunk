@@ -71,8 +71,10 @@ import type {
   WorkflowNodeInput,
 } from "../types.js";
 import EdgeConfig from "./EdgeConfig.svelte";
+import LoopGroupConfig from "./LoopGroupConfig.svelte";
 import ProjectWorkflowsView from "./ProjectWorkflowsView.svelte";
 import WorkflowListSidebar from "./WorkflowListSidebar.svelte";
+import WorkflowStepConfig from "./WorkflowStepConfig.svelte";
 
 function createDeferred<T = unknown>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -1143,5 +1145,164 @@ describe("ProjectWorkflowsView", () => {
       target: { value: "pr_conflict" },
     });
     expect(onUpdateEdge).toHaveBeenCalledWith({ event: "pr_conflict" });
+  });
+
+  it("disables ineligible nodes in LoopGroupConfig and ineligible loop groups in WorkflowStepConfig", async () => {
+    const makeNode = (
+      localKey: number,
+      nodeKey: string,
+      loopGroupKey: string | null = null,
+    ) => ({
+      localKey,
+      nodeKey,
+      nodeType: "script" as const,
+      label: nodeKey,
+      loopGroupKey,
+      step: {
+        localKey,
+        stepType: "script" as const,
+        label: nodeKey,
+        command: `echo ${nodeKey}`,
+        retryLimit: 3,
+        slackNotification: null,
+      },
+    });
+    const nodes = [
+      {
+        localKey: 1,
+        nodeKey: "start",
+        nodeType: "start" as const,
+        label: "Start",
+        loopGroupKey: null,
+        step: null,
+      },
+      makeNode(2, "O"),
+      makeNode(3, "A", "loop_1"),
+      makeNode(4, "B"),
+      makeNode(5, "C"),
+      makeNode(6, "D"),
+      makeNode(7, "E"),
+      {
+        localKey: 8,
+        nodeKey: "End",
+        nodeType: "end" as const,
+        label: "End",
+        loopGroupKey: null,
+        step: null,
+      },
+    ];
+    const edges = [
+      {
+        localKey: 100,
+        sourceNodeKey: "start",
+        event: "completed" as const,
+        targetNodeKey: "O",
+      },
+      {
+        localKey: 101,
+        sourceNodeKey: "O",
+        event: "completed" as const,
+        targetNodeKey: "A",
+      },
+      {
+        localKey: 102,
+        sourceNodeKey: "A",
+        event: "completed" as const,
+        targetNodeKey: "B",
+      },
+      {
+        localKey: 103,
+        sourceNodeKey: "B",
+        event: "completed" as const,
+        targetNodeKey: "C",
+      },
+      {
+        localKey: 104,
+        sourceNodeKey: "C",
+        event: "completed" as const,
+        targetNodeKey: "End",
+      },
+      {
+        localKey: 105,
+        sourceNodeKey: "B",
+        event: "failed" as const,
+        targetNodeKey: "D",
+      },
+      {
+        localKey: 106,
+        sourceNodeKey: "A",
+        event: "failed" as const,
+        targetNodeKey: "E",
+      },
+    ];
+    const group = {
+      localKey: 200,
+      groupKey: "loop_1",
+      label: "Loop A",
+      iterationLimit: 3,
+      entryNodeKey: "A",
+    };
+
+    render(LoopGroupConfig, {
+      props: {
+        group,
+        nodes,
+        edges,
+      },
+    });
+
+    expect(
+      (screen.getByTestId("loop-group-member-A") as HTMLInputElement).disabled,
+    ).toBe(false);
+    expect(
+      (screen.getByTestId("loop-group-member-O") as HTMLInputElement).disabled,
+    ).toBe(false);
+    expect(
+      (screen.getByTestId("loop-group-member-E") as HTMLInputElement).disabled,
+    ).toBe(false);
+    expect(
+      (screen.getByTestId("loop-group-member-B") as HTMLInputElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByTestId("loop-group-member-C") as HTMLInputElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByTestId("loop-group-member-D") as HTMLInputElement).disabled,
+    ).toBe(true);
+
+    // WorkflowStepConfig disables loop_1 for B (reaches End outside group) and enables loop_1 for E
+    cleanup();
+    const bNode = nodes.find((n) => n.nodeKey === "B")!;
+    render(WorkflowStepConfig, {
+      props: {
+        node: bNode,
+        step: bNode.step!,
+        nodes,
+        edges,
+        loopGroups: [group],
+      },
+    });
+    const bSelect = screen.getByTestId(
+      "node-loop-group-select",
+    ) as HTMLSelectElement;
+    const bLoopOpt = [...bSelect.options].find((o) => o.value === "loop_1")!;
+    expect(bLoopOpt.disabled).toBe(true);
+
+    cleanup();
+    const eNode = nodes.find((n) => n.nodeKey === "E")!;
+    render(WorkflowStepConfig, {
+      props: {
+        node: eNode,
+        step: eNode.step!,
+        nodes,
+        edges,
+        loopGroups: [group],
+      },
+    });
+    const eSelect = screen.getByTestId(
+      "node-loop-group-select",
+    ) as HTMLSelectElement;
+    const eLoopOpt = [...eSelect.options].find((o) => o.value === "loop_1")!;
+    expect(eLoopOpt.disabled).toBe(false);
   });
 });

@@ -857,7 +857,6 @@ fn workflow_graph_loop_groups_multi_branch_multiple_ends_and_invalid_graphs_on_d
             WorkflowEdgeInput::new("test", WorkflowNodeEvent::Completed, "pr"),
             WorkflowEdgeInput::new("test", WorkflowNodeEvent::Failed, "fix"),
             WorkflowEdgeInput::new("fix", WorkflowNodeEvent::Completed, "test"),
-            WorkflowEdgeInput::new("fix", WorkflowNodeEvent::Failed, "end_fail"),
             WorkflowEdgeInput::new("pr", WorkflowNodeEvent::Completed, "end_ok"),
             WorkflowEdgeInput::new("pr", WorkflowNodeEvent::Failed, "end_fail"),
             // Multi-branch outgoing edges for (pr, merged)

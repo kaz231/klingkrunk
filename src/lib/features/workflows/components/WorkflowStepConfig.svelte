@@ -33,6 +33,7 @@
   } from "../types.js";
   import {
     getGraphNodeDisplayTitle,
+    isNodeEligibleForLoopGroup,
     type StepPatch,
   } from "../workflowGraph.js";
   import ScriptRetryLimitField from "./ScriptRetryLimitField.svelte";
@@ -89,6 +90,19 @@
   );
   let targetOptions = $derived(
     nodes.filter((n) => n.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.START),
+  );
+  let eligibleLoopGroupKeys = $derived(
+    new Set(
+      loopGroups
+        .filter((group) =>
+          isNodeEligibleForLoopGroup(
+            { nodes, edges, loopGroups },
+            group.groupKey,
+            node.nodeKey,
+          ),
+        )
+        .map((group) => group.groupKey),
+    ),
   );
 </script>
 
@@ -178,8 +192,13 @@
     >
       <option value="">None (outside loop group)</option>
       {#each loopGroups as group (group.groupKey)}
-        <option value={group.groupKey}>
-          {String(group.label ?? "").trim() || group.groupKey}
+        {@const isCurrent = node.loopGroupKey === group.groupKey}
+        {@const isEligible =
+          isCurrent || eligibleLoopGroupKeys.has(group.groupKey)}
+        <option value={group.groupKey} disabled={!isEligible}>
+          {String(group.label ?? "").trim() || group.groupKey}{!isEligible
+            ? " (ineligible)"
+            : ""}
         </option>
       {/each}
     </select>

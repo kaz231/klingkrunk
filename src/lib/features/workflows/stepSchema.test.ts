@@ -763,14 +763,12 @@ describe("unified graph validation & canSaveWorkflow", () => {
         stepNode("test", testStep, "retry_loop"),
         stepNode("fix", fixStep, "retry_loop"),
         endNode("end_ok", "Done"),
-        endNode("end_fail", "Failed"),
       ],
       edges: [
         edge("start", WORKFLOW_NODE_EVENT.COMPLETED, "test", 1),
         edge("test", WORKFLOW_NODE_EVENT.COMPLETED, "end_ok", 2),
         edge("test", WORKFLOW_NODE_EVENT.FAILED, "fix", 3),
         edge("fix", WORKFLOW_NODE_EVENT.COMPLETED, "test", 4),
-        edge("fix", WORKFLOW_NODE_EVENT.FAILED, "end_fail", 5),
       ],
       loopGroups: [loopGroup],
     };
@@ -839,6 +837,120 @@ describe("unified graph validation & canSaveWorkflow", () => {
       "Arbitrary cycle detected outside loop groups",
     );
     expect(canSaveWorkflow(outsideCycle)).toBe(false);
+  });
+
+  it("rejects ineligible loop group members on end paths or without adjacency (O -> A -> B -> C -> End, B -> D, A -> E)", () => {
+    const s = (localKey: number, label: string) =>
+      makeScriptStep(label, `echo ${label}`, { localKey });
+
+    const baseNodes = (members: Set<string>): WorkflowGraphNodeDraft[] => [
+      startNode(),
+      stepNode("O", s(10, "O"), members.has("O") ? "loop_1" : null),
+      stepNode("A", s(11, "A"), members.has("A") ? "loop_1" : null),
+      stepNode("B", s(12, "B"), members.has("B") ? "loop_1" : null),
+      stepNode("C", s(13, "C"), members.has("C") ? "loop_1" : null),
+      stepNode("D", s(14, "D"), members.has("D") ? "loop_1" : null),
+      stepNode("E", s(15, "E"), members.has("E") ? "loop_1" : null),
+      endNode("End", "End"),
+    ];
+
+    const loopGroup: WorkflowLoopGroupDraft = {
+      localKey: 50,
+      groupKey: "loop_1",
+      label: "Loop 1",
+      iterationLimit: 3,
+      entryNodeKey: "A",
+    };
+
+    // Valid when A, O, and E are in the loop (start -> A -> E -> O -> A, A -> B -> C -> End, B -> D):
+    // O has incoming edge to A (O -> A) and E has outgoing edge from A (A -> E), neither reaches End outside group.
+    const validBidirectional: WorkflowFormLike = {
+      name: "Valid Loop",
+      branchTemplate: "{key}",
+      nodes: baseNodes(new Set(["A", "E", "O"])),
+      edges: [
+        edge("start", WORKFLOW_NODE_EVENT.COMPLETED, "A", 1),
+        edge("O", WORKFLOW_NODE_EVENT.COMPLETED, "A", 2),
+        edge("A", WORKFLOW_NODE_EVENT.COMPLETED, "B", 3),
+        edge("B", WORKFLOW_NODE_EVENT.COMPLETED, "C", 4),
+        edge("C", WORKFLOW_NODE_EVENT.COMPLETED, "End", 5),
+        edge("B", WORKFLOW_NODE_EVENT.FAILED, "D", 6),
+        edge("A", WORKFLOW_NODE_EVENT.FAILED, "E", 7),
+        edge("E", WORKFLOW_NODE_EVENT.COMPLETED, "O", 8),
+      ],
+      loopGroups: [loopGroup],
+    };
+    expect(validateWorkflowGraphDraft(validBidirectional)).toEqual([]);
+    expect(canSaveWorkflow(validBidirectional)).toBe(true);
+
+    // Rejects B when B is in the loop group (B -> C -> End reaches End outside group, even with B -> A loop-back)
+    const includesB: WorkflowFormLike = {
+      name: "Invalid B",
+      branchTemplate: "{key}",
+      nodes: baseNodes(new Set(["A", "B"])),
+      edges: [
+        edge("start", WORKFLOW_NODE_EVENT.COMPLETED, "A", 1),
+        edge("start", WORKFLOW_NODE_EVENT.COMPLETED, "O", 2),
+        edge("O", WORKFLOW_NODE_EVENT.COMPLETED, "A", 3),
+        edge("A", WORKFLOW_NODE_EVENT.COMPLETED, "B", 4),
+        edge("B", WORKFLOW_NODE_EVENT.FAILED, "A", 5),
+        edge("B", WORKFLOW_NODE_EVENT.COMPLETED, "C", 6),
+        edge("C", WORKFLOW_NODE_EVENT.COMPLETED, "End", 7),
+        edge("B", WORKFLOW_NODE_EVENT.FAILED, "D", 8),
+        edge("A", WORKFLOW_NODE_EVENT.FAILED, "E", 9),
+      ],
+      loopGroups: [loopGroup],
+    };
+    const bIssues = validateWorkflowGraphDraft(includesB);
+    expect(
+      bIssues.some(
+        (i) =>
+          i.kind === WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP &&
+          i.nodeKey === "B" &&
+          i.message.includes("directed path to an end node"),
+      ),
+    ).toBe(true);
+    expect(canSaveWorkflow(includesB)).toBe(false);
+
+    // Rejects C (non-adjacent to A and reaches End)
+    const includesC: WorkflowFormLike = {
+      ...includesB,
+      name: "Invalid C",
+      nodes: baseNodes(new Set(["A", "E", "C"])),
+      edges: [
+        edge("start", WORKFLOW_NODE_EVENT.COMPLETED, "A", 1),
+        edge("start", WORKFLOW_NODE_EVENT.COMPLETED, "O", 2),
+        edge("O", WORKFLOW_NODE_EVENT.COMPLETED, "A", 3),
+        edge("A", WORKFLOW_NODE_EVENT.COMPLETED, "B", 4),
+        edge("B", WORKFLOW_NODE_EVENT.COMPLETED, "C", 5),
+        edge("C", WORKFLOW_NODE_EVENT.COMPLETED, "End", 6),
+        edge("B", WORKFLOW_NODE_EVENT.FAILED, "D", 7),
+        edge("A", WORKFLOW_NODE_EVENT.FAILED, "E", 8),
+        edge("E", WORKFLOW_NODE_EVENT.COMPLETED, "A", 9),
+      ],
+    };
+    expect(
+      validateWorkflowGraphDraft(includesC).some(
+        (i) =>
+          i.kind === WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP &&
+          i.nodeKey === "C",
+      ),
+    ).toBe(true);
+
+    // Rejects D (not adjacent to A or E even though D has no path to End)
+    const includesD: WorkflowFormLike = {
+      ...includesC,
+      name: "Invalid D",
+      nodes: baseNodes(new Set(["A", "E", "D"])),
+    };
+    expect(
+      validateWorkflowGraphDraft(includesD).some(
+        (i) =>
+          i.kind === WORKFLOW_VALIDATION_ERROR_KIND.LOOP_GROUP &&
+          i.nodeKey === "D" &&
+          i.message.includes("not adjacent"),
+      ),
+    ).toBe(true);
   });
 });
 
