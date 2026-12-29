@@ -1101,7 +1101,6 @@ export function validateWorkflowGraphDraft(
   }
 
   const adj: number[][] = Array.from({ length: nodes.length }, () => []);
-  const revAdj: number[][] = Array.from({ length: nodes.length }, () => []);
   const seenEdges = new Set<string>();
 
   for (const edge of edges) {
@@ -1158,7 +1157,6 @@ export function validateWorkflowGraphDraft(
     }
     seenEdges.add(triple);
     adj[srcIdx].push(tgtIdx);
-    revAdj[tgtIdx].push(srcIdx);
   }
 
   const groupKeys = new Set<string>();
@@ -1315,23 +1313,13 @@ export function validateWorkflowGraphDraft(
     }
   }
 
-  if (startIndices.length === 1 && endIndices.length > 0) {
+  if (startIndices.length === 1) {
     const fromStart = bfsReachable([startIndices[0]], adj);
     for (let idx = 0; idx < nodes.length; idx += 1) {
       if (!fromStart[idx]) {
         issues.push({
           kind: WORKFLOW_VALIDATION_ERROR_KIND.GRAPH,
           message: `Node '${describeNodeForError(nodes[idx])}' is disconnected (unreachable from start node).`,
-          nodeKey: nodes[idx].nodeKey,
-        });
-      }
-    }
-    const toEnd = bfsReachable(endIndices, revAdj);
-    for (let idx = 0; idx < nodes.length; idx += 1) {
-      if (!toEnd[idx]) {
-        issues.push({
-          kind: WORKFLOW_VALIDATION_ERROR_KIND.GRAPH,
-          message: `Node '${describeNodeForError(nodes[idx])}' cannot reach any end node.`,
           nodeKey: nodes[idx].nodeKey,
         });
       }

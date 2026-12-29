@@ -849,7 +849,6 @@ struct ValidatedNodes {
 struct ValidatedEdges {
     edges: Vec<WorkflowEdgeInput>,
     adj: Vec<Vec<usize>>,
-    rev_adj: Vec<Vec<usize>>,
 }
 
 fn validate_and_normalize_nodes(
@@ -1079,7 +1078,6 @@ fn validate_and_normalize_edges(
 ) -> Result<ValidatedEdges, WorkflowValidationError> {
     let n = nodes.len();
     let mut adj = vec![Vec::new(); n];
-    let mut rev_adj = vec![Vec::new(); n];
     let mut normalized = Vec::with_capacity(raw_edges.len());
     let mut seen_edges: HashSet<(usize, super::types::WorkflowNodeEvent, usize)> =
         HashSet::with_capacity(raw_edges.len());
@@ -1151,7 +1149,6 @@ fn validate_and_normalize_edges(
         }
 
         adj[src_idx].push(tgt_idx);
-        rev_adj[tgt_idx].push(src_idx);
         normalized.push(WorkflowEdgeInput {
             source_node_key: src_key.to_string(),
             event: edge.event,
@@ -1162,7 +1159,6 @@ fn validate_and_normalize_edges(
     Ok(ValidatedEdges {
         edges: normalized,
         adj,
-        rev_adj,
     })
 }
 
@@ -1190,7 +1186,6 @@ fn validate_connectivity(
     nodes: &[WorkflowNodeInput],
     node_types: &[WorkflowNodeType],
     adj: &[Vec<usize>],
-    rev_adj: &[Vec<usize>],
 ) -> Result<(), WorkflowValidationError> {
     let start_idx = node_types
         .iter()
@@ -1201,11 +1196,6 @@ fn validate_connectivity(
                 "Workflow graph must contain exactly one start node",
             )
         })?;
-    let end_indices: Vec<usize> = node_types
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, t)| t.is_end().then_some(idx))
-        .collect();
 
     let from_start = bfs_reachable(&[start_idx], adj);
     for (idx, reached) in from_start.iter().enumerate() {
@@ -1214,20 +1204,6 @@ fn validate_connectivity(
                 WorkflowValidationErrorKind::Graph,
                 format!(
                     "Node '{}' is disconnected (unreachable from start node)",
-                    nodes[idx].node_key
-                ),
-            )
-            .with_node_key(&nodes[idx].node_key));
-        }
-    }
-
-    let to_end = bfs_reachable(&end_indices, rev_adj);
-    for (idx, reaches_end) in to_end.iter().enumerate() {
-        if !reaches_end {
-            return Err(WorkflowValidationError::new(
-                WorkflowValidationErrorKind::Graph,
-                format!(
-                    "Node '{}' is disconnected (cannot reach any end node)",
                     nodes[idx].node_key
                 ),
             )
@@ -1495,13 +1471,10 @@ pub fn validate_workflow_graph_structured(
     } = validate_and_normalize_nodes(&graph.nodes)?;
     let loop_groups =
         validate_and_normalize_loop_groups(&graph.loop_groups, &nodes, &node_types, &key_to_idx)?;
-    let ValidatedEdges {
-        edges,
-        adj,
-        rev_adj,
-    } = validate_and_normalize_edges(&graph.edges, &nodes, &node_types, &key_to_idx)?;
+    let ValidatedEdges { edges, adj } =
+        validate_and_normalize_edges(&graph.edges, &nodes, &node_types, &key_to_idx)?;
 
-    validate_connectivity(&nodes, &node_types, &adj, &rev_adj)?;
+    validate_connectivity(&nodes, &node_types, &adj)?;
     validate_cycles_and_nesting(&nodes, &adj)?;
     validate_loop_group_structure(&loop_groups, &nodes, &key_to_idx, &adj)?;
 
@@ -1792,7 +1765,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_workflow_graph_rejects_disconnected_nodes() {
+    fn validate_workflow_graph_rejects_unreachable_nodes_and_accepts_step_terminated_branches() {
         let unreachable_from_start = WorkflowGraphInput {
             nodes: vec![
                 WorkflowNodeInput::start("start"),
@@ -1811,25 +1784,23 @@ mod tests {
                 .contains("unreachable from start node")
         );
 
-        let dead_end = WorkflowGraphInput {
+        let step_terminated_branch = WorkflowGraphInput {
             nodes: vec![
                 WorkflowNodeInput::start("start"),
-                WorkflowNodeInput::script("s1", None, "echo 1"),
-                WorkflowNodeInput::script("dangling", None, "echo 2"),
+                pr_node("pr"),
+                ai_node("review_fix", "Fix review comments"),
+                WorkflowNodeInput::script("commit_fix", Some("Commit"), "git commit -am fix"),
                 WorkflowNodeInput::end("end", None),
             ],
             edges: vec![
-                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "s1"),
-                WorkflowEdgeInput::new("s1", WorkflowNodeEvent::Completed, "end"),
-                WorkflowEdgeInput::new("s1", WorkflowNodeEvent::Failed, "dangling"),
+                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "pr"),
+                WorkflowEdgeInput::new("pr", WorkflowNodeEvent::Completed, "end"),
+                WorkflowEdgeInput::new("pr", WorkflowNodeEvent::CodeReviewAssigned, "review_fix"),
+                WorkflowEdgeInput::new("review_fix", WorkflowNodeEvent::Completed, "commit_fix"),
             ],
             loop_groups: Vec::new(),
         };
-        assert!(
-            validate_workflow_graph(&dead_end)
-                .unwrap_err()
-                .contains("cannot reach any end node")
-        );
+        assert!(validate_workflow_graph(&step_terminated_branch).is_ok());
     }
 
     #[test]

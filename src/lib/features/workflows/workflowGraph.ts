@@ -119,9 +119,10 @@ export interface WorkflowGraphLayout {
   readonly verticalGap: number;
   readonly horizontalGap: number;
   readonly loopHeaderHeight: number;
+  readonly loopPaddingTop: number;
   readonly loopPaddingX: number;
   readonly loopPaddingBottom: number;
-  readonly loopBackMarginRight: number;
+  readonly loopBackMarginBottom: number;
   readonly loopInnerVerticalGap: number;
   readonly loopInnerHorizontalGap: number;
 }
@@ -135,14 +136,15 @@ export const WORKFLOW_GRAPH_LAYOUT: Readonly<WorkflowGraphLayout> =
     startHeight: 100,
     endWidth: 260,
     endHeight: 84,
-    verticalGap: 72,
-    horizontalGap: 76,
+    verticalGap: 84,
+    horizontalGap: 84,
     loopHeaderHeight: 52,
-    loopPaddingX: 28,
+    loopPaddingTop: 18,
+    loopPaddingX: 44,
     loopPaddingBottom: 28,
-    loopBackMarginRight: 52,
-    loopInnerVerticalGap: 56,
-    loopInnerHorizontalGap: 48,
+    loopBackMarginBottom: 56,
+    loopInnerVerticalGap: 48,
+    loopInnerHorizontalGap: 108,
   });
 
 export function nodeCanvasId(nodeKey: string): string {
@@ -209,6 +211,18 @@ export type WorkflowEventEdgeData = {
   isValid: boolean;
   parallelIndex: number;
   parallelCount: number;
+  sourceSlotIndex: number;
+  sourceSlotCount: number;
+  sourceOffset: number;
+  targetSlotIndex: number;
+  targetSlotCount: number;
+  targetOffset: number;
+  stepPosition: number;
+  labelOffsetX: number;
+  labelOffsetY: number;
+  loopBackClearance: number;
+  loopBackLaneIndex: number;
+  loopSkipArcHeight: number;
 };
 
 export type WorkflowGraphNode =
@@ -257,6 +271,13 @@ function getNodeBaseDimensions(
   return { width: layout.stepWidth, height: layout.stepHeight };
 }
 
+const LAYOUT_DIRECTION = Object.freeze({
+  VERTICAL: "vertical",
+  HORIZONTAL: "horizontal",
+} as const);
+
+type LayoutDirection = (typeof LAYOUT_DIRECTION)[keyof typeof LAYOUT_DIRECTION];
+
 /**
  * Computes acyclic layers for a directed graph using DFS back-edge removal
  * followed by longest-path topological layering.
@@ -270,8 +291,10 @@ function computeLayeredDagPositions(
   startY: number,
   horizontalGap: number,
   verticalGap: number,
+  direction: LayoutDirection = LAYOUT_DIRECTION.VERTICAL,
 ): {
   positions: Map<string, { x: number; y: number }>;
+  layerById: Map<string, number>;
   totalWidth: number;
   totalHeight: number;
 } {
@@ -345,10 +368,8 @@ function computeLayeredDagPositions(
       queue.push(id);
     }
   }
-  const topoOrder: string[] = [];
   for (let head = 0; head < queue.length; head += 1) {
     const u = queue[head];
-    topoOrder.push(u);
     for (const v of dagAdj.get(u) ?? []) {
       const nextLayer = (layer.get(u) ?? 0) + 1;
       if (nextLayer > (layer.get(v) ?? 0)) {
@@ -391,11 +412,19 @@ function computeLayeredDagPositions(
     }
   }
 
-  // Order nodes inside each layer by average parent X slot to minimize edge crossings.
-  const slotX = new Map<string, number>();
-  let maxRowWidth = 0;
-  const rowWidths = new Map<number, number>();
-  const rowHeights = new Map<number, number>();
+  const isHorizontal = direction === LAYOUT_DIRECTION.HORIZONTAL;
+  const mainGap = isHorizontal ? horizontalGap : verticalGap;
+  const crossGap = isHorizontal ? verticalGap : horizontalGap;
+  const crossDim = (sz: { width: number; height: number }) =>
+    isHorizontal ? sz.height : sz.width;
+  const mainDim = (sz: { width: number; height: number }) =>
+    isHorizontal ? sz.width : sz.height;
+
+  // Order nodes inside each layer by average parent cross-axis slot to minimize edge crossings.
+  const slotCross = new Map<string, number>();
+  let maxCrossSpan = 0;
+  const layerCrossSpans = new Map<number, number>();
+  const layerMainSpans = new Map<number, number>();
 
   for (const l of sortedLayerNums) {
     const list = layersMap.get(l)!;
@@ -404,54 +433,61 @@ function computeLayeredDagPositions(
       const pb = parentMap.get(b) ?? [];
       const avgA =
         pa.length > 0
-          ? pa.reduce((sum, p) => sum + (slotX.get(p) ?? 0), 0) / pa.length
+          ? pa.reduce((sum, p) => sum + (slotCross.get(p) ?? 0), 0) / pa.length
           : (orderIdx.get(a) ?? 0);
       const avgB =
         pb.length > 0
-          ? pb.reduce((sum, p) => sum + (slotX.get(p) ?? 0), 0) / pb.length
+          ? pb.reduce((sum, p) => sum + (slotCross.get(p) ?? 0), 0) / pb.length
           : (orderIdx.get(b) ?? 0);
       if (avgA !== avgB) return avgA - avgB;
       return (orderIdx.get(a) ?? 0) - (orderIdx.get(b) ?? 0);
     });
 
-    let widthSum = 0;
-    let maxH = 0;
+    let crossSum = 0;
+    let maxMain = 0;
     list.forEach((id, idx) => {
       const sz = itemSizes.get(id) ?? { width: 300, height: 96 };
-      slotX.set(id, widthSum + sz.width / 2);
-      widthSum += sz.width + (idx < list.length - 1 ? horizontalGap : 0);
-      maxH = Math.max(maxH, sz.height);
+      const cSize = crossDim(sz);
+      slotCross.set(id, crossSum + cSize / 2);
+      crossSum += cSize + (idx < list.length - 1 ? crossGap : 0);
+      maxMain = Math.max(maxMain, mainDim(sz));
     });
-    rowWidths.set(l, widthSum);
-    rowHeights.set(l, maxH);
-    maxRowWidth = Math.max(maxRowWidth, widthSum);
+    layerCrossSpans.set(l, crossSum);
+    layerMainSpans.set(l, maxMain);
+    maxCrossSpan = Math.max(maxCrossSpan, crossSum);
   }
 
   const positions = new Map<string, { x: number; y: number }>();
-  const centerX = startX + maxRowWidth / 2;
-  let currentY = startY;
+  const centerCross = (isHorizontal ? startY : startX) + maxCrossSpan / 2;
+  let currentMain = isHorizontal ? startX : startY;
 
   for (let i = 0; i < sortedLayerNums.length; i += 1) {
     const l = sortedLayerNums[i];
     const list = layersMap.get(l)!;
-    const rowW = rowWidths.get(l) ?? 0;
-    const rowH = rowHeights.get(l) ?? 0;
-    let cursorX = Math.round(centerX - rowW / 2);
+    const crossSpan = layerCrossSpans.get(l) ?? 0;
+    const mainSpan = layerMainSpans.get(l) ?? 0;
+    let cursorCross = Math.round(centerCross - crossSpan / 2);
 
     for (const id of list) {
       const sz = itemSizes.get(id) ?? { width: 300, height: 96 };
-      const yOffset = Math.round((rowH - sz.height) / 2);
-      positions.set(id, { x: cursorX, y: currentY + yOffset });
-      cursorX += sz.width + horizontalGap;
+      const mainOffset = Math.round((mainSpan - mainDim(sz)) / 2);
+      positions.set(
+        id,
+        isHorizontal
+          ? { x: currentMain + mainOffset, y: cursorCross }
+          : { x: cursorCross, y: currentMain + mainOffset },
+      );
+      cursorCross += crossDim(sz) + crossGap;
     }
 
-    currentY += rowH + (i < sortedLayerNums.length - 1 ? verticalGap : 0);
+    currentMain += mainSpan + (i < sortedLayerNums.length - 1 ? mainGap : 0);
   }
 
   return {
     positions,
-    totalWidth: maxRowWidth,
-    totalHeight: currentY - startY,
+    layerById: layer,
+    totalWidth: isHorizontal ? currentMain - startX : maxCrossSpan,
+    totalHeight: isHorizontal ? maxCrossSpan : currentMain - startY,
   };
 }
 
@@ -459,8 +495,48 @@ interface LoopGroupInnerLayout {
   group: WorkflowLoopGroupDraft;
   width: number;
   height: number;
+  maxMemberBottomY: number;
   memberRelativePositions: Map<string, { x: number; y: number }>;
+  memberLayers: Map<string, number>;
   memberCount: number;
+}
+
+function computeHandleSlotOffset(
+  slotIndex: number,
+  slotCount: number,
+  spanSize: number,
+  isHorizontalHandle: boolean,
+): number {
+  if (slotCount <= 1) return 0;
+  const maxSpread = spanSize * (isHorizontalHandle ? 0.56 : 0.62);
+  const idealStep = isHorizontalHandle ? 24 : 44;
+  const step = Math.min(idealStep, maxSpread / (slotCount - 1));
+  return Math.round((slotIndex - (slotCount - 1) / 2) * step * 10) / 10;
+}
+
+function computeEdgeStepPosition(
+  parallelIndex: number,
+  parallelCount: number,
+  sourceSlotIndex: number,
+  sourceSlotCount: number,
+  targetSlotIndex: number,
+  targetSlotCount: number,
+): number {
+  let laneIndex = 0;
+  let laneCount = 1;
+  if (parallelCount > 1) {
+    laneIndex = parallelIndex;
+    laneCount = parallelCount;
+  } else if (sourceSlotCount > 1) {
+    laneIndex = sourceSlotIndex;
+    laneCount = sourceSlotCount;
+  } else if (targetSlotCount > 1) {
+    laneIndex = targetSlotIndex;
+    laneCount = targetSlotCount;
+  }
+  if (laneCount <= 1) return 0.5;
+  const normalized = (laneIndex - (laneCount - 1) / 2) / (laneCount - 1);
+  return Math.round((0.5 + normalized * 0.32) * 1000) / 1000;
 }
 
 /**
@@ -541,13 +617,15 @@ export function buildWorkflowGraph({
       activeGroupForNode.set(m.nodeKey, group.groupKey);
     }
 
+    const innerTopY = layout.loopHeaderHeight + layout.loopPaddingTop;
     if (members.length === 0) {
       loopLayouts.set(group.groupKey, {
         group,
         width: layout.stepWidth + layout.loopPaddingX * 2,
-        height:
-          layout.loopHeaderHeight + layout.endHeight + layout.loopPaddingBottom,
+        height: innerTopY + layout.endHeight + layout.loopPaddingBottom,
+        maxMemberBottomY: innerTopY + layout.endHeight,
         memberRelativePositions: new Map(),
+        memberLayers: new Map(),
         memberCount: 0,
       });
       continue;
@@ -561,11 +639,11 @@ export function buildWorkflowGraph({
         getNodeBaseDimensions(m.nodeType, layout),
       ]),
     );
-    const hasLoopBack = rawEdges.some(
+    const loopBackCount = rawEdges.filter(
       (e) =>
         memberSet.has(e.sourceNodeKey) &&
         e.targetNodeKey === group.entryNodeKey,
-    );
+    ).length;
     const internalEdges = rawEdges
       .filter(
         (e) =>
@@ -584,21 +662,25 @@ export function buildWorkflowGraph({
       internalEdges,
       innerRoot,
       layout.loopPaddingX,
-      layout.loopHeaderHeight,
+      innerTopY,
       layout.loopInnerHorizontalGap,
       layout.loopInnerVerticalGap,
+      LAYOUT_DIRECTION.HORIZONTAL,
     );
 
-    const loopMargin = hasLoopBack ? layout.loopBackMarginRight : 0;
+    const loopBottomMargin =
+      loopBackCount > 0
+        ? layout.loopBackMarginBottom + (loopBackCount - 1) * 26
+        : 0;
+    const maxMemberBottomY = innerTopY + inner.totalHeight;
     loopLayouts.set(group.groupKey, {
       group,
       width:
-        Math.max(layout.stepWidth, inner.totalWidth) +
-        layout.loopPaddingX * 2 +
-        loopMargin,
-      height:
-        layout.loopHeaderHeight + inner.totalHeight + layout.loopPaddingBottom,
+        Math.max(layout.stepWidth, inner.totalWidth) + layout.loopPaddingX * 2,
+      height: maxMemberBottomY + layout.loopPaddingBottom + loopBottomMargin,
+      maxMemberBottomY,
       memberRelativePositions: inner.positions,
+      memberLayers: inner.layerById,
       memberCount: members.length,
     });
   }
@@ -781,7 +863,70 @@ export function buildWorkflowGraph({
     }
   }
 
-  // 4. Emit event edges (including parallel branch metadata & loop-back / exit flags).
+  // 4. Emit event edges (including distributed handle slots, loop-back clearance, and exit flags).
+  const nodeAbsBounds = new Map<
+    string,
+    {
+      width: number;
+      height: number;
+      absX: number;
+      absY: number;
+      absCenterX: number;
+      absCenterY: number;
+    }
+  >();
+  for (const node of rawNodes) {
+    const gk = activeGroupForNode.get(node.nodeKey);
+    const dims = getNodeBaseDimensions(node.nodeType, layout);
+    let absX: number;
+    let absY: number;
+    if (gk) {
+      const groupPos = outerLayout.positions.get(`group:${gk}`) ?? {
+        x: layout.mainX,
+        y: layout.startY,
+      };
+      const relPos = loopLayouts
+        .get(gk)
+        ?.memberRelativePositions.get(node.nodeKey) ?? { x: 0, y: 0 };
+      absX = groupPos.x + relPos.x;
+      absY = groupPos.y + relPos.y;
+    } else {
+      const pos = outerLayout.positions.get(`node:${node.nodeKey}`) ?? {
+        x: layout.mainX,
+        y: layout.startY,
+      };
+      absX = pos.x;
+      absY = pos.y;
+    }
+    nodeAbsBounds.set(node.nodeKey, {
+      width: dims.width,
+      height: dims.height,
+      absX,
+      absY,
+      absCenterX: absX + dims.width / 2,
+      absCenterY: absY + dims.height / 2,
+    });
+  }
+
+  interface EdgePlan {
+    edge: WorkflowGraphEdgeDraft;
+    src: WorkflowGraphNodeDraft;
+    tgt: WorkflowGraphNodeDraft;
+    isLoopBack: boolean;
+    isInternalLoopForward: boolean;
+    isExit: boolean;
+    isValid: boolean;
+    sourceHandle: WorkflowHandle;
+    targetHandle: WorkflowHandle;
+    parallelIndex: number;
+    parallelCount: number;
+    sourceSlotIndex: number;
+    sourceSlotCount: number;
+    targetSlotIndex: number;
+    targetSlotCount: number;
+    loopBackLaneIndex: number;
+  }
+
   const pairTotals = new Map<string, number>();
   for (const edge of rawEdges) {
     if (
@@ -794,7 +939,8 @@ export function buildWorkflowGraph({
     pairTotals.set(pairKey, (pairTotals.get(pairKey) ?? 0) + 1);
   }
   const pairCounters = new Map<string, number>();
-  const edges: WorkflowGraphEdge[] = [];
+  const loopBackCounters = new Map<string, number>();
+  const plans: EdgePlan[] = [];
 
   for (const edge of rawEdges) {
     const src = nodeByKey.get(edge.sourceNodeKey);
@@ -808,36 +954,223 @@ export function buildWorkflowGraph({
 
     const srcGroup = src.loopGroupKey;
     const tgtGroup = tgt.loopGroupKey;
+    const inSameGroup = Boolean(srcGroup && srcGroup === tgtGroup);
     const isLoopBack = Boolean(
+      inSameGroup &&
       srcGroup &&
-      srcGroup === tgtGroup &&
       groupByKey.get(srcGroup)?.entryNodeKey === tgt.nodeKey,
     );
+    const isInternalLoopForward = Boolean(inSameGroup && !isLoopBack);
     const isExit = Boolean(srcGroup && srcGroup !== tgtGroup);
     const isValid =
       src.nodeType !== WORKFLOW_GRAPH_NODE_TYPE.END &&
       supportsNodeEvent(src.nodeType, edge.event);
 
+    const isHorizontalEdge = isLoopBack || isInternalLoopForward;
+    const sourceHandle = isHorizontalEdge
+      ? WORKFLOW_HANDLE.RIGHT
+      : WORKFLOW_HANDLE.BOTTOM;
+    const targetHandle = isHorizontalEdge
+      ? WORKFLOW_HANDLE.LEFT
+      : WORKFLOW_HANDLE.TOP;
+
+    let loopBackLaneIndex = 0;
+    if (isLoopBack && srcGroup) {
+      loopBackLaneIndex = loopBackCounters.get(srcGroup) ?? 0;
+      loopBackCounters.set(srcGroup, loopBackLaneIndex + 1);
+    }
+
+    plans.push({
+      edge,
+      src,
+      tgt,
+      isLoopBack,
+      isInternalLoopForward,
+      isExit,
+      isValid,
+      sourceHandle,
+      targetHandle,
+      parallelIndex,
+      parallelCount,
+      sourceSlotIndex: 0,
+      sourceSlotCount: 1,
+      targetSlotIndex: 0,
+      targetSlotCount: 1,
+      loopBackLaneIndex,
+    });
+  }
+
+  const bySourceHandle = new Map<string, EdgePlan[]>();
+  const byTargetHandle = new Map<string, EdgePlan[]>();
+  for (const plan of plans) {
+    const sk = `${plan.edge.sourceNodeKey}::${plan.sourceHandle}`;
+    const tk = `${plan.edge.targetNodeKey}::${plan.targetHandle}`;
+    const sList = bySourceHandle.get(sk) ?? [];
+    sList.push(plan);
+    bySourceHandle.set(sk, sList);
+    const tList = byTargetHandle.get(tk) ?? [];
+    tList.push(plan);
+    byTargetHandle.set(tk, tList);
+  }
+
+  for (const list of bySourceHandle.values()) {
+    const isHoriz =
+      list[0].sourceHandle === WORKFLOW_HANDLE.LEFT ||
+      list[0].sourceHandle === WORKFLOW_HANDLE.RIGHT;
+    list.sort((a, b) => {
+      if (isHoriz) {
+        const loopOrder = (a.isLoopBack ? 1 : 0) - (b.isLoopBack ? 1 : 0);
+        if (loopOrder !== 0) return loopOrder;
+      }
+      const bA = nodeAbsBounds.get(a.edge.targetNodeKey)!;
+      const bB = nodeAbsBounds.get(b.edge.targetNodeKey)!;
+      const coordDiff = isHoriz
+        ? bA.absCenterY - bB.absCenterY
+        : bA.absCenterX - bB.absCenterX;
+      if (coordDiff !== 0) return coordDiff;
+      return a.edge.localKey - b.edge.localKey;
+    });
+    list.forEach((plan, idx) => {
+      plan.sourceSlotIndex = idx;
+      plan.sourceSlotCount = list.length;
+    });
+  }
+
+  for (const list of byTargetHandle.values()) {
+    const isHoriz =
+      list[0].targetHandle === WORKFLOW_HANDLE.LEFT ||
+      list[0].targetHandle === WORKFLOW_HANDLE.RIGHT;
+    list.sort((a, b) => {
+      if (isHoriz) {
+        const loopOrder = (a.isLoopBack ? 1 : 0) - (b.isLoopBack ? 1 : 0);
+        if (loopOrder !== 0) return loopOrder;
+      }
+      const bA = nodeAbsBounds.get(a.edge.sourceNodeKey)!;
+      const bB = nodeAbsBounds.get(b.edge.sourceNodeKey)!;
+      const coordDiff = isHoriz
+        ? bA.absCenterY - bB.absCenterY
+        : bA.absCenterX - bB.absCenterX;
+      if (coordDiff !== 0) return coordDiff;
+      return a.edge.localKey - b.edge.localKey;
+    });
+    list.forEach((plan, idx) => {
+      plan.targetSlotIndex = idx;
+      plan.targetSlotCount = list.length;
+    });
+  }
+
+  const edges: WorkflowGraphEdge[] = [];
+
+  for (const plan of plans) {
+    const { edge, src, tgt } = plan;
+    const srcBounds = nodeAbsBounds.get(edge.sourceNodeKey)!;
+    const tgtBounds = nodeAbsBounds.get(edge.targetNodeKey)!;
+    const isSrcHoriz =
+      plan.sourceHandle === WORKFLOW_HANDLE.LEFT ||
+      plan.sourceHandle === WORKFLOW_HANDLE.RIGHT;
+    const isTgtHoriz =
+      plan.targetHandle === WORKFLOW_HANDLE.LEFT ||
+      plan.targetHandle === WORKFLOW_HANDLE.RIGHT;
+
+    const sourceOffset = computeHandleSlotOffset(
+      plan.sourceSlotIndex,
+      plan.sourceSlotCount,
+      isSrcHoriz ? srcBounds.height : srcBounds.width,
+      isSrcHoriz,
+    );
+    const targetOffset = computeHandleSlotOffset(
+      plan.targetSlotIndex,
+      plan.targetSlotCount,
+      isTgtHoriz ? tgtBounds.height : tgtBounds.width,
+      isTgtHoriz,
+    );
+    const stepPosition = computeEdgeStepPosition(
+      plan.parallelIndex,
+      plan.parallelCount,
+      plan.sourceSlotIndex,
+      plan.sourceSlotCount,
+      plan.targetSlotIndex,
+      plan.targetSlotCount,
+    );
+
+    const parallelCentered =
+      plan.parallelCount > 1
+        ? plan.parallelIndex - (plan.parallelCount - 1) / 2
+        : 0;
+    const labelOffsetX =
+      plan.isInternalLoopForward && plan.parallelCount > 1
+        ? Math.round(parallelCentered * 28)
+        : 0;
+    const labelOffsetY =
+      plan.parallelCount > 1
+        ? Math.round(parallelCentered * (plan.isInternalLoopForward ? 18 : 26))
+        : 0;
+
+    let loopBackClearance = 0;
+    if (plan.isLoopBack && src.loopGroupKey) {
+      const gl = loopLayouts.get(src.loopGroupKey);
+      const groupPos = outerLayout.positions.get(`group:${src.loopGroupKey}`);
+      if (gl && groupPos) {
+        const maxMemberAbsBottomY = groupPos.y + gl.maxMemberBottomY;
+        const srcHandleY = srcBounds.absCenterY + sourceOffset;
+        const tgtHandleY = tgtBounds.absCenterY + targetOffset;
+        loopBackClearance = Math.max(
+          56,
+          Math.round(
+            maxMemberAbsBottomY + 26 - Math.max(srcHandleY, tgtHandleY),
+          ),
+        );
+      } else {
+        loopBackClearance = 76;
+      }
+    }
+
+    let loopSkipArcHeight = 0;
+    if (plan.isInternalLoopForward && src.loopGroupKey) {
+      const gl = loopLayouts.get(src.loopGroupKey);
+      const srcLayer = gl?.memberLayers.get(src.nodeKey) ?? 0;
+      const tgtLayer = gl?.memberLayers.get(tgt.nodeKey) ?? 0;
+      if (
+        tgtLayer - srcLayer > 1 &&
+        Math.abs(srcBounds.absCenterY - tgtBounds.absCenterY) <
+          srcBounds.height * 0.6
+      ) {
+        loopSkipArcHeight = Math.round(srcBounds.height / 2 + 22);
+      }
+    }
+
     edges.push({
       id: edgeCanvasId(edge.localKey),
       source: nodeCanvasId(edge.sourceNodeKey),
       target: nodeCanvasId(edge.targetNodeKey),
-      sourceHandle: isLoopBack ? WORKFLOW_HANDLE.RIGHT : WORKFLOW_HANDLE.BOTTOM,
-      targetHandle: isLoopBack ? WORKFLOW_HANDLE.RIGHT : WORKFLOW_HANDLE.TOP,
+      sourceHandle: plan.sourceHandle,
+      targetHandle: plan.targetHandle,
       type: WORKFLOW_EDGE_TYPE.EVENT,
       markerEnd: { ...WORKFLOW_EDGE_MARKER },
-      class: `workflow-edge workflow-edge--${edge.event}${isLoopBack ? " workflow-edge--loop-back" : ""}${isExit ? " workflow-edge--exit" : ""}${!isValid ? " workflow-edge--invalid" : ""}`,
+      class: `workflow-edge workflow-edge--${edge.event}${plan.isLoopBack ? " workflow-edge--loop-back" : ""}${plan.isExit ? " workflow-edge--exit" : ""}${!plan.isValid ? " workflow-edge--invalid" : ""}`,
       data: {
         localKey: edge.localKey,
         sourceNodeKey: edge.sourceNodeKey,
         targetNodeKey: edge.targetNodeKey,
         event: edge.event,
         eventLabel: getWorkflowEventLabel(edge.event),
-        isLoopBack,
-        isExit,
-        isValid,
-        parallelIndex,
-        parallelCount,
+        isLoopBack: plan.isLoopBack,
+        isExit: plan.isExit,
+        isValid: plan.isValid,
+        parallelIndex: plan.parallelIndex,
+        parallelCount: plan.parallelCount,
+        sourceSlotIndex: plan.sourceSlotIndex,
+        sourceSlotCount: plan.sourceSlotCount,
+        sourceOffset,
+        targetSlotIndex: plan.targetSlotIndex,
+        targetSlotCount: plan.targetSlotCount,
+        targetOffset,
+        stepPosition,
+        labelOffsetX,
+        labelOffsetY,
+        loopBackClearance,
+        loopBackLaneIndex: plan.loopBackLaneIndex,
+        loopSkipArcHeight,
       },
     });
   }
@@ -1081,7 +1414,7 @@ export function applyAddOption({
   event,
   option,
   branchMode,
-  autoConnectEnd = true,
+  autoConnectEnd = false,
   context = {},
 }: ApplyAddOptionParams): ApplyAddOptionResult {
   const nodes: WorkflowGraphNodeDraft[] = Array.isArray(form?.nodes)

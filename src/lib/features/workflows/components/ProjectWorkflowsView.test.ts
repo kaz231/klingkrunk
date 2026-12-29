@@ -862,6 +862,9 @@ describe("ProjectWorkflowsView", () => {
     });
 
     await addBranchFromStep(0, "makefile", "code_modified", "parallel");
+    expect(
+      screen.getByTestId("step-terminates-branch-note").textContent,
+    ).toContain("terminates its branch");
     await fireEvent.click(
       screen.getByRole("button", { name: "Create Workflow" }),
     );
@@ -870,6 +873,12 @@ describe("ProjectWorkflowsView", () => {
     expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "Agent & Make Flow",
+        edges: expect.not.arrayContaining([
+          expect.objectContaining({
+            source_node_key: "step_2",
+            target_node_key: "end",
+          }),
+        ]),
         nodes: expect.arrayContaining([
           expect.objectContaining({
             node_type: "ai_agent",
