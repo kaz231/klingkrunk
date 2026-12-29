@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     resolveHandlerTypeForSelectedKind,
+    WORKFLOW_EDGE_TYPE,
     workflowGraphRegistry,
     type LoopGroupPatch,
     type StartNodePatch,
@@ -16,7 +17,6 @@
     WorkflowStepContext,
   } from "../types.js";
   import { SELECTED_NODE_KIND, type SelectedNode } from "../workflowGraph.js";
-  import EdgeConfig from "./EdgeConfig.svelte";
 
   interface Props {
     selected?: SelectedNode | null;
@@ -89,8 +89,28 @@
     onRemoveEdge,
   });
 
-  let resolvedNodeConfig = $derived.by(() => {
-    if (!selected || selected.kind === SELECTED_NODE_KIND.EDGE) return null;
+  let resolvedConfig = $derived.by(() => {
+    if (!selected) return null;
+    if (selected.kind === SELECTED_NODE_KIND.EDGE) {
+      if (!workflowGraphRegistry.hasEdgeHandler(WORKFLOW_EDGE_TYPE.EVENT)) {
+        return null;
+      }
+      const handler = workflowGraphRegistry.getEdgeHandler(
+        WORKFLOW_EDGE_TYPE.EVENT,
+      );
+      const ConfigComponent = handler.configComponent;
+      if (!ConfigComponent) return null;
+      const props =
+        handler.getConfigProps?.({
+          data: selected.edge,
+          form,
+          project,
+          context,
+          graphIssues,
+          actions: actionCallbacks,
+        }) ?? {};
+      return { ConfigComponent, props };
+    }
     const handlerType = resolveHandlerTypeForSelectedKind(selected.kind);
     if (!handlerType || !workflowGraphRegistry.hasNodeHandler(handlerType)) {
       return null;
@@ -115,14 +135,7 @@
   });
 </script>
 
-{#if selected?.kind === SELECTED_NODE_KIND.EDGE}
-  <EdgeConfig
-    edge={selected.edge}
-    nodes={form.nodes}
-    onUpdateEdge={(patch) => onUpdateEdge?.(selected.edge.localKey, patch)}
-    onRemoveEdge={() => onRemoveEdge?.(selected.edge.localKey)}
-  />
-{:else if resolvedNodeConfig}
-  {@const ConfigComponent = resolvedNodeConfig.ConfigComponent}
-  <ConfigComponent {...resolvedNodeConfig.props} />
+{#if resolvedConfig}
+  {@const ConfigComponent = resolvedConfig.ConfigComponent}
+  <ConfigComponent {...resolvedConfig.props} />
 {/if}

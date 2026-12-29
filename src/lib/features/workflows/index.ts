@@ -124,12 +124,24 @@ export {
   StepNodeHandler,
   createWorkflowGraphRegistry,
   endNodeHandler,
+  getWorkflowEdgeHandler,
   getWorkflowNodeHandler,
   loopGroupNodeHandler,
   startNodeHandler,
   stepNodeHandler,
   workflowGraphRegistry,
 } from "./nodes/index.js";
+export { EventEdgeHandler, eventEdgeHandler } from "./edges/index.js";
+export type {
+  EdgePatch,
+  EdgeRemovalPlan,
+  WorkflowEdgeAction,
+  WorkflowEdgeActionCallbacks,
+  WorkflowEdgeConfigPropsInput,
+  WorkflowEdgeHandler,
+  WorkflowEdgeHandlerContext,
+  WorkflowEventEdgeRecord,
+} from "./edges/index.js";
 export type {
   LoopGroupPatch,
   StartNodePatch,

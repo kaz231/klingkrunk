@@ -7,6 +7,7 @@ import {
   type StartNodePatch,
   type StepPatch,
 } from "../nodes/index.js";
+import { eventEdgeHandler } from "../edges/index.js";
 import {
   WORKFLOW_GRAPH_NODE_TYPE,
   type WorkflowFormState,
@@ -15,13 +16,10 @@ import {
   type WorkflowStepContext,
 } from "../types.js";
 import {
-  addEdgeToForm,
   applyAddOption,
   loopGroupCanvasId,
-  removeEdgeFromForm,
   removeNodeFromForm,
   SELECTED_NODE_KIND,
-  updateEdgeInForm,
   type SelectedNode,
 } from "../workflowGraph.js";
 import type { ConfirmAddWorkflowNodePayload } from "./AddWorkflowNodeDialog.svelte";
@@ -196,18 +194,23 @@ export function createWorkflowGraphActions(
 
     addEdge(sourceNodeKey, event, targetNodeKey) {
       const form = deps.getForm();
-      form.edges = addEdgeToForm(form, sourceNodeKey, event, targetNodeKey);
+      form.edges = eventEdgeHandler.addToForm(
+        form,
+        sourceNodeKey,
+        event,
+        targetNodeKey,
+      );
     },
 
     updateEdge(edgeLocalKey, patch) {
       const form = deps.getForm();
-      form.edges = updateEdgeInForm(form, edgeLocalKey, patch);
+      form.edges = eventEdgeHandler.updateInForm(form, edgeLocalKey, patch);
     },
 
     removeEdge(edgeLocalKey) {
       const selected = deps.getSelectedNode();
       const form = deps.getForm();
-      const next = removeEdgeFromForm(form, edgeLocalKey);
+      const next = eventEdgeHandler.removeFromForm(form, edgeLocalKey);
       form.nodes = next.nodes;
       form.edges = next.edges;
       form.loopGroups = next.loopGroups;

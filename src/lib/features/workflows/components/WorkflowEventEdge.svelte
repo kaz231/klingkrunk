@@ -1,17 +1,16 @@
 <script lang="ts">
   import { BaseEdge, EdgeLabel, type EdgeProps } from "@xyflow/svelte";
+  import { GRAPH_ACTION_VARIANT } from "$lib/shared/graph";
   import {
     ACTION_MENU_ALIGN,
     ACTION_MENU_ITEM_VARIANT,
     ActionMenu,
     type ActionMenuEntry,
   } from "$lib/ui";
-  import { getWorkflowEventLabel } from "../stepSchema.js";
+  import { eventEdgeService } from "../edges/eventEdgeService.js";
+  import type { WorkflowEventEdgeData } from "../edges/shared.js";
   import { WORKFLOW_NODE_EVENT } from "../types.js";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
-  import type { WorkflowEventEdgeData } from "../workflowGraph.js";
-  import { resolveWorkflowEdgeHighlight } from "./workflowEdgeHighlight.js";
-  import { computeWorkflowEdgePath } from "./workflowEdgePath.js";
 
   let {
     id,
@@ -28,53 +27,69 @@
   }: EdgeProps & { data?: WorkflowEventEdgeData } = $props();
 
   const ctx = getWorkflowFlowContext();
+  let edgeHandler = $derived(ctx?.edgeHandler ?? eventEdgeService);
+
   let highlight = $derived(
-    resolveWorkflowEdgeHighlight({
-      edgeId: id,
-      sourceId: source,
-      targetId: target,
-      selectedNodeId: ctx?.selectedNodeId,
-      hoveredNodeIds: ctx?.hoveredNodeIds,
-      hoveredEdgeIds: ctx?.hoveredEdgeIds,
-    }),
+    edgeHandler.getHighlightState(
+      {
+        edgeId: id,
+        sourceId: source,
+        targetId: target,
+        selectedId: ctx?.selectedNodeId,
+        hoveredNodeIds: ctx?.hoveredNodeIds,
+        hoveredEdgeIds: ctx?.hoveredEdgeIds,
+        data,
+      },
+      {},
+    ),
   );
 
   let routed = $derived(
-    computeWorkflowEdgePath({
-      sourceX,
-      sourceY,
-      targetX,
-      targetY,
-      sourcePosition,
-      targetPosition,
-      data,
-    }),
+    edgeHandler.routePath(
+      {
+        sourceX,
+        sourceY,
+        targetX,
+        targetY,
+        sourcePosition,
+        targetPosition,
+        data,
+      },
+      {},
+    ),
   );
   let path = $derived(routed.path);
   let labelX = $derived(routed.labelX);
   let labelY = $derived(routed.labelY);
 
-  let eventLabel = $derived(
-    data ? data.eventLabel || getWorkflowEventLabel(data.event) : "",
-  );
-  let displayLabel = $derived.by(() => {
-    if (!data) return "";
-    if (data.isLoopBack) return `↺ ${eventLabel}`;
-    if (data.isExit) return `↪ ${eventLabel}`;
-    return eventLabel;
-  });
+  let eventLabel = $derived(data ? edgeHandler.getEventLabel(data) : "");
+  let displayLabel = $derived(data ? edgeHandler.formatLabel(data) : "");
 
   let menuItems = $derived<ActionMenuEntry[]>(
     data
-      ? [
-          {
-            id: "delete-edge",
-            label: "Delete",
-            variant: ACTION_MENU_ITEM_VARIANT.DANGER,
-            testId: "workflow-edge-delete-action",
-            onSelect: () => ctx?.onRequestRemoveEdge?.(data.localKey),
-          },
-        ]
+      ? edgeHandler
+          .getActions(data, {
+            actions: {
+              onRemoveEdge: (edgeLocalKey) =>
+                ctx?.onRequestRemoveEdge?.(edgeLocalKey),
+            },
+          })
+          .map((action) => ({
+            id: action.id,
+            label: action.label,
+            variant:
+              action.variant === GRAPH_ACTION_VARIANT.DANGER
+                ? ACTION_MENU_ITEM_VARIANT.DANGER
+                : ACTION_MENU_ITEM_VARIANT.DEFAULT,
+            testId: action.testId,
+            onSelect: () =>
+              action.execute(data, {
+                actions: {
+                  onRemoveEdge: (edgeLocalKey) =>
+                    ctx?.onRequestRemoveEdge?.(edgeLocalKey),
+                },
+              }),
+          }))
       : [],
   );
 
