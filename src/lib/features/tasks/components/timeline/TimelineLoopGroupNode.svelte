@@ -1,11 +1,19 @@
 <script lang="ts">
-  import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
+  import {
+    BADGE_SIZE,
+    BADGE_VARIANT,
+    Badge,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    Button,
+  } from "$lib/ui";
   import {
     formatExactDate,
     formatRelativeTime,
   } from "$lib/shared/utils/date.js";
   import { formatCostUsd } from "$lib/shared/utils/format.js";
   import {
+    isRetryableWorkflowStepKey,
     LOOP_EXIT_STATUS,
     type LoopExitStatus,
     type TimelineLoopGroupRun,
@@ -69,6 +77,12 @@
     },
   });
 
+  const RETRYABLE_LOOP_EXIT_STATUSES = new Set<LoopExitStatus>([
+    LOOP_EXIT_STATUS.FAILED,
+    LOOP_EXIT_STATUS.LIMIT_EXPIRED,
+    LOOP_EXIT_STATUS.INTERRUPTED,
+  ]);
+
   let { data }: { data: LoopGroupNodeData } = $props();
 
   const ctx = getTimelineFlowContext();
@@ -76,6 +90,14 @@
   let loopStep = $derived(data.step ?? null);
   let isSelected = $derived(
     Boolean(loopStep?.step_key && ctx.selectedStepKey === loopStep.step_key),
+  );
+  let canRetryLoop = $derived(
+    Boolean(
+      loopStep &&
+      ctx.onRetryWorkflow &&
+      RETRYABLE_LOOP_EXIT_STATUSES.has(data.exitStatus) &&
+      isRetryableWorkflowStepKey(loopStep.step_key),
+    ),
   );
   let exitMeta = $derived(
     EXIT_BADGE_META[data.exitStatus] ??
@@ -159,6 +181,27 @@
       </div>
 
       <div class="flex shrink-0 items-center gap-ui-1-5">
+        {#if canRetryLoop}
+          <Button
+            variant={BUTTON_VARIANT.DANGER}
+            size={BUTTON_SIZE.SM}
+            data-testid="loop-group-retry-button"
+            onclick={(e: MouseEvent) => {
+              e.stopPropagation();
+              if (loopStep?.step_key) {
+                ctx.onRetryWorkflow?.(loopStep.step_key);
+              }
+            }}
+            onkeydown={(e: KeyboardEvent) => {
+              e.stopPropagation();
+            }}
+            disabled={ctx.rerunningSetup}
+            title="Retry loop from iteration 1"
+            class="px-ui-2-5 py-ui-1 text-caption"
+          >
+            Retry loop
+          </Button>
+        {/if}
         {#if data.totalCost > 0}
           <Badge
             data-testid="loop-group-cost"
