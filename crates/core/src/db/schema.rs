@@ -145,6 +145,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
                 'not_modified',
                 'code_review_assigned',
                 'merged',
+                'pr_ready_for_review',
                 'pr_conflict',
                 'pr_action_failed'
             )),
@@ -381,6 +382,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     ensure_column_exists(conn, "orchestrator_subtasks", "pr_url", "TEXT")?;
     ensure_column_exists(conn, "pr_status_cache", "mergeable_state", "TEXT")?;
     migrate_tasks_issue_columns(conn)?;
+    migrate_workflow_edges_check_constraint(conn)?;
     migrate_workflow_steps_tree(conn)?;
     migrate_legacy_workflows_to_graphs(conn)?;
     conn.execute_batch(
@@ -749,6 +751,63 @@ fn migrate_legacy_workflows_to_graphs_inner(conn: &Connection) -> Result<(), rus
     }
 
     Ok(())
+}
+
+fn migrate_workflow_edges_check_constraint(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let table_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'workflow_edges'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    let Some(sql) = table_sql else {
+        return Ok(());
+    };
+    if sql.contains("'pr_ready_for_review'") {
+        return Ok(());
+    }
+
+    conn.execute_batch("SAVEPOINT sp_workflow_edges_check;")?;
+    let res = conn.execute_batch(
+        "CREATE TABLE workflow_edges_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workflow_id INTEGER NOT NULL,
+            source_node_key TEXT NOT NULL,
+            event TEXT NOT NULL CHECK(event IN (
+                'completed',
+                'failed',
+                'code_modified',
+                'not_modified',
+                'code_review_assigned',
+                'merged',
+                'pr_ready_for_review',
+                'pr_conflict',
+                'pr_action_failed'
+            )),
+            target_node_key TEXT NOT NULL,
+            edge_order INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE,
+            FOREIGN KEY (workflow_id, source_node_key) REFERENCES workflow_nodes(workflow_id, node_key) ON DELETE CASCADE,
+            FOREIGN KEY (workflow_id, target_node_key) REFERENCES workflow_nodes(workflow_id, node_key) ON DELETE CASCADE
+        );
+        INSERT INTO workflow_edges_new (id, workflow_id, source_node_key, event, target_node_key, edge_order)
+        SELECT id, workflow_id, source_node_key, event, target_node_key, edge_order FROM workflow_edges;
+        DROP TABLE workflow_edges;
+        ALTER TABLE workflow_edges_new RENAME TO workflow_edges;",
+    );
+    match res {
+        Ok(()) => {
+            conn.execute_batch("RELEASE SAVEPOINT sp_workflow_edges_check;")?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT sp_workflow_edges_check; RELEASE SAVEPOINT sp_workflow_edges_check;",
+            );
+            Err(err)
+        }
+    }
 }
 
 fn ensure_column_exists(
@@ -2247,5 +2306,117 @@ mod tests {
         assert_eq!(edge_count, 0);
         assert_eq!(group_count, 0);
         assert_eq!(manual_count, 1);
+    }
+
+    #[test]
+    fn init_schema_migrates_workflow_edges_check_constraint_idempotently() {
+        use crate::domains::workflows::{
+            CreatePullRequestStepConfig, WorkflowEdgeInput, WorkflowGraphInput, WorkflowNodeEvent,
+            WorkflowNodeInput, create_workflow, get_workflow,
+        };
+
+        let conn = Connection::open_in_memory().unwrap();
+        let proj_id = seed_legacy_workflow_db(&conn);
+        conn.execute_batch(
+            "CREATE TABLE workflow_loop_groups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workflow_id INTEGER NOT NULL,
+                group_key TEXT NOT NULL,
+                label TEXT,
+                iteration_limit INTEGER NOT NULL CHECK(iteration_limit >= 0),
+                entry_node_key TEXT NOT NULL,
+                UNIQUE(workflow_id, group_key),
+                FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
+            );
+            CREATE TABLE workflow_nodes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workflow_id INTEGER NOT NULL,
+                node_key TEXT NOT NULL,
+                node_type TEXT NOT NULL,
+                label TEXT,
+                command TEXT NOT NULL DEFAULT '',
+                config_json TEXT,
+                slack_notification_json TEXT,
+                issue_update_json TEXT,
+                loop_group_key TEXT,
+                UNIQUE(workflow_id, node_key),
+                FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE,
+                FOREIGN KEY (workflow_id, loop_group_key) REFERENCES workflow_loop_groups(workflow_id, group_key) ON DELETE SET NULL
+            );
+            CREATE TABLE workflow_edges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workflow_id INTEGER NOT NULL,
+                source_node_key TEXT NOT NULL,
+                event TEXT NOT NULL CHECK(event IN (
+                    'completed',
+                    'failed',
+                    'code_modified',
+                    'not_modified',
+                    'code_review_assigned',
+                    'merged',
+                    'pr_conflict',
+                    'pr_action_failed'
+                )),
+                target_node_key TEXT NOT NULL,
+                edge_order INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE,
+                FOREIGN KEY (workflow_id, source_node_key) REFERENCES workflow_nodes(workflow_id, node_key) ON DELETE CASCADE,
+                FOREIGN KEY (workflow_id, target_node_key) REFERENCES workflow_nodes(workflow_id, node_key) ON DELETE CASCADE
+            );
+            INSERT INTO workflows (id, project_id, name, is_default, branch_template)
+            VALUES (50, 1, 'Existing Graph WF', 1, '{key}');
+            INSERT INTO workflow_nodes (workflow_id, node_key, node_type, label, command)
+            VALUES (50, 'start', 'start', NULL, ''),
+                   (50, 'pr', 'create_pull_request', 'Open PR', ''),
+                   (50, 'end', 'end', NULL, '');
+            INSERT INTO workflow_edges (workflow_id, source_node_key, event, target_node_key, edge_order)
+            VALUES (50, 'start', 'completed', 'pr', 0),
+                   (50, 'pr', 'completed', 'end', 1);",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        // Existing workflow and its edges remain intact.
+        let existing_wf = get_workflow(&conn, 50).unwrap().unwrap();
+        assert_eq!(existing_wf.edges.len(), 2);
+        assert_eq!(existing_wf.edges[0].event, WorkflowNodeEvent::Completed);
+        assert_eq!(existing_wf.edges[1].event, WorkflowNodeEvent::Completed);
+
+        // New workflows can persist `pr_ready_for_review` edges.
+        let pr_node = WorkflowNodeInput {
+            node_key: "open_pr".to_string(),
+            node_type: "create_pull_request".to_string(),
+            create_pr_config: Some(CreatePullRequestStepConfig {
+                custom_template: "PR body".to_string(),
+                agent: "local".to_string(),
+                draft: true,
+                ..Default::default()
+            }),
+            ..WorkflowNodeInput::default()
+        };
+        let graph = WorkflowGraphInput {
+            nodes: vec![
+                WorkflowNodeInput::start("start"),
+                pr_node,
+                WorkflowNodeInput::script("on_ready", Some("Ready"), "echo ready"),
+                WorkflowNodeInput::end("end", None),
+            ],
+            edges: vec![
+                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "open_pr"),
+                WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Completed, "end"),
+                WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::PrReadyForReview, "on_ready"),
+                WorkflowEdgeInput::new("on_ready", WorkflowNodeEvent::Completed, "end"),
+            ],
+            loop_groups: Vec::new(),
+        };
+        let created =
+            create_workflow(&conn, proj_id, "Ready WF", false, "{key}", None, &graph).unwrap();
+        assert!(created.edges.iter().any(|e| {
+            e.source_node_key == "open_pr"
+                && e.event == WorkflowNodeEvent::PrReadyForReview
+                && e.target_node_key == "on_ready"
+        }));
     }
 }

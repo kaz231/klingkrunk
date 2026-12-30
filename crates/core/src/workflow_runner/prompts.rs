@@ -621,6 +621,64 @@ pub fn render_pr_merged_placeholders(
         .replace("{head_branch}", merged.head_branch.trim())
 }
 
+/// Formats PR ready-for-review metadata into a readable log summary for the `pr_ready_for_review` timeline entry step.
+pub fn format_pr_ready_for_review_context(
+    ready: &crate::domains::workflows::PrReadyForReviewStepConfig,
+) -> String {
+    let mut lines = Vec::new();
+    if ready.pr_number > 0 {
+        if !ready.pr_title.trim().is_empty() {
+            lines.push(format!(
+                "Pull request: #{} - {}",
+                ready.pr_number,
+                ready.pr_title.trim()
+            ));
+        } else {
+            lines.push(format!("Pull request: #{}", ready.pr_number));
+        }
+    } else if !ready.pr_title.trim().is_empty() {
+        lines.push(format!("Pull request: {}", ready.pr_title.trim()));
+    }
+    if !ready.pr_url.trim().is_empty() {
+        lines.push(format!("PR URL: {}", ready.pr_url.trim()));
+    }
+    if !ready.base_branch.trim().is_empty() {
+        lines.push(format!("Target branch: {}", ready.base_branch.trim()));
+    }
+    if !ready.head_branch.trim().is_empty() {
+        lines.push(format!("Source branch: {}", ready.head_branch.trim()));
+    }
+    if let Some(ref ready_at) = ready.ready_at
+        && !ready_at.trim().is_empty()
+    {
+        lines.push(format!("Ready for review at: {}", ready_at.trim()));
+    }
+    if lines.is_empty() {
+        "Pull request marked ready for review.".to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// Renders PR ready-for-review placeholders into a ready-for-review sub-workflow template string.
+pub fn render_pr_ready_for_review_placeholders(
+    template: &str,
+    ready: &crate::domains::workflows::PrReadyForReviewStepConfig,
+) -> String {
+    let pr_number = if ready.pr_number > 0 {
+        ready.pr_number.to_string()
+    } else {
+        String::new()
+    };
+    template
+        .replace("{pr_url}", ready.pr_url.trim())
+        .replace("{pr_number}", &pr_number)
+        .replace("{pr_title}", ready.pr_title.trim())
+        .replace("{pr_body}", ready.pr_body.trim())
+        .replace("{base_branch}", ready.base_branch.trim())
+        .replace("{head_branch}", ready.head_branch.trim())
+}
+
 /// Formats human-readable entry-step logs for a `pr_action_failure` sub-workflow step.
 pub fn format_pr_action_failure_context(
     af: &crate::domains::workflows::PrActionFailureStepConfig,
@@ -739,7 +797,8 @@ pub(crate) fn sanitize_pr_description_response(raw: &str) -> Result<String, Stri
 mod tests {
     use super::super::blackboard::{
         Blackboard, CodeReviewEventRecord, FailureEventRecord, ManualEventRecord,
-        PrConflictEventRecord, PrMergedEventRecord, StepRecord, TaskContext, WorkflowContext,
+        PrConflictEventRecord, PrMergedEventRecord, PrReadyForReviewEventRecord, StepRecord,
+        TaskContext, WorkflowContext,
     };
     use super::super::test_fixtures::make_test_task;
     use super::{
@@ -1348,6 +1407,15 @@ Hope this helps!"#;
         )
         .unwrap();
         bb.write_path(
+            "steps.pr_ready_for_review_event_1",
+            PrReadyForReviewEventRecord {
+                source_branch: "feat/SF-42-fix-login".to_string(),
+                target_branch: "main".to_string(),
+                pr_title: "Fix login timeout".to_string(),
+            },
+        )
+        .unwrap();
+        bb.write_path(
             "steps.manual_event_1",
             ManualEventRecord {
                 prompt: "Add regression test".to_string(),
@@ -1402,6 +1470,17 @@ Hope this helps!"#;
                 "{steps.pr_merged_event.source_branch}|{steps.pr_merged_event.target_branch}|{steps.pr_merged_event.pr_title}",
                 &bb,
                 &merged_scope
+            ),
+            "feat/SF-42-fix-login|main|Fix login timeout"
+        );
+
+        let ready_scope =
+            BlackboardScope::sub_workflow(["create_pull_request_1", "pr_ready_for_review_event_1"]);
+        assert_eq!(
+            render_blackboard_placeholders(
+                "{steps.pr_ready_for_review_event.source_branch}|{steps.pr_ready_for_review_event.target_branch}|{steps.pr_ready_for_review_event.pr_title}",
+                &bb,
+                &ready_scope
             ),
             "feat/SF-42-fix-login|main|Fix login timeout"
         );

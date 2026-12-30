@@ -1,7 +1,8 @@
 use super::engine::{SingleStepOutcome, WorkflowExecutionStep, WorkflowRunner};
 use super::prompts::{
     render_pr_action_failure_placeholders, render_pr_conflict_placeholders,
-    render_pr_merged_placeholders, render_pr_review_placeholders,
+    render_pr_merged_placeholders, render_pr_ready_for_review_placeholders,
+    render_pr_review_placeholders,
 };
 use super::{
     STEP_LOOP_GROUP_PREFIX, STEP_TYPE_LOOP_GROUP, STEP_TYPE_WORKFLOW_GRAPH, STEP_WORKFLOW_GRAPH,
@@ -45,6 +46,7 @@ pub(crate) enum PrEventRenderContext {
     Review(workflow_spec::PrReviewStepConfig),
     Conflict(workflow_spec::PrConflictStepConfig),
     Merged(workflow_spec::PrMergedStepConfig),
+    ReadyForReview(workflow_spec::PrReadyForReviewStepConfig),
     ActionFailure(workflow_spec::PrActionFailureStepConfig),
 }
 
@@ -55,6 +57,7 @@ impl PrEventRenderContext {
             Self::Review(cfg) => render_pr_review_placeholders(template, cfg),
             Self::Conflict(cfg) => render_pr_conflict_placeholders(template, cfg),
             Self::Merged(cfg) => render_pr_merged_placeholders(template, cfg),
+            Self::ReadyForReview(cfg) => render_pr_ready_for_review_placeholders(template, cfg),
             Self::ActionFailure(cfg) => render_pr_action_failure_placeholders(template, cfg),
         }
     }
@@ -1122,10 +1125,10 @@ mod tests {
     use super::*;
     use crate::domains::workflows::{
         AiAgentConfig, CreatePullRequestStepConfig, PrActionFailureStepConfig,
-        PrConflictStepConfig, PrMergedStepConfig, PrReviewComment, PrReviewStepConfig,
-        REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_AI_AGENT, STEP_TYPE_CREATE_PULL_REQUEST,
-        WorkflowEdgeInput, WorkflowGraphInput, WorkflowLoopGroupInput, WorkflowNodeEvent,
-        WorkflowNodeInput,
+        PrConflictStepConfig, PrMergedStepConfig, PrReadyForReviewStepConfig, PrReviewComment,
+        PrReviewStepConfig, REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_AI_AGENT,
+        STEP_TYPE_CREATE_PULL_REQUEST, STEP_TYPE_PR_READY_FOR_REVIEW, WorkflowEdgeInput,
+        WorkflowGraphInput, WorkflowLoopGroupInput, WorkflowNodeEvent, WorkflowNodeInput,
     };
     use crate::domains::{tasks, telemetry};
     use crate::test_support::init_real_git_repo;
@@ -1666,11 +1669,9 @@ mod tests {
         }));
     }
 
-    #[test]
-    fn graph_routes_all_four_pr_lifecycle_events_into_matching_edges() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let bare = tmp.path().join("origin.git");
-        let repo_dir = tmp.path().join("pr-graph-repo");
+    fn setup_pr_graph_repo(tmp: &std::path::Path, dir_name: &str) -> PathBuf {
+        let bare = tmp.join(format!("{dir_name}-origin.git"));
+        let repo_dir = tmp.join(dir_name);
         fs::create_dir_all(&bare).unwrap();
         fs::create_dir_all(&repo_dir).unwrap();
 
@@ -1708,6 +1709,13 @@ mod tests {
         run_git(&repo_dir, &["add", "feat.txt"]);
         run_git(&repo_dir, &["commit", "-m", "feat: graph PR"]);
         run_git(&repo_dir, &["push", "-u", "origin", "feat/pr-graph"]);
+        repo_dir
+    }
+
+    #[test]
+    fn graph_routes_all_four_pr_lifecycle_events_into_matching_edges() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let repo_dir = setup_pr_graph_repo(tmp.path(), "pr-graph-repo");
 
         let harness = build_test_runner_harness();
         let recording_sink = Arc::new(RecordingGraphEventSink::new());
@@ -2010,6 +2018,176 @@ mod tests {
                 .emitted_events
                 .iter()
                 .any(|e| e.source_key == "commit_fix" && e.event == WorkflowNodeEvent::Completed)
+        );
+    }
+
+    #[test]
+    fn graph_pr_ready_for_review_executes_repeated_runs_and_records_blackboard_context() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let repo_dir = setup_pr_graph_repo(tmp.path(), "ready-repo");
+
+        let mut harness = build_test_runner_harness();
+        let recording_sink = Arc::new(RecordingGraphEventSink::new());
+        harness.runner.events = Arc::clone(&recording_sink) as _;
+
+        let task = {
+            let conn = harness.conn.lock().unwrap();
+            let t = seed_setup_test_task_with_path(&conn, repo_dir.to_str().unwrap());
+            tasks::update_task_pr_url(&conn, t.id, "https://github.com/acme/web/pull/365").unwrap();
+            t
+        };
+
+        let ready_log = repo_dir.join("ready_runs.log");
+        let graph = WorkflowGraphInput {
+            nodes: vec![
+                WorkflowNodeInput::start("start"),
+                create_pr_node("open_pr"),
+                WorkflowNodeInput::script(
+                    "on_ready",
+                    Some("Notify Ready"),
+                    format!(
+                        "printf '%s|%s|%s\\n' '{{head_branch}}' '{{base_branch}}' '{{pr_title}}' >> '{}'",
+                        ready_log.display()
+                    ),
+                ),
+                WorkflowNodeInput {
+                    node_key: "slack_ready".to_string(),
+                    node_type: workflow_spec::STEP_TYPE_SLACK_NOTIFICATION.to_string(),
+                    label: Some("Slack Ready".to_string()),
+                    slack_notification: Some(workflow_spec::SlackNotificationConfig {
+                        channel_id: "C-READY".to_string(),
+                        message_template: "{steps.pr_ready_for_review_event.source_branch}|{steps.pr_ready_for_review_event.target_branch}|{steps.pr_ready_for_review_event.pr_title}".to_string(),
+                    }),
+                    ..WorkflowNodeInput::default()
+                },
+                WorkflowNodeInput::end("end_main", Some("Main End")),
+                WorkflowNodeInput::end("end_ready", Some("Ready End")),
+            ],
+            edges: vec![
+                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "open_pr"),
+                WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Completed, "end_main"),
+                WorkflowEdgeInput::new(
+                    "open_pr",
+                    WorkflowNodeEvent::PrReadyForReview,
+                    "on_ready",
+                ),
+                WorkflowEdgeInput::new("on_ready", WorkflowNodeEvent::Completed, "slack_ready"),
+                WorkflowEdgeInput::new("slack_ready", WorkflowNodeEvent::Completed, "end_ready"),
+            ],
+            loop_groups: Vec::new(),
+        };
+
+        let main_summary = harness
+            .runner
+            .execute_workflow_graph(task.id, repo_dir.to_str().unwrap(), &graph)
+            .unwrap();
+        assert!(main_summary.succeeded);
+
+        let cfg_1 = PrReadyForReviewStepConfig {
+            parent_step_key: String::new(),
+            ready_for_review_run_id: 0,
+            pr_url: "https://github.com/acme/web/pull/365".to_string(),
+            pr_number: 365,
+            pr_title: "Add ready for review event".to_string(),
+            pr_body: String::new(),
+            base_branch: "main".to_string(),
+            head_branch: "feat/gh-365".to_string(),
+            ready_at: Some("2026-12-30T12:00:00Z".to_string()),
+        };
+        let cfg_2 = PrReadyForReviewStepConfig {
+            pr_title: "Add ready for review event (v2)".to_string(),
+            ready_at: Some("2026-12-30T12:10:00Z".to_string()),
+            ..cfg_1.clone()
+        };
+
+        assert!(
+            harness
+                .runner
+                .start_pr_ready_for_review_sub_workflow(task.id, cfg_1)
+                .unwrap()
+        );
+        assert!(
+            harness
+                .runner
+                .start_pr_ready_for_review_sub_workflow(task.id, cfg_2)
+                .unwrap()
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let conn = harness.conn.lock().unwrap();
+            let s2 = tasks::get_task_step(&conn, task.id, "ready_for_review_2_step_2").unwrap();
+            if s2.as_ref().is_some_and(|s| s.status == "completed") {
+                break;
+            }
+            drop(conn);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let conn = harness.conn.lock().unwrap();
+        let entry_1 = tasks::get_task_step(&conn, task.id, "ready_for_review_1_step_0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry_1.step_type, STEP_TYPE_PR_READY_FOR_REVIEW);
+        assert_eq!(entry_1.status, "completed");
+        let entry_2 = tasks::get_task_step(&conn, task.id, "ready_for_review_2_step_0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry_2.step_type, STEP_TYPE_PR_READY_FOR_REVIEW);
+        assert_eq!(entry_2.status, "completed");
+
+        let sub_1 = tasks::get_task_step(&conn, task.id, "ready_for_review_1_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(sub_1.status, "completed");
+        let sub_2 = tasks::get_task_step(&conn, task.id, "ready_for_review_2_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(sub_2.status, "completed");
+        drop(conn);
+
+        let log_contents = fs::read_to_string(&ready_log).unwrap();
+        assert_eq!(
+            log_contents,
+            "feat/gh-365|main|Add ready for review event\nfeat/gh-365|main|Add ready for review event (v2)\n"
+        );
+        let slack_calls = harness.mcp.slack_calls.lock().unwrap();
+        assert_eq!(
+            *slack_calls,
+            vec![
+                (
+                    task.project_id,
+                    "C-READY".to_string(),
+                    "feat/gh-365|main|Add ready for review event".to_string(),
+                ),
+                (
+                    task.project_id,
+                    "C-READY".to_string(),
+                    "feat/gh-365|main|Add ready for review event (v2)".to_string(),
+                ),
+            ]
+        );
+
+        let bb = harness
+            .runner
+            .load_or_init_blackboard(task.id, repo_dir.to_str().unwrap())
+            .unwrap();
+        let json_val: serde_json::Value = serde_json::from_str(&bb.to_json().unwrap()).unwrap();
+        assert_eq!(
+            json_val["steps"]["pr_ready_for_review_event_1"],
+            serde_json::json!({
+                "source_branch": "feat/gh-365",
+                "target_branch": "main",
+                "pr_title": "Add ready for review event"
+            })
+        );
+        assert_eq!(
+            json_val["steps"]["pr_ready_for_review_event_2"],
+            serde_json::json!({
+                "source_branch": "feat/gh-365",
+                "target_branch": "main",
+                "pr_title": "Add ready for review event (v2)"
+            })
         );
     }
 }

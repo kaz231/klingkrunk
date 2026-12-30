@@ -29,6 +29,7 @@ pub const STEP_REVIEW_PREFIX: &str = "review_";
 pub const STEP_FAILURE_PREFIX: &str = "failure_";
 pub const STEP_CONFLICT_PREFIX: &str = "conflict_";
 pub const STEP_MERGED_PREFIX: &str = "merged_";
+pub const STEP_READY_FOR_REVIEW_PREFIX: &str = "ready_for_review_";
 pub const STEP_ACTION_FAILURE_PREFIX: &str = "action_failure_";
 
 pub fn review_step_prefix(github_review_id: i64) -> String {
@@ -53,6 +54,10 @@ pub fn conflict_step_key(conflict_run_id: i64, step_index: usize) -> String {
 
 pub fn merged_step_key(merged_run_id: i64, step_index: usize) -> String {
     format!("{STEP_MERGED_PREFIX}{merged_run_id}_step_{step_index}")
+}
+
+pub fn ready_for_review_step_key(ready_for_review_run_id: i64, step_index: usize) -> String {
+    format!("{STEP_READY_FOR_REVIEW_PREFIX}{ready_for_review_run_id}_step_{step_index}")
 }
 
 pub fn action_failure_step_key(action_failure_run_id: i64, step_index: usize) -> String {
@@ -156,6 +161,15 @@ pub trait WorkflowRepo: Send + Sync {
         &self,
         task_id: i64,
         merged: crate::domains::workflows::PrMergedStepConfig,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+    ) -> Result<Option<(i64, tasks::TaskStep)>, String>;
+
+    fn try_insert_pr_ready_for_review_step(
+        &self,
+        task_id: i64,
+        ready: crate::domains::workflows::PrReadyForReviewStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
@@ -366,10 +380,10 @@ pub use blackboard::{
     Blackboard, BlackboardError, BlackboardStepRecord, CODE_REVIEW_EVENT_KEY_PREFIX,
     CodeReviewEventRecord, DEFAULT_STEP_KEY_PREFIX, FAILURE_EVENT_KEY_PREFIX, FailureEventRecord,
     PR_ACTION_FAILURE_EVENT_KEY_PREFIX, PR_CONFLICT_EVENT_KEY_PREFIX, PR_MERGED_EVENT_KEY_PREFIX,
-    PrActionFailureEventRecord, PrConflictEventRecord, PrMergedEventRecord, STEPS_NAMESPACE_PREFIX,
-    StepBlackboardPath, StepRecord, TaskBlackboard, TaskContext, TaskStepBlackboardContext,
-    WorkflowContext, build_task_blackboard_from_json, map_task_steps_to_blackboard,
-    sanitize_step_name,
+    PR_READY_FOR_REVIEW_EVENT_KEY_PREFIX, PrActionFailureEventRecord, PrConflictEventRecord,
+    PrMergedEventRecord, PrReadyForReviewEventRecord, STEPS_NAMESPACE_PREFIX, StepBlackboardPath,
+    StepRecord, TaskBlackboard, TaskContext, TaskStepBlackboardContext, WorkflowContext,
+    build_task_blackboard_from_json, map_task_steps_to_blackboard, sanitize_step_name,
 };
 #[allow(unused_imports)]
 pub use claude::run_ai_agent_step_with_binary;
@@ -404,10 +418,10 @@ pub use graph::{
 #[allow(unused_imports)]
 pub use prompts::{
     BlackboardScope, format_pr_action_failure_context, format_pr_conflict_context,
-    format_pr_conflict_status, format_pr_merged_context, render_agent_prompt,
-    render_blackboard_placeholders, render_pr_action_failure_placeholders,
+    format_pr_conflict_status, format_pr_merged_context, format_pr_ready_for_review_context,
+    render_agent_prompt, render_blackboard_placeholders, render_pr_action_failure_placeholders,
     render_pr_conflict_placeholders, render_pr_merged_placeholders,
-    render_script_output_placeholders,
+    render_pr_ready_for_review_placeholders, render_script_output_placeholders,
 };
 
 #[cfg(test)]

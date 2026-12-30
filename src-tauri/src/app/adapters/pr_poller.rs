@@ -127,6 +127,15 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
         build_tauri_workflow_runner(self.app.clone()).start_pr_merged_sub_workflow(task_id, merged)
     }
 
+    fn trigger_pr_ready_for_review_sub_workflow(
+        &self,
+        task_id: i64,
+        ready: klingkrunk_core::domains::workflows::PrReadyForReviewStepConfig,
+    ) -> Result<bool, String> {
+        build_tauri_workflow_runner(self.app.clone())
+            .start_pr_ready_for_review_sub_workflow(task_id, ready)
+    }
+
     fn trigger_pr_action_failure_sub_workflow(
         &self,
         task_id: i64,

@@ -468,6 +468,8 @@
   [data-testid="timeline-flow-canvas"]
     :global(.timeline-edge--event-code_review_assigned),
   [data-testid="timeline-flow-canvas"]
+    :global(.timeline-edge--event-pr_ready_for_review),
+  [data-testid="timeline-flow-canvas"]
     :global(.timeline-edge--event-code_modified) {
     --xy-edge-stroke: var(--ui-accent-info-border);
   }

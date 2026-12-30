@@ -132,6 +132,7 @@
       case WORKFLOW_NODE_EVENT.PR_CONFLICT:
         return "border-status-warning-border bg-surface-base text-status-warning-text";
       case WORKFLOW_NODE_EVENT.CODE_REVIEW_ASSIGNED:
+      case WORKFLOW_NODE_EVENT.PR_READY_FOR_REVIEW:
         return "border-accent-info-border bg-surface-base text-accent-info-text";
       default:
         return "border-border-default bg-surface-base text-text-secondary";

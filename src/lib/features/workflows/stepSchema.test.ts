@@ -230,9 +230,22 @@ describe("stepSchema constants & event helpers", () => {
       WORKFLOW_NODE_EVENT.FAILED,
       WORKFLOW_NODE_EVENT.CODE_REVIEW_ASSIGNED,
       WORKFLOW_NODE_EVENT.MERGED,
+      WORKFLOW_NODE_EVENT.PR_READY_FOR_REVIEW,
       WORKFLOW_NODE_EVENT.PR_CONFLICT,
       WORKFLOW_NODE_EVENT.PR_ACTION_FAILED,
     ]);
+    expect(
+      supportsNodeEvent(
+        WORKFLOW_GRAPH_NODE_TYPE.CREATE_PULL_REQUEST,
+        WORKFLOW_NODE_EVENT.PR_READY_FOR_REVIEW,
+      ),
+    ).toBe(true);
+    expect(
+      supportsNodeEvent(
+        WORKFLOW_GRAPH_NODE_TYPE.GITHUB_MCP,
+        WORKFLOW_NODE_EVENT.PR_READY_FOR_REVIEW,
+      ),
+    ).toBe(false);
     expect(
       supportsNodeEvent(
         WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
@@ -247,6 +260,9 @@ describe("stepSchema constants & event helpers", () => {
     ).toBe(true);
     expect(getWorkflowEventLabel(WORKFLOW_NODE_EVENT.CODE_MODIFIED)).toBe(
       "Code Modified",
+    );
+    expect(getWorkflowEventLabel(WORKFLOW_NODE_EVENT.PR_READY_FOR_REVIEW)).toBe(
+      "PR Ready for Review",
     );
   });
 

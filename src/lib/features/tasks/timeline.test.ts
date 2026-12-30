@@ -1410,4 +1410,147 @@ describe("timeline", () => {
       ["merged_1_step_2", "Completed", "end:end_merged"],
     ]);
   });
+
+  it("derives unified graph runs and edge labels for repeated pr_ready_for_review sub-workflows", () => {
+    const model = deriveTimelineModel({
+      steps: [
+        {
+          step_key: "workflow_graph",
+          step_type: "workflow_graph",
+          title: "Workflow Graph",
+          status: "completed",
+          config_json: JSON.stringify({
+            graph: {
+              nodes: [
+                { node_key: "start", node_type: "start" },
+                {
+                  node_key: "open_pr",
+                  node_type: "create_pull_request",
+                  label: "Open PR",
+                },
+                {
+                  node_key: "notify_ready",
+                  node_type: "slack_notification",
+                  label: "Notify Ready",
+                },
+                {
+                  node_key: "end_main",
+                  node_type: "end",
+                  label: "Main End",
+                },
+                {
+                  node_key: "end_ready",
+                  node_type: "end",
+                  label: "Ready End",
+                },
+              ],
+              edges: [
+                {
+                  source_node_key: "start",
+                  event: "completed",
+                  target_node_key: "open_pr",
+                },
+                {
+                  source_node_key: "open_pr",
+                  event: "completed",
+                  target_node_key: "end_main",
+                },
+                {
+                  source_node_key: "open_pr",
+                  event: "pr_ready_for_review",
+                  target_node_key: "notify_ready",
+                },
+                {
+                  source_node_key: "notify_ready",
+                  event: "completed",
+                  target_node_key: "end_ready",
+                },
+              ],
+              loop_groups: [],
+            },
+            node_step_keys: { open_pr: "workflow_step_1" },
+            step_node_keys: { workflow_step_1: "open_pr" },
+          }),
+        },
+        {
+          step_key: "workflow_step_1",
+          step_type: "create_pull_request",
+          title: "Open PR",
+          status: "completed",
+        },
+        {
+          step_key: "ready_for_review_1_step_0",
+          step_type: "pr_ready_for_review",
+          title: "PR Ready for Review · #365",
+          status: "completed",
+          config_json: JSON.stringify({
+            parent_step_key: "workflow_step_1",
+            ready_for_review_run_id: 1,
+            pr_number: 365,
+            pr_title: "Add ready event",
+            base_branch: "main",
+            head_branch: "feat/gh-365",
+          }),
+        },
+        {
+          step_key: "ready_for_review_1_step_1",
+          step_type: "slack_notification",
+          title: "Notify Ready",
+          status: "completed",
+        },
+        {
+          step_key: "ready_for_review_2_step_0",
+          step_type: "pr_ready_for_review",
+          title: "PR Ready for Review · #365",
+          status: "completed",
+          config_json: JSON.stringify({
+            parent_step_key: "workflow_step_1",
+            ready_for_review_run_id: 2,
+            pr_number: 365,
+            pr_title: "Add ready event (v2)",
+            base_branch: "main",
+            head_branch: "feat/gh-365",
+          }),
+        },
+        {
+          step_key: "ready_for_review_2_step_1",
+          step_type: "slack_notification",
+          title: "Notify Ready",
+          status: "completed",
+        },
+      ],
+    });
+
+    expect(model.readyForReviewBranchesByParent.workflow_step_1).toHaveLength(
+      2,
+    );
+    expect(
+      model.readyForReviewBranchesByParent.workflow_step_1[0]
+        .readyForReviewConfig?.pr_title,
+    ).toBe("Add ready event");
+    expect(
+      model.readyForReviewBranchesByParent.workflow_step_1[1]
+        .readyForReviewConfig?.pr_title,
+    ).toBe("Add ready event (v2)");
+
+    expect(model.unifiedWorkflow).toBeTruthy();
+    expect(
+      model.unifiedWorkflow!.transitions.map((t) => [
+        t.sourceId,
+        t.eventLabel,
+        t.targetId,
+      ]),
+    ).toEqual([
+      ["worktree_created", "Completed", "workflow_step_1"],
+      ["workflow_step_1", "Completed", "end:end_main"],
+      ["workflow_step_1", "Ready for review", "ready_for_review_1_step_1"],
+      ["workflow_step_1", "Ready for review", "ready_for_review_2_step_1"],
+      ["ready_for_review_1_step_1", "Completed", "end:end_ready"],
+      ["ready_for_review_2_step_1", "Completed", "end:end_ready"],
+    ]);
+    expect(isRetryableWorkflowStepKey("ready_for_review_1_step_1")).toBe(true);
+    expect(formatWorkflowNodeEventLabel("pr_ready_for_review")).toBe(
+      "Ready for review",
+    );
+  });
 });
