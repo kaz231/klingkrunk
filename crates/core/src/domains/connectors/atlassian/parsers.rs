@@ -309,6 +309,148 @@ fn issue_browse_url(
     tenant_url.map(|base| format!("{}/browse/{key}", base.trim_end_matches('/')))
 }
 
+fn extract_parent_key(
+    item: &Value,
+    fields: &Value,
+    fallback_parent_key: Option<&str>,
+) -> Option<String> {
+    let from_val = |val: &Value| {
+        val.as_str()
+            .and_then(|s| crate::text::trim_non_empty(Some(s)))
+            .or_else(|| {
+                val.get("key")
+                    .or_else(|| val.get("issueKey"))
+                    .and_then(|k| k.as_str())
+                    .and_then(|s| crate::text::trim_non_empty(Some(s)))
+            })
+    };
+
+    fields
+        .get("parent")
+        .or_else(|| item.get("parent"))
+        .and_then(from_val)
+        .or_else(|| crate::text::trim_non_empty(fallback_parent_key))
+}
+
+fn extract_issue_array(val: &Value) -> Option<&Vec<Value>> {
+    val.as_array()
+        .or_else(|| val.get("issues").and_then(|v| v.as_array()))
+        .or_else(|| {
+            val.get("issues")
+                .and_then(|v| v.get("nodes"))
+                .and_then(|v| v.as_array())
+        })
+        .or_else(|| {
+            val.get("issues")
+                .and_then(|v| v.get("items"))
+                .and_then(|v| v.as_array())
+        })
+        .or_else(|| val.get("results").and_then(|v| v.as_array()))
+        .or_else(|| val.get("nodes").and_then(|v| v.as_array()))
+        .or_else(|| val.get("items").and_then(|v| v.as_array()))
+        .or_else(|| val.get("searchResults").and_then(|v| v.as_array()))
+        .or_else(|| {
+            val.get("result")
+                .and_then(|r| r.get("issues"))
+                .and_then(|v| v.as_array())
+        })
+        .or_else(|| {
+            val.get("data")
+                .and_then(|d| d.get("issues"))
+                .and_then(|v| v.as_array())
+        })
+        .or_else(|| {
+            val.get("data")
+                .and_then(|d| d.get("issues"))
+                .and_then(|v| v.get("nodes"))
+                .and_then(|v| v.as_array())
+        })
+        .or_else(|| {
+            val.get("data")
+                .and_then(|d| d.get("results"))
+                .and_then(|v| v.as_array())
+        })
+        .or_else(|| {
+            val.get("data")
+                .and_then(|d| d.get("nodes"))
+                .and_then(|v| v.as_array())
+        })
+}
+
+const FALLBACK_ISSUE_SUMMARY: &str = "(No summary)";
+
+fn extract_subtask_item(
+    sub: &Value,
+    parent_key: &str,
+    tenant_url: Option<&str>,
+) -> Option<JiraIssueSummary> {
+    if let Some(raw_key) = sub
+        .as_str()
+        .and_then(|s| crate::text::trim_non_empty(Some(s)))
+    {
+        return Some(JiraIssueSummary {
+            url: issue_browse_url(tenant_url, &raw_key, None),
+            key: raw_key,
+            summary: FALLBACK_ISSUE_SUMMARY.to_string(),
+            status: None,
+            priority: None,
+            issue_type: None,
+            assignee: None,
+            updated: None,
+            parent_key: Some(parent_key.to_string()),
+            is_subtask: true,
+            subtask_count: 0,
+            subtasks: Vec::new(),
+        });
+    }
+    parse_issue_summary_item(sub, tenant_url, Some(parent_key), false)
+}
+
+fn extract_inline_subtasks(
+    item: &Value,
+    fields: &Value,
+    parent_key: &str,
+    tenant_url: Option<&str>,
+) -> (Vec<JiraIssueSummary>, usize) {
+    let raw_subtasks = fields.get("subtasks").or_else(|| item.get("subtasks"));
+    let parsed_json_subtasks = raw_subtasks
+        .and_then(|v| v.as_str())
+        .and_then(|s| serde_json::from_str::<Value>(s.trim()).ok());
+    let subtasks_val = parsed_json_subtasks.as_ref().or(raw_subtasks);
+
+    let mut seen = HashSet::new();
+    let parent_upper = parent_key.trim().to_ascii_uppercase();
+    let subtasks: Vec<JiraIssueSummary> = subtasks_val
+        .and_then(extract_issue_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|sub| extract_subtask_item(sub, parent_key, tenant_url))
+                .filter(|sub| {
+                    let norm = sub.key.trim().to_ascii_uppercase();
+                    !norm.is_empty() && norm != parent_upper && seen.insert(norm)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let explicit_count = [
+        item.get("subtask_count"),
+        fields.get("subtask_count"),
+        subtasks_val.and_then(|v| v.get("total")),
+        subtasks_val.and_then(|v| v.get("totalCount")),
+        subtasks_val.and_then(|v| v.get("count")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|v| v.as_u64())
+    .map(|n| n as usize)
+    .max()
+    .unwrap_or(0);
+
+    let subtask_count = subtasks.len().max(explicit_count);
+    (subtasks, subtask_count)
+}
+
 fn parse_issue_summary_item(
     item: &Value,
     tenant_url: Option<&str>,
@@ -316,47 +458,31 @@ fn parse_issue_summary_item(
     include_subtasks: bool,
 ) -> Option<JiraIssueSummary> {
     let fields = item.get("fields").unwrap_or(item);
-    let key = str_field(item, &["key", "issueKey"]).or_else(|| str_field(fields, &["key"]))?;
+    let key = str_field(item, &["key", "issueKey"])
+        .or_else(|| str_field(fields, &["key", "issueKey"]))?;
     let summary = str_field(fields, &["summary", "title"])
         .or_else(|| str_field(item, &["summary", "title"]))
-        .unwrap_or_else(|| "(No summary)".to_string());
+        .unwrap_or_else(|| FALLBACK_ISSUE_SUMMARY.to_string());
     let status = str_field(fields, &["status", "statusName"]);
     let priority = str_field(fields, &["priority", "priorityName"]);
     let issue_type = str_field(fields, &["issuetype", "issueType", "type"]);
     let assignee = str_field(fields, &["assignee", "assigneeName"]);
     let updated = str_field(fields, &["updated", "updatedAt"]);
     let url = issue_browse_url(tenant_url, &key, str_field(item, &["url", "webUrl"]));
-    let parent_key = fields
-        .get("parent")
-        .and_then(|parent| parent.get("key"))
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(String::from)
-        .or_else(|| fallback_parent_key.map(String::from));
+    let parent_key = extract_parent_key(item, fields, fallback_parent_key);
     let is_subtask_field = fields
         .get("issuetype")
         .or_else(|| fields.get("issueType"))
         .and_then(|issue_type_val| issue_type_val.get("subtask"))
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
-    let is_subtask = is_subtask_field || fallback_parent_key.is_some();
 
-    let subtasks = if include_subtasks {
-        fields
-            .get("subtasks")
-            .or_else(|| item.get("subtasks"))
-            .and_then(|value| value.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|sub| parse_issue_summary_item(sub, tenant_url, Some(&key), false))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
+    let (subtasks, subtask_count) = if include_subtasks {
+        extract_inline_subtasks(item, fields, &key, tenant_url)
     } else {
-        Vec::new()
+        (Vec::new(), 0)
     };
-    let subtask_count = subtasks.len();
+    let is_subtask = fallback_parent_key.is_some() || (is_subtask_field && subtask_count == 0);
 
     Some(JiraIssueSummary {
         key,
@@ -395,35 +521,7 @@ pub fn parse_issue_summary_list(val: &Value, tenant_url: Option<&str>) -> Vec<Ji
         return Vec::new();
     }
 
-    let arr = val
-        .as_array()
-        .or_else(|| val.get("issues").and_then(|v| v.as_array()))
-        .or_else(|| {
-            val.get("issues")
-                .and_then(|v| v.get("nodes"))
-                .and_then(|v| v.as_array())
-        })
-        .or_else(|| val.get("results").and_then(|v| v.as_array()))
-        .or_else(|| val.get("nodes").and_then(|v| v.as_array()))
-        .or_else(|| val.get("items").and_then(|v| v.as_array()))
-        .or_else(|| val.get("searchResults").and_then(|v| v.as_array()))
-        .or_else(|| {
-            val.get("data")
-                .and_then(|d| d.get("issues"))
-                .and_then(|v| v.as_array())
-        })
-        .or_else(|| {
-            val.get("data")
-                .and_then(|d| d.get("results"))
-                .and_then(|v| v.as_array())
-        })
-        .or_else(|| {
-            val.get("data")
-                .and_then(|d| d.get("nodes"))
-                .and_then(|v| v.as_array())
-        });
-
-    let Some(items) = arr else {
+    let Some(items) = extract_issue_array(val) else {
         return Vec::new();
     };
 
@@ -956,6 +1054,11 @@ mod tests {
         assert_eq!(build_jql(""), "updated >= -30d ORDER BY updated DESC");
         assert_eq!(build_jql("   "), "updated >= -30d ORDER BY updated DESC");
         assert_eq!(build_jql("SF-42"), "key = \"SF-42\"");
+        assert_eq!(build_jql("ORDER BY updated DESC"), "ORDER BY updated DESC");
+        assert_eq!(
+            build_jql("(project = SF) AND assignee = currentUser()"),
+            "(project = SF) AND assignee = currentUser()"
+        );
         assert_eq!(
             build_jql("project = SF AND status != Done"),
             "project = SF AND status != Done"
@@ -1246,6 +1349,82 @@ mod tests {
         assert_eq!(list[1].key, "SF-203");
         assert_eq!(list[1].subtask_count, 0);
         assert!(list[1].subtasks.is_empty());
+    }
+
+    #[test]
+    fn test_parse_issue_summary_list_preserves_parent_on_missing_or_unexpected_subtask_fields() {
+        let payload = json!({
+            "data": {
+                "issues": {
+                    "nodes": [
+                        {
+                            "key": "SF-301",
+                            "fields": {
+                                "summary": "Story with null subtasks",
+                                "status": { "name": "To Do" },
+                                "issuetype": null,
+                                "parent": { "key": "EPIC-1" },
+                                "subtasks": null
+                            }
+                        },
+                        {
+                            "key": "SF-302",
+                            "fields": {
+                                "summary": "Story with wrapped subtasks and malformed entries",
+                                "status": { "name": "In Progress" },
+                                "issuetype": { "name": "Story", "subtask": true },
+                                "parent": "EPIC-1",
+                                "subtasks": {
+                                    "total": 3,
+                                    "nodes": [
+                                        null,
+                                        { "id": "missing-key" },
+                                        { "key": "SF-302", "fields": { "summary": "Self reference" } },
+                                        { "key": "SF-303", "fields": { "summary": "Valid child 1" } },
+                                        { "key": "sf-303", "fields": { "summary": "Duplicate child 1" } },
+                                        "SF-304"
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "key": "SF-305",
+                            "fields": {
+                                "summary": "Story with unexpected string subtasks",
+                                "subtasks": "unexpected-shape"
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+
+        let list = parse_issue_summary_list(&payload, Some("https://acme.atlassian.net"));
+        assert_eq!(list.len(), 3);
+
+        assert_eq!(list[0].key, "SF-301");
+        assert_eq!(list[0].parent_key.as_deref(), Some("EPIC-1"));
+        assert!(!list[0].is_subtask);
+        assert_eq!(list[0].subtask_count, 0);
+        assert!(list[0].subtasks.is_empty());
+
+        assert_eq!(list[1].key, "SF-302");
+        assert_eq!(list[1].parent_key.as_deref(), Some("EPIC-1"));
+        // Has sub-tasks, so unexpected issuetype.subtask=true must not hide it as a sub-task
+        assert!(!list[1].is_subtask);
+        assert_eq!(list[1].subtask_count, 3);
+        assert_eq!(list[1].subtasks.len(), 2);
+        assert_eq!(list[1].subtasks[0].key, "SF-303");
+        assert_eq!(list[1].subtasks[0].parent_key.as_deref(), Some("SF-302"));
+        assert!(list[1].subtasks[0].is_subtask);
+        assert_eq!(list[1].subtasks[1].key, "SF-304");
+        assert_eq!(list[1].subtasks[1].parent_key.as_deref(), Some("SF-302"));
+        assert!(list[1].subtasks[1].is_subtask);
+
+        assert_eq!(list[2].key, "SF-305");
+        assert!(!list[2].is_subtask);
+        assert_eq!(list[2].subtask_count, 0);
+        assert!(list[2].subtasks.is_empty());
     }
 
     #[test]

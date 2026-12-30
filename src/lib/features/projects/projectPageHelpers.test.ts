@@ -2197,6 +2197,92 @@ describe("Jira project JQL composition and issue formatting helpers", () => {
       ),
     ).rejects.toThrow("Cannot start orchestrator: issue has no subtasks.");
   });
+
+  it("keeps parent Jira issues visible when sub-task fields are missing or unexpected and includes all issue types in JQL", () => {
+    // composeJiraProjectJql never injects an issuetype exclusion filter
+    expect(composeJiraProjectJql("")).toBe("ORDER BY updated DESC");
+    expect(composeJiraProjectJql("", { assignedToMe: true })).toBe(
+      "assignee = currentUser() ORDER BY updated DESC",
+    );
+    expect(composeJiraProjectJql("project = SF")).toBe("project = SF");
+    expect(
+      composeJiraProjectJql("project = SF ORDER BY updated DESC", {
+        assignedToMe: true,
+      }),
+    ).toBe("(project = SF) AND assignee = currentUser() ORDER BY updated DESC");
+
+    // Unexpected/malformed sub-task fields never hide parent issues or duplicate/self-reference children
+    const unexpectedFormatted = formatProjectJiraIssueItem({
+      key: "SF-500",
+      summary: "Story under Epic with malformed subtasks",
+      parent_key: "EPIC-1",
+      is_subtask: true,
+      subtask_count: "3" as unknown as number,
+      subtasks: [
+        null as unknown as JiraIssueSummary,
+        { key: "  " } as unknown as JiraIssueSummary,
+        { key: "sf-500", summary: "Self ref" } as JiraIssueSummary,
+        { key: "SF-501", summary: "Child 1" } as JiraIssueSummary,
+        { key: "sf-501", summary: "Duplicate child" } as JiraIssueSummary,
+      ],
+    });
+
+    expect(unexpectedFormatted.key).toBe("SF-500");
+    expect(unexpectedFormatted.isSubtask).toBe(false);
+    expect(unexpectedFormatted.subIssuesCount).toBe(1);
+    expect(unexpectedFormatted.subtasks?.map((s) => s.key)).toEqual(["SF-501"]);
+
+    const missingSubtasksFormatted = formatProjectJiraIssueItem({
+      key: "SF-502",
+      summary: "Story with null subtasks",
+      parent_key: "EPIC-1",
+      is_subtask: false,
+      subtasks: null as unknown as JiraIssueSummary[],
+    });
+    expect(missingSubtasksFormatted.key).toBe("SF-502");
+    expect(missingSubtasksFormatted.subtasks).toBeUndefined();
+    expect(missingSubtasksFormatted.subIssuesCount).toBeUndefined();
+
+    // Parent Jira issues with sub-tasks remain top-level even if an Epic is also in the list
+    const prepared = prepareProjectJiraIssues([
+      { key: "EPIC-1", summary: "Parent Epic", is_subtask: false },
+      {
+        key: "SF-500",
+        summary: "Story with sub-task",
+        parent_key: "EPIC-1",
+        is_subtask: false,
+        subtask_count: 1,
+        subtasks: [{ key: "SF-501", summary: "Child 1" } as JiraIssueSummary],
+      },
+      {
+        key: "SF-503",
+        summary: "Story unexpectedly flagged is_subtask with sub-task",
+        parent_key: "EPIC-1",
+        is_subtask: true,
+        subtask_count: 1,
+        subtasks: [{ key: "SF-504", summary: "Child 2" } as JiraIssueSummary],
+      },
+    ]);
+
+    const grouped = groupProjectIssues(prepared, { isJira: true });
+    expect(grouped.map((g) => g.key)).toEqual(["EPIC-1", "SF-500", "SF-503"]);
+    expect(grouped[1].subtasks.map((s) => s.key)).toEqual(["SF-501"]);
+    expect(grouped[2].subtasks.map((s) => s.key)).toEqual(["SF-504"]);
+
+    const merged = mergeCachedJiraSubtasks(
+      grouped,
+      {
+        "sf-500": [
+          { key: "SF-501", summary: "Child 1" },
+          { key: "SF-505", summary: "Cached child 2" },
+        ],
+      },
+      { projectId: 1, tasks: [] },
+    );
+    expect(merged.map((g) => g.key)).toEqual(["EPIC-1", "SF-500", "SF-503"]);
+    expect(merged[1].subtasks.map((s) => s.key)).toEqual(["SF-501", "SF-505"]);
+    expect(merged[1].subIssuesCount).toBe(2);
+  });
 });
 
 describe("Project Specs tab helpers", () => {
