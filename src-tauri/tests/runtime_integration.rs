@@ -254,9 +254,15 @@ fn wait_for_step_terminal_status(
             "timed out waiting for step '{target_key}' to reach '{target_status}'"
         );
         let remaining = deadline - now;
-        let (key, status) = rx
-            .recv_timeout(remaining)
-            .expect("workflow event channel closed prematurely");
+        let (key, status) = match rx.recv_timeout(remaining) {
+            Ok(ev) => ev,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("timed out waiting for step '{target_key}' to reach '{target_status}'")
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("workflow event channel closed prematurely")
+            }
+        };
         if key == target_key && status == target_status {
             return;
         }
@@ -1181,7 +1187,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
         .unwrap();
     }
 
-    let (tx, _rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     let sink = Arc::new(RecordingWorkflowSink::new(tx));
     let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
     let runner = WorkflowRunner {
@@ -1255,22 +1261,8 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
             .unwrap()
     );
 
-    // Wait for carol's final step to finish (allow headroom under parallel test load).
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while std::time::Instant::now() < deadline {
-        let guard = conn.lock().unwrap();
-        let step_1 = get_task_step(&guard, task.id, "review_503_step_1").unwrap();
-        let step_2 = get_task_step(&guard, task.id, "review_503_step_2").unwrap();
-        if step_1.as_ref().is_some_and(|s| s.status == "failed")
-            || step_2
-                .as_ref()
-                .is_some_and(|s| s.status == "completed" || s.status == "failed")
-        {
-            break;
-        }
-        drop(guard);
-        std::thread::sleep(Duration::from_millis(15));
-    }
+    // Wait for carol's final step to finish.
+    wait_for_step_terminal_status(&rx, "review_503_step_2", "completed");
 
     {
         let guard = conn.lock().unwrap();
@@ -1373,21 +1365,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
             Some("review_502_step_1".to_string()),
         )
         .unwrap();
-    let retry_deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while std::time::Instant::now() < retry_deadline {
-        let guard = conn.lock().unwrap();
-        let step_1 = get_task_step(&guard, task.id, "review_502_step_1").unwrap();
-        let step_2 = get_task_step(&guard, task.id, "review_502_step_2").unwrap();
-        if step_1.as_ref().is_some_and(|s| s.status == "failed")
-            || step_2
-                .as_ref()
-                .is_some_and(|s| s.status == "completed" || s.status == "failed")
-        {
-            break;
-        }
-        drop(guard);
-        std::thread::sleep(Duration::from_millis(15));
-    }
+    wait_for_step_terminal_status(&rx, "review_502_step_2", "completed");
     {
         let guard = conn.lock().unwrap();
         assert_eq!(

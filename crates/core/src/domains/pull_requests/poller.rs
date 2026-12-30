@@ -738,6 +738,12 @@ async fn poll_single_pr_outcome(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let mergeable = pr_json.get("mergeable").and_then(|v| v.as_bool());
+    let mergeable_state = pr_json
+        .get("mergeable_state")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
     let head_sha = pr_json
         .get("head")
         .and_then(|h| h.get("sha"))
@@ -819,6 +825,7 @@ async fn poll_single_pr_outcome(
         merged,
         draft,
         mergeable,
+        mergeable_state,
         head_sha,
         review_status,
         ci_status,
@@ -1252,6 +1259,7 @@ fn snapshot_changed(prev: &PrStatusRecord, next: &PrStatusRecord) -> bool {
         || prev.merged != next.merged
         || prev.draft != next.draft
         || prev.mergeable != next.mergeable
+        || prev.mergeable_state != next.mergeable_state
         || prev.head_sha != next.head_sha
         || prev.review_status != next.review_status
         || prev.ci_status != next.ci_status
@@ -1301,12 +1309,12 @@ pub fn is_pr_ready_for_merge(record: &PrStatusRecord) -> bool {
         && !record.merged
         && !record.draft
         && record.mergeable == Some(true)
+        && record
+            .mergeable_state
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("clean"))
         && matches!(record.ci_status.as_deref(), Some("success") | Some("none"))
-        && matches!(
-            record.review_status.as_deref(),
-            Some("approved") | Some("none")
-        )
-        && record.requested_reviewers.is_empty()
+        && record.review_status.as_deref() != Some("changes_requested")
 }
 
 pub fn is_pr_merged_transition(prev: Option<&PrStatusRecord>, next: &PrStatusRecord) -> bool {
@@ -1476,6 +1484,7 @@ fn save_error_if_changed(
         merged: false,
         draft: false,
         mergeable: None,
+        mergeable_state: None,
         head_sha: None,
         review_status: None,
         ci_status: None,
@@ -1661,6 +1670,7 @@ mod tests {
             merged: false,
             draft: false,
             mergeable: Some(true),
+            mergeable_state: Some("clean".to_string()),
             head_sha: Some("abc".to_string()),
             review_status: Some("review_required".to_string()),
             ci_status: Some("pending".to_string()),
@@ -1680,10 +1690,14 @@ mod tests {
         let mut changed = base.clone();
         changed.ci_status = Some("success".to_string());
         assert!(snapshot_changed(&base, &changed));
+
+        let mut mergeable_state_changed = base.clone();
+        mergeable_state_changed.mergeable_state = Some("blocked".to_string());
+        assert!(snapshot_changed(&base, &mergeable_state_changed));
     }
 
     #[test]
-    fn pr_readiness_requires_open_non_draft_mergeable_ci_and_review() {
+    fn pr_readiness_requires_open_non_draft_mergeable_clean_ci_and_no_changes_requested() {
         let mut record = PrStatusRecord {
             task_id: 1,
             pr_url: "https://github.com/org/repo/pull/42".to_string(),
@@ -1691,6 +1705,7 @@ mod tests {
             merged: false,
             draft: false,
             mergeable: Some(true),
+            mergeable_state: Some("clean".to_string()),
             head_sha: Some("abc".to_string()),
             review_status: Some("approved".to_string()),
             ci_status: Some("success".to_string()),
@@ -1705,9 +1720,30 @@ mod tests {
         };
         assert!(is_pr_ready_for_merge(&record));
 
+        // Allows merge-ready without approvals when ruleset requires none and mergeable_state == "clean"
         record.ci_status = Some("none".to_string());
         record.review_status = Some("none".to_string());
         assert!(is_pr_ready_for_merge(&record));
+
+        // Voluntary requested reviewers do not block when ruleset reports mergeable_state == "clean"
+        record.review_status = Some("review_required".to_string());
+        record.requested_reviewers = vec!["alice".to_string()];
+        assert!(is_pr_ready_for_merge(&record));
+        record.requested_reviewers.clear();
+        record.review_status = Some("approved".to_string());
+        record.ci_status = Some("success".to_string());
+
+        // Rejects blocked/non-clean mergeable_state (e.g. ruleset requires approvals)
+        for blocked_state in ["blocked", "behind", "dirty", "unstable", "draft", "unknown"] {
+            record.mergeable_state = Some(blocked_state.to_string());
+            assert!(
+                !is_pr_ready_for_merge(&record),
+                "expected {blocked_state} to not be merge ready"
+            );
+        }
+        record.mergeable_state = None;
+        assert!(!is_pr_ready_for_merge(&record));
+        record.mergeable_state = Some("clean".to_string());
 
         record.draft = true;
         assert!(!is_pr_ready_for_merge(&record));
@@ -1727,13 +1763,7 @@ mod tests {
 
         record.review_status = Some("changes_requested".to_string());
         assert!(!is_pr_ready_for_merge(&record));
-        record.review_status = Some("review_required".to_string());
-        assert!(!is_pr_ready_for_merge(&record));
         record.review_status = Some("approved".to_string());
-
-        record.requested_reviewers = vec!["alice".to_string()];
-        assert!(!is_pr_ready_for_merge(&record));
-        record.requested_reviewers.clear();
 
         record.merged = true;
         assert!(!is_pr_ready_for_merge(&record));
@@ -1748,6 +1778,7 @@ mod tests {
             merged: false,
             draft: false,
             mergeable: Some(true),
+            mergeable_state: Some("clean".to_string()),
             head_sha: Some("abc".to_string()),
             review_status: Some("approved".to_string()),
             ci_status: Some("success".to_string()),
@@ -1782,6 +1813,7 @@ mod tests {
             merged: false,
             draft: false,
             mergeable: Some(true),
+            mergeable_state: Some("clean".to_string()),
             head_sha: Some("abc".to_string()),
             review_status: Some("approved".to_string()),
             ci_status: Some("success".to_string()),
@@ -2142,9 +2174,13 @@ mod tests {
 
         rec.ci_status = Some("success".to_string());
         rec.review_status = None;
+        assert!(is_pr_ready_for_merge(&rec));
+
+        rec.mergeable_state = Some("blocked".to_string());
         assert!(!is_pr_ready_for_merge(&rec));
 
-        rec.review_status = Some("commented".to_string());
+        rec.mergeable_state = Some("clean".to_string());
+        rec.review_status = Some("changes_requested".to_string());
         assert!(!is_pr_ready_for_merge(&rec));
     }
 
@@ -2516,6 +2552,7 @@ mod tests {
                             "title": "Fix PR poller",
                             "draft": false,
                             "mergeable": true,
+                            "mergeable_state": "clean",
                             "head": { "sha": "sha-1" },
                             "updated_at": "2026-11-28T10:00:00Z",
                             "requested_reviewers": []
@@ -2554,6 +2591,7 @@ mod tests {
                             "title": "Fix PR poller",
                             "draft": false,
                             "mergeable": true,
+                            "mergeable_state": "clean",
                             "head": { "sha": "sha-1" },
                             "updated_at": "2026-11-28T10:00:00Z",
                             "requested_reviewers": []
@@ -4732,6 +4770,7 @@ mod tests {
                             "merged": false,
                             "draft": false,
                             "mergeable": true,
+                            "mergeable_state": "clean",
                             "head": { "sha": "sha-1" },
                             "requested_reviewers": []
                         }),
@@ -5166,6 +5205,7 @@ mod tests {
                             "merged": false,
                             "draft": false,
                             "mergeable": true,
+                            "mergeable_state": "clean",
                             "head": { "sha": "sha-1" },
                             "requested_reviewers": []
                         }),
@@ -5268,6 +5308,7 @@ mod tests {
                             "merged": false,
                             "draft": false,
                             "mergeable": true,
+                            "mergeable_state": "clean",
                             "head": { "sha": "sha-1" },
                             "requested_reviewers": []
                         }),

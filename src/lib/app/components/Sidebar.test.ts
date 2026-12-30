@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Sidebar, {
   type SidebarOrchestratorItem,
@@ -351,5 +357,77 @@ describe("Sidebar", () => {
       screen.getByTestId("active-orchestrators-count").textContent?.trim(),
     ).toBe("0");
     expect(screen.queryByTestId("sidebar-orchestrator-item")).toBeNull();
+  });
+
+  it("renders merge-ready icon with text-status-success to the right of issue_key and shows floating tooltip on hover", async () => {
+    const readyTask = makeTask(1, {
+      issue_key: "SF-401",
+      issue_summary: "Ready PR task",
+    });
+    const unreadyTask = makeTask(2, {
+      issue_key: "SF-402",
+      issue_summary: "Blocked PR task",
+    });
+
+    const { rerender } = render(Sidebar, {
+      props: {
+        tasks: [readyTask, unreadyTask],
+        mergeReadyTaskIds: new Set([1]),
+      },
+    });
+
+    const taskItems = screen.getAllByTestId("task-item");
+    expect(taskItems).toHaveLength(2);
+
+    const readyItem = taskItems[0];
+    const unreadyItem = taskItems[1];
+
+    const readyIconWrapper = readyItem.querySelector(
+      "[data-testid='task-merge-ready-icon']",
+    );
+    expect(readyIconWrapper).toBeTruthy();
+    expect(
+      unreadyItem.querySelector("[data-testid='task-merge-ready-icon']"),
+    ).toBeNull();
+
+    // Icon appears to the right of task.issue_key and keeps truncation intact
+    const issueKeyEl = within(readyItem as HTMLElement).getByText("SF-401");
+    expect(issueKeyEl.className).toContain("truncate");
+    expect(
+      Boolean(
+        issueKeyEl.compareDocumentPosition(readyIconWrapper!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    const svg = readyIconWrapper!.querySelector("svg");
+    expect(svg).toBeTruthy();
+    expect(svg!.getAttribute("class")).toContain("text-status-success");
+
+    // Hover opens the floating tooltip with exact text
+    const tooltipWrapper = readyIconWrapper!.parentElement!;
+    expect(screen.queryByTestId("task-merge-ready-tooltip")).toBeNull();
+    await fireEvent.mouseEnter(tooltipWrapper);
+    const tooltip = screen.getByTestId("task-merge-ready-tooltip");
+    expect(tooltip.getAttribute("role")).toBe("tooltip");
+    expect(tooltip.hasAttribute("data-floating-tooltip")).toBe(true);
+    expect(tooltip.textContent?.trim()).toBe(
+      "Pull request ready for the merge",
+    );
+
+    await fireEvent.mouseLeave(tooltipWrapper);
+    expect(screen.queryByTestId("task-merge-ready-tooltip")).toBeNull();
+
+    // Reactive update hides icon from task 1 and shows it on task 2
+    await rerender({
+      tasks: [readyTask, unreadyTask],
+      mergeReadyTaskIds: new Set([2]),
+    });
+    expect(
+      readyItem.querySelector("[data-testid='task-merge-ready-icon']"),
+    ).toBeNull();
+    expect(
+      unreadyItem.querySelector("[data-testid='task-merge-ready-icon']"),
+    ).toBeTruthy();
   });
 });

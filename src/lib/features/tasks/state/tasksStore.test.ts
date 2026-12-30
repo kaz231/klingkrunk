@@ -1753,4 +1753,161 @@ describe("tasksStore", () => {
 
     store.dispose();
   });
+
+  it("derives mergeReadyTaskIds on getTrackedPrStatuses load and updates reactively on pr-updated events", async () => {
+    const taskReadyNoApprovals = makeTask({
+      id: 1,
+      project_id: 10,
+      issue_key: "SF-501",
+      pr_url: "https://github.com/org/repo/pull/501",
+    });
+    const taskBlockedRuleset = makeTask({
+      id: 2,
+      project_id: 10,
+      issue_key: "SF-502",
+      pr_url: "https://github.com/org/repo/pull/502",
+    });
+    const taskDraft = makeTask({
+      id: 3,
+      project_id: 10,
+      issue_key: "SF-503",
+      pr_url: "https://github.com/org/repo/pull/503",
+    });
+    const taskPendingChecks = makeTask({
+      id: 4,
+      project_id: 10,
+      issue_key: "SF-504",
+      pr_url: "https://github.com/org/repo/pull/504",
+    });
+    const taskNoPr = makeTask({
+      id: 5,
+      project_id: 10,
+      issue_key: "SF-505",
+      pr_url: null,
+    });
+
+    tasksApiMock.listTasks.mockResolvedValue([
+      taskReadyNoApprovals,
+      taskBlockedRuleset,
+      taskDraft,
+      taskPendingChecks,
+      taskNoPr,
+    ]);
+    tasksApiMock.listTaskSteps.mockResolvedValue([]);
+    tasksApiMock.listTaskTelemetry.mockResolvedValue([]);
+    tasksApiMock.getTaskBlackboard.mockResolvedValue(null);
+    tasksApiMock.getTrackedPrStatuses.mockResolvedValue([
+      {
+        task_id: 1,
+        pr_url: taskReadyNoApprovals.pr_url,
+        pr_state: "open",
+        merged: false,
+        draft: false,
+        mergeable: true,
+        mergeable_state: "clean",
+        ci_status: "success",
+        checks_status: "passed",
+        review_status: "none",
+        requested_reviewers: [],
+        last_error: null,
+      },
+      {
+        task_id: 2,
+        pr_url: taskBlockedRuleset.pr_url,
+        pr_state: "open",
+        merged: false,
+        draft: false,
+        mergeable: true,
+        mergeable_state: "blocked",
+        ci_status: "success",
+        checks_status: "passed",
+        review_status: "none",
+        requested_reviewers: [],
+        last_error: null,
+      },
+      {
+        task_id: 3,
+        pr_url: taskDraft.pr_url,
+        pr_state: "open",
+        merged: false,
+        draft: true,
+        mergeable: true,
+        mergeable_state: "clean",
+        ci_status: "success",
+        checks_status: "passed",
+        review_status: "approved",
+        requested_reviewers: [],
+        last_error: null,
+      },
+      {
+        task_id: 4,
+        pr_url: taskPendingChecks.pr_url,
+        pr_state: "open",
+        merged: false,
+        draft: false,
+        mergeable: true,
+        mergeable_state: "clean",
+        ci_status: "pending",
+        checks_status: "running",
+        review_status: "approved",
+        requested_reviewers: [],
+        last_error: null,
+      },
+    ]);
+
+    const store = createTasksStore();
+    store.init();
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(store.tasks).toHaveLength(5);
+      expect(Array.from(store.mergeReadyTaskIds)).toEqual([1]);
+    });
+
+    // pr-updated clears blocked ruleset -> task 2 becomes merge-ready
+    eventsApiMock.emit("pr-updated", {
+      task_id: 2,
+      pr_url: taskBlockedRuleset.pr_url,
+      pr_state: "open",
+      merged: false,
+      draft: false,
+      mergeable: true,
+      mergeable_state: "clean",
+      ci_status: "success",
+      checks_status: "passed",
+      review_status: "approved",
+      requested_reviewers: [],
+      last_error: null,
+    });
+    flushSync();
+    expect(Array.from(store.mergeReadyTaskIds)).toEqual([1, 2]);
+
+    // pr-updated closes task 1 -> task 1 is no longer merge-ready
+    eventsApiMock.emit("pr-updated", {
+      task_id: 1,
+      pr_url: taskReadyNoApprovals.pr_url,
+      pr_state: "closed",
+      merged: false,
+      draft: false,
+      mergeable: false,
+      mergeable_state: "dirty",
+      ci_status: "success",
+      checks_status: "passed",
+      review_status: "none",
+      requested_reviewers: [],
+      last_error: null,
+    });
+    flushSync();
+    expect(Array.from(store.mergeReadyTaskIds)).toEqual([2]);
+
+    // task-pr-updated changing URL clears readiness until new PR status arrives
+    eventsApiMock.emit("task-pr-updated", {
+      taskId: 2,
+      prUrl: "https://github.com/org/repo/pull/999",
+    });
+    flushSync();
+    expect(Array.from(store.mergeReadyTaskIds)).toEqual([]);
+
+    store.dispose();
+  });
 });

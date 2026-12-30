@@ -2112,6 +2112,7 @@ async fn pr_poller_full_state_machine_rate_limits_and_squash_merge() {
                     "title": "Fix PR poller",
                     "draft": false,
                     "mergeable": true,
+                    "mergeable_state": "clean",
                     "head": { "sha": "sha-1" },
                     "updated_at": "2026-11-28T10:00:00Z",
                     "requested_reviewers": []

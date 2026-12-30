@@ -677,6 +677,7 @@ pub fn hydrate_tracked_pr_statuses(
             merged: false,
             draft: d.state == "draft",
             mergeable: None,
+            mergeable_state: None,
             head_sha: None,
             review_status: Some(d.review_status.clone()),
             approvals_count: Some(d.approvals_count),
@@ -720,6 +721,7 @@ pub struct PrUpdatedPayload {
     pub merged: bool,
     pub draft: bool,
     pub mergeable: Option<bool>,
+    pub mergeable_state: Option<String>,
     pub head_sha: Option<String>,
     pub review_status: Option<String>,
     pub approvals_count: Option<usize>,
@@ -760,6 +762,7 @@ impl From<&PrStatusRecord> for PrUpdatedPayload {
             merged: r.merged,
             draft: r.draft,
             mergeable: r.mergeable,
+            mergeable_state: r.mergeable_state.clone(),
             head_sha: r.head_sha.clone(),
             review_status: r.review_status.clone(),
             approvals_count: None,
@@ -818,6 +821,7 @@ mod tests {
             merged: false,
             draft: false,
             mergeable: Some(true),
+            mergeable_state: Some("clean".to_string()),
             head_sha: Some("abc".to_string()),
             review_status: Some("approved".to_string()),
             ci_status: Some("success".to_string()),
@@ -838,6 +842,7 @@ mod tests {
         assert_eq!(updated_json["merged"], false);
         assert_eq!(updated_json["draft"], false);
         assert_eq!(updated_json["mergeable"], true);
+        assert_eq!(updated_json["mergeable_state"], "clean");
         assert_eq!(updated_json["head_sha"], "abc");
         assert_eq!(updated_json["review_status"], "approved");
         assert_eq!(updated_json["ci_status"], "success");

@@ -226,6 +226,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             merged INTEGER NOT NULL DEFAULT 0,
             draft INTEGER NOT NULL DEFAULT 0,
             mergeable INTEGER,
+            mergeable_state TEXT,
             head_sha TEXT,
             review_status TEXT,
             ci_status TEXT,
@@ -379,6 +380,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     ensure_column_exists(conn, "orchestrator_subtasks", "source_branch", "TEXT")?;
     ensure_column_exists(conn, "orchestrator_subtasks", "branch_name", "TEXT")?;
     ensure_column_exists(conn, "orchestrator_subtasks", "pr_url", "TEXT")?;
+    ensure_column_exists(conn, "pr_status_cache", "mergeable_state", "TEXT")?;
     migrate_tasks_issue_columns(conn)?;
     migrate_workflow_edges_check_constraint(conn)?;
     migrate_workflow_steps_tree(conn)?;
@@ -973,6 +975,63 @@ mod tests {
     }
 
     #[test]
+    fn init_schema_adds_nullable_mergeable_state_to_existing_pr_status_cache_idempotently() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE pr_status_cache (
+                task_id INTEGER PRIMARY KEY,
+                pr_url TEXT NOT NULL,
+                pr_state TEXT NOT NULL DEFAULT 'open',
+                merged INTEGER NOT NULL DEFAULT 0,
+                draft INTEGER NOT NULL DEFAULT 0,
+                mergeable INTEGER,
+                head_sha TEXT,
+                review_status TEXT,
+                ci_status TEXT,
+                requested_reviewers_json TEXT NOT NULL DEFAULT '[]',
+                pr_etag TEXT,
+                pr_last_modified TEXT,
+                checks_etag TEXT,
+                github_updated_at TEXT,
+                last_checked_at TEXT,
+                last_error TEXT,
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            );
+            INSERT INTO pr_status_cache (task_id, pr_url, mergeable)
+            VALUES (7, 'https://github.com/acme/web/pull/7', 1);",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let mut stmt = conn.prepare("PRAGMA table_info(pr_status_cache)").unwrap();
+        let cols: Vec<(String, String, i64)> = stmt
+            .query_map([], |r| Ok((r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mergeable_state_col = cols
+            .iter()
+            .find(|(name, _, _)| name == "mergeable_state")
+            .expect("pr_status_cache.mergeable_state column must exist after migration");
+        assert_eq!(mergeable_state_col.1, "TEXT");
+        assert_eq!(
+            mergeable_state_col.2, 0,
+            "pr_status_cache.mergeable_state must be nullable"
+        );
+
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT mergeable_state FROM pr_status_cache WHERE task_id = 7",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(existing, None);
+    }
+
+    #[test]
     fn init_schema_enables_wal_busy_timeout_and_foreign_keys() {
         // File-backed SQLite must activate WAL mode, 5000ms busy_timeout, and foreign_keys = ON.
         let dir = crate::test_support::tempdir().unwrap();
@@ -1078,6 +1137,7 @@ mod tests {
                 merged: false,
                 draft: false,
                 mergeable: Some(true),
+                mergeable_state: Some("clean".to_string()),
                 head_sha: Some("abc".to_string()),
                 review_status: None,
                 ci_status: None,

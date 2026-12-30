@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  deriveMergeReadyTaskIds,
   derivePrStateFromPollerPayload,
+  isPrReadyForMerge,
   mapPollerCiStatus,
   mergePrDetailsWithPollerPayload,
   PR_CHECKS_STATUS,
@@ -143,5 +145,114 @@ describe("prStatus helpers", () => {
         draft: false,
       }),
     ).toMatchObject({ number: 0, state: "open" });
+  });
+
+  it("evaluates merge readiness from mergeable_state, PR state, checks, and reviews", () => {
+    const base = {
+      task_id: 1,
+      pr_url: "https://github.com/org/repo/pull/10",
+      pr_state: "open",
+      merged: false,
+      draft: false,
+      mergeable: true,
+      mergeable_state: "clean",
+      ci_status: "success",
+      checks_status: "passed",
+      review_status: "approved",
+    };
+
+    expect(isPrReadyForMerge(base)).toBe(true);
+    expect(
+      isPrReadyForMerge({
+        ...base,
+        ci_status: "none",
+        checks_status: "none",
+        review_status: "none",
+      }),
+    ).toBe(true);
+    expect(
+      isPrReadyForMerge({
+        ...base,
+        review_status: "review_required",
+      }),
+    ).toBe(true);
+
+    expect(isPrReadyForMerge({ ...base, draft: true })).toBe(false);
+    expect(isPrReadyForMerge({ ...base, pr_state: "closed" })).toBe(false);
+    expect(isPrReadyForMerge({ ...base, merged: true })).toBe(false);
+    expect(isPrReadyForMerge({ ...base, mergeable: false })).toBe(false);
+    expect(isPrReadyForMerge({ ...base, mergeable_state: "blocked" })).toBe(
+      false,
+    );
+    expect(isPrReadyForMerge({ ...base, mergeable_state: "behind" })).toBe(
+      false,
+    );
+    expect(isPrReadyForMerge({ ...base, mergeable_state: null })).toBe(false);
+    expect(
+      isPrReadyForMerge({
+        ...base,
+        ci_status: "pending",
+        checks_status: "running",
+      }),
+    ).toBe(false);
+    expect(
+      isPrReadyForMerge({
+        ...base,
+        ci_status: "failure",
+        checks_status: "failed",
+      }),
+    ).toBe(false);
+    expect(
+      isPrReadyForMerge({
+        ...base,
+        ci_status: null,
+        checks_status: null,
+      }),
+    ).toBe(false);
+    expect(
+      isPrReadyForMerge({ ...base, review_status: "changes_requested" }),
+    ).toBe(false);
+  });
+
+  it("derives merge-ready task IDs only for active tasks with matching PR URLs", () => {
+    const readyStatus = {
+      task_id: 1,
+      pr_url: "https://github.com/org/repo/pull/1",
+      pr_state: "open",
+      merged: false,
+      draft: false,
+      mergeable: true,
+      mergeable_state: "clean",
+      ci_status: "success",
+      review_status: "none",
+    };
+
+    const ids = deriveMergeReadyTaskIds(
+      [
+        { id: 1, pr_url: "https://github.com/org/repo/pull/1" },
+        {
+          id: 2,
+          pr_url: "https://github.com/org/repo/pull/2",
+          archived_at: "2026-12-01T00:00:00Z",
+        },
+        { id: 3, pr_url: null },
+        { id: 4, pr_url: "https://github.com/org/repo/pull/4" },
+      ],
+      {
+        1: readyStatus,
+        2: {
+          ...readyStatus,
+          task_id: 2,
+          pr_url: "https://github.com/org/repo/pull/2",
+        },
+        4: {
+          ...readyStatus,
+          task_id: 4,
+          pr_url: "https://github.com/org/repo/pull/999",
+        },
+      },
+    );
+
+    expect(ids).toEqual([1]);
   });
 });
