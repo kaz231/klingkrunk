@@ -635,6 +635,41 @@ describe("timelineGraph", () => {
     expect(revEdge?.label).toBe("Code review");
     expect(revEdge?.animated).toBe(true);
     assertNoUnexpectedOverlaps(legacyReviewGraph.nodes);
+
+    const readyGraph = buildTimelineGraph({
+      task: { id: 102, worktree_name: "gh-365" },
+      steps: [
+        {
+          step_key: "workflow_step_1",
+          step_type: "create_pull_request",
+          title: "Open PR",
+          status: "completed",
+        },
+        {
+          step_key: "ready_for_review_1_step_0",
+          step_type: "pr_ready_for_review",
+          title: "PR Ready for Review · #365",
+          status: "completed",
+          config_json: JSON.stringify({
+            parent_step_key: "workflow_step_1",
+            ready_for_review_run_id: 1,
+            pr_number: 365,
+          }),
+        },
+        {
+          step_key: "ready_for_review_1_step_1",
+          step_type: "slack_notification",
+          title: "Notify Reviewers",
+          status: "completed",
+        },
+      ],
+    });
+    const readyEdge = readyGraph.edges.find(
+      (e) => e.target === "ready_for_review_1_step_0",
+    );
+    expect(readyEdge?.type).toBe(TIMELINE_EDGE_TYPE.EVENT);
+    expect(readyEdge?.label).toBe("Ready for review");
+    assertNoUnexpectedOverlaps(readyGraph.nodes);
   });
 
   it("handles empty step arrays, missing optional fields, and null/invalid inputs without throwing", () => {

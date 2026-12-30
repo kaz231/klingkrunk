@@ -2016,10 +2016,15 @@ test.describe("Tier 3 — Unified Graph Branches, Loop Groups & Validation", () 
     await app.workflows.openAddStepMenu(0);
     await expect(app.workflows.nodeEventMenu).toBeVisible();
     await expect(app.workflows.nodeEventMenu.getByRole("menuitem")).toHaveCount(
-      6,
+      7,
     );
     await expect(
       app.workflows.nodeEventMenu.getByRole("menuitem", { name: "PR Merged" }),
+    ).toBeVisible();
+    await expect(
+      app.workflows.nodeEventMenu.getByRole("menuitem", {
+        name: "PR Ready for Review",
+      }),
     ).toBeVisible();
     await expect(
       app.workflows.nodeEventMenu.getByRole("menuitem", {

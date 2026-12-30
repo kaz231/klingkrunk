@@ -374,6 +374,7 @@ function tauriMockInitScript(initialSeed) {
       "not_modified",
       "code_review_assigned",
       "merged",
+      "pr_ready_for_review",
       "pr_conflict",
       "pr_action_failed",
     ]);

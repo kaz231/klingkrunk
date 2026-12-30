@@ -15,7 +15,8 @@ use crate::domains::settings::{
 };
 use crate::domains::tasks::{Task, TaskStep, get_task, list_task_steps};
 use crate::domains::workflows::{
-    PrActionFailureStepConfig, PrConflictStepConfig, PrMergedStepConfig, PrReviewStepConfig,
+    PrActionFailureStepConfig, PrConflictStepConfig, PrMergedStepConfig,
+    PrReadyForReviewStepConfig, PrReviewStepConfig,
 };
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, USER_AGENT};
@@ -130,6 +131,13 @@ pub trait PrNotificationSink: Send + Sync {
         &self,
         _task_id: i64,
         _merged: PrMergedStepConfig,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn trigger_pr_ready_for_review_sub_workflow(
+        &self,
+        _task_id: i64,
+        _ready: PrReadyForReviewStepConfig,
     ) -> Result<bool, String> {
         Ok(false)
     }

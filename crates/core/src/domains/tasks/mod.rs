@@ -16,5 +16,6 @@ pub use steps_repository::{
     StartupReconciliationSummary, TaskStep, append_task_step_log, append_task_step_logs_batch,
     finish_task_step, get_task_step, list_task_steps, reconcile_interrupted_task_steps,
     try_insert_pr_action_failure_step, try_insert_pr_conflict_step, try_insert_pr_merged_step,
-    try_insert_pr_review_step, upsert_task_step, upsert_task_step_with_config,
+    try_insert_pr_ready_for_review_step, try_insert_pr_review_step, upsert_task_step,
+    upsert_task_step_with_config,
 };

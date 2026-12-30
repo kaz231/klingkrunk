@@ -9,14 +9,16 @@ pub const DEFAULT_STEP_KEY_PREFIX: &str = "step";
 pub const STEPS_NAMESPACE_PREFIX: &str = "steps.";
 pub const PR_CONFLICT_EVENT_KEY_PREFIX: &str = "pr_conflict_event";
 pub const PR_MERGED_EVENT_KEY_PREFIX: &str = "pr_merged_event";
+pub const PR_READY_FOR_REVIEW_EVENT_KEY_PREFIX: &str = "pr_ready_for_review_event";
 pub const CODE_REVIEW_EVENT_KEY_PREFIX: &str = "code_review_event";
 pub const MANUAL_EVENT_KEY_PREFIX: &str = "manual_event";
 pub const FAILURE_EVENT_KEY_PREFIX: &str = "failure_event";
 pub const PR_ACTION_FAILURE_EVENT_KEY_PREFIX: &str = "pr_action_failure_event";
 
-pub const EVENT_KEY_PREFIXES: [&str; 6] = [
+pub const EVENT_KEY_PREFIXES: [&str; 7] = [
     PR_CONFLICT_EVENT_KEY_PREFIX,
     PR_MERGED_EVENT_KEY_PREFIX,
+    PR_READY_FOR_REVIEW_EVENT_KEY_PREFIX,
     CODE_REVIEW_EVENT_KEY_PREFIX,
     MANUAL_EVENT_KEY_PREFIX,
     FAILURE_EVENT_KEY_PREFIX,
@@ -167,6 +169,17 @@ pub struct PrMergedEventRecord {
     pub pr_title: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PrReadyForReviewEventRecord {
+    #[serde(default)]
+    pub source_branch: String,
+    #[serde(default)]
+    pub target_branch: String,
+    #[serde(default)]
+    pub pr_title: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CodeReviewEventRecord {
@@ -199,9 +212,10 @@ pub struct PrActionFailureEventRecord {
 /// `{"name", "output"}` (`Step`), `{"target_branch", "status"}` (`PrConflict`),
 /// `{"output"}` (`CodeReview`), `{"prompt"}` (`Manual`),
 /// `{"workflow", "status", "step", "logs"}` (`PrActionFailure`), and
-/// `{"source_branch", "target_branch", "pr_title"}` or legacy `{}` (`PrMerged`)
-/// deserialize unambiguously. `Blackboard::steps` additionally uses key-prefix
-/// disambiguation so `failure_event_<n>` (`{"output"}`) round-trips as `Failure`.
+/// `{"source_branch", "target_branch", "pr_title"}` or legacy `{}` (`PrMerged`),
+/// and `pr_ready_for_review_event_<n>` (`PrReadyForReview`). `Blackboard::steps` additionally uses
+/// key-prefix disambiguation so `failure_event_<n>` (`{"output"}`) round-trips as `Failure` and
+/// `pr_ready_for_review_event_<n>` round-trips as `PrReadyForReview`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum BlackboardStepRecord {
@@ -212,6 +226,7 @@ pub enum BlackboardStepRecord {
     Manual(ManualEventRecord),
     Failure(FailureEventRecord),
     PrMerged(PrMergedEventRecord),
+    PrReadyForReview(PrReadyForReviewEventRecord),
 }
 
 impl BlackboardStepRecord {
@@ -232,6 +247,13 @@ impl BlackboardStepRecord {
     pub fn as_pr_merged(&self) -> Option<&PrMergedEventRecord> {
         match self {
             Self::PrMerged(rec) => Some(rec),
+            _ => None,
+        }
+    }
+
+    pub fn as_pr_ready_for_review(&self) -> Option<&PrReadyForReviewEventRecord> {
+        match self {
+            Self::PrReadyForReview(rec) => Some(rec),
             _ => None,
         }
     }
@@ -278,6 +300,9 @@ impl BlackboardStepRecord {
             (Self::PrMerged(rec), "source_branch") => Some(rec.source_branch.as_str()),
             (Self::PrMerged(rec), "target_branch") => Some(rec.target_branch.as_str()),
             (Self::PrMerged(rec), "pr_title") => Some(rec.pr_title.as_str()),
+            (Self::PrReadyForReview(rec), "source_branch") => Some(rec.source_branch.as_str()),
+            (Self::PrReadyForReview(rec), "target_branch") => Some(rec.target_branch.as_str()),
+            (Self::PrReadyForReview(rec), "pr_title") => Some(rec.pr_title.as_str()),
             (Self::CodeReview(rec), "output") => Some(rec.output.as_str()),
             (Self::Manual(rec), "prompt") => Some(rec.prompt.as_str()),
             (Self::Failure(rec), "output") => Some(rec.output.as_str()),
@@ -304,6 +329,11 @@ impl BlackboardStepRecord {
                 fields.insert("logs".to_string(), rec.logs.clone());
             }
             Self::PrMerged(rec) => {
+                fields.insert("source_branch".to_string(), rec.source_branch.clone());
+                fields.insert("target_branch".to_string(), rec.target_branch.clone());
+                fields.insert("pr_title".to_string(), rec.pr_title.clone());
+            }
+            Self::PrReadyForReview(rec) => {
                 fields.insert("source_branch".to_string(), rec.source_branch.clone());
                 fields.insert("target_branch".to_string(), rec.target_branch.clone());
                 fields.insert("pr_title".to_string(), rec.pr_title.clone());
@@ -337,6 +367,12 @@ impl From<PrConflictEventRecord> for BlackboardStepRecord {
 impl From<PrMergedEventRecord> for BlackboardStepRecord {
     fn from(value: PrMergedEventRecord) -> Self {
         Self::PrMerged(value)
+    }
+}
+
+impl From<PrReadyForReviewEventRecord> for BlackboardStepRecord {
+    fn from(value: PrReadyForReviewEventRecord) -> Self {
+        Self::PrReadyForReview(value)
     }
 }
 
@@ -377,6 +413,10 @@ where
             && let Ok(failure) = serde_json::from_value::<FailureEventRecord>(value.clone())
         {
             BlackboardStepRecord::Failure(failure)
+        } else if is_numbered_event_key_for_prefix(&key, PR_READY_FOR_REVIEW_EVENT_KEY_PREFIX)
+            && let Ok(ready) = serde_json::from_value::<PrReadyForReviewEventRecord>(value.clone())
+        {
+            BlackboardStepRecord::PrReadyForReview(ready)
         } else {
             serde_json::from_value::<BlackboardStepRecord>(value)
                 .map_err(serde::de::Error::custom)?
@@ -530,6 +570,24 @@ impl Blackboard {
         )
     }
 
+    /// Allocates the next 1-based `pr_ready_for_review_event_<number>` key under `steps`,
+    /// writes the PR ready-for-review event record, and returns the allocated key.
+    pub fn record_pr_ready_for_review_event(
+        &mut self,
+        source_branch: impl Into<String>,
+        target_branch: impl Into<String>,
+        pr_title: impl Into<String>,
+    ) -> Result<String, BlackboardError> {
+        self.record_entry(
+            PR_READY_FOR_REVIEW_EVENT_KEY_PREFIX,
+            PrReadyForReviewEventRecord {
+                source_branch: source_branch.into(),
+                target_branch: target_branch.into(),
+                pr_title: pr_title.into(),
+            },
+        )
+    }
+
     /// Allocates the next 1-based `code_review_event_<number>` key under `steps`,
     /// writes the review output record, and returns the allocated key.
     pub fn record_pr_review_event(
@@ -673,6 +731,7 @@ fn sub_workflow_event_prefix_for_step_type(step_type: &str) -> Option<&'static s
         workflow_spec::STEP_TYPE_PR_REVIEW => Some(CODE_REVIEW_EVENT_KEY_PREFIX),
         workflow_spec::STEP_TYPE_PR_CONFLICT => Some(PR_CONFLICT_EVENT_KEY_PREFIX),
         workflow_spec::STEP_TYPE_PR_MERGED => Some(PR_MERGED_EVENT_KEY_PREFIX),
+        workflow_spec::STEP_TYPE_PR_READY_FOR_REVIEW => Some(PR_READY_FOR_REVIEW_EVENT_KEY_PREFIX),
         "pr_manual" => Some(MANUAL_EVENT_KEY_PREFIX),
         workflow_spec::STEP_TYPE_PR_ACTION_FAILURE => Some(PR_ACTION_FAILURE_EVENT_KEY_PREFIX),
         _ => None,
@@ -1683,5 +1742,79 @@ mod tests {
     fn build_task_blackboard_from_json_returns_none_for_malformed_json() {
         assert!(build_task_blackboard_from_json("{not valid json", &[]).is_none());
         assert!(build_task_blackboard_from_json("", &[]).is_none());
+    }
+
+    #[test]
+    fn pr_ready_for_review_event_round_trips_and_maps_to_step_contexts() {
+        let mut bb = Blackboard::default();
+        let k1 = bb
+            .record_pr_ready_for_review_event("feat/gh-365", "main", "Mark PR ready")
+            .unwrap();
+        let k2 = bb
+            .record_pr_ready_for_review_event("feat/gh-365", "main", "Mark PR ready again")
+            .unwrap();
+        assert_eq!(k1, "pr_ready_for_review_event_1");
+        assert_eq!(k2, "pr_ready_for_review_event_2");
+
+        let json = bb.to_json().unwrap();
+        let round_tripped = Blackboard::from_json(&json).unwrap();
+        assert_eq!(
+            round_tripped.steps["pr_ready_for_review_event_1"].as_pr_ready_for_review(),
+            Some(&PrReadyForReviewEventRecord {
+                source_branch: "feat/gh-365".to_string(),
+                target_branch: "main".to_string(),
+                pr_title: "Mark PR ready".to_string(),
+            })
+        );
+        assert_eq!(
+            round_tripped.steps["pr_ready_for_review_event_1"].resolve_field("source_branch"),
+            Some("feat/gh-365")
+        );
+        assert_eq!(
+            round_tripped.steps["pr_ready_for_review_event_1"].resolve_field("target_branch"),
+            Some("main")
+        );
+        assert_eq!(
+            round_tripped.steps["pr_ready_for_review_event_1"].resolve_field("pr_title"),
+            Some("Mark PR ready")
+        );
+
+        let steps = vec![
+            make_step(
+                1,
+                "ready_for_review_1_step_0",
+                workflow_spec::STEP_TYPE_PR_READY_FOR_REVIEW,
+                "PR Ready for Review · #365",
+                "completed",
+                "ready",
+                Some("2026-12-30T10:00:00Z"),
+            ),
+            make_step(
+                2,
+                "ready_for_review_2_step_0",
+                workflow_spec::STEP_TYPE_PR_READY_FOR_REVIEW,
+                "PR Ready for Review · #365",
+                "completed",
+                "ready again",
+                Some("2026-12-30T10:05:00Z"),
+            ),
+        ];
+        let contexts = map_task_steps_to_blackboard(&round_tripped, &steps);
+        assert_eq!(
+            contexts["ready_for_review_1_step_0"].blackboard_key,
+            "pr_ready_for_review_event_1"
+        );
+        assert_eq!(
+            contexts["ready_for_review_1_step_0"].fields["pr_title"],
+            "Mark PR ready"
+        );
+        assert_eq!(
+            contexts["ready_for_review_2_step_0"].blackboard_key,
+            "pr_ready_for_review_event_2"
+        );
+        assert_eq!(
+            contexts["ready_for_review_2_step_0"].fields["pr_title"],
+            "Mark PR ready again"
+        );
     }
 }

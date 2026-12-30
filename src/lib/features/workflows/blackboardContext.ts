@@ -22,6 +22,7 @@ export const SUB_WORKFLOW_TRIGGER_KIND = Object.freeze({
   REVIEW: "review",
   CONFLICT: "conflict",
   MERGED: "merged",
+  READY_FOR_REVIEW: "ready_for_review",
   ACTION_FAILURE: "action_failure",
   MANUAL: "manual",
   FAILURE: "failure",
@@ -71,6 +72,24 @@ const SUB_WORKFLOW_EVENT_CONFIGS: Readonly<
   [SUB_WORKFLOW_TRIGGER_KIND.MERGED]: Object.freeze({
     key: "pr_merged_event",
     description: "PR merged event",
+    fields: Object.freeze([
+      Object.freeze({
+        key: "source_branch",
+        description: "Source head branch",
+      }),
+      Object.freeze({
+        key: "target_branch",
+        description: "Target base branch",
+      }),
+      Object.freeze({
+        key: "pr_title",
+        description: "Pull request title",
+      }),
+    ]),
+  }),
+  [SUB_WORKFLOW_TRIGGER_KIND.READY_FOR_REVIEW]: Object.freeze({
+    key: "pr_ready_for_review_event",
+    description: "PR ready for review event",
     fields: Object.freeze([
       Object.freeze({
         key: "source_branch",
@@ -407,6 +426,8 @@ const EVENT_TO_BLACKBOARD_CONFIG: Readonly<
     SUB_WORKFLOW_EVENT_CONFIGS[SUB_WORKFLOW_TRIGGER_KIND.CONFLICT],
   [WORKFLOW_NODE_EVENT.MERGED]:
     SUB_WORKFLOW_EVENT_CONFIGS[SUB_WORKFLOW_TRIGGER_KIND.MERGED],
+  [WORKFLOW_NODE_EVENT.PR_READY_FOR_REVIEW]:
+    SUB_WORKFLOW_EVENT_CONFIGS[SUB_WORKFLOW_TRIGGER_KIND.READY_FOR_REVIEW],
   [WORKFLOW_NODE_EVENT.PR_ACTION_FAILED]:
     SUB_WORKFLOW_EVENT_CONFIGS[SUB_WORKFLOW_TRIGGER_KIND.ACTION_FAILURE],
   [WORKFLOW_NODE_EVENT.FAILED]:

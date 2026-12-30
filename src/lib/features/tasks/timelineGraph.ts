@@ -947,6 +947,11 @@ function collectLegacyBranchesByParent(
   addList(model.conflictBranchesByParent, GRAPH_EVENT.PR_CONFLICT, "entryStep");
   addList(model.mergedBranchesByParent, GRAPH_EVENT.MERGED, "entryStep");
   addList(
+    model.readyForReviewBranchesByParent,
+    GRAPH_EVENT.PR_READY_FOR_REVIEW,
+    "entryStep",
+  );
+  addList(
     model.actionFailureBranchesByParent,
     GRAPH_EVENT.PR_ACTION_FAILED,
     "entryStep",

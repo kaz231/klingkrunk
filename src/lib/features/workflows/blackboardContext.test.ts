@@ -157,6 +157,18 @@ describe("blackboardContext", () => {
         invalidOther: "{steps.pr_merged_event.output}",
       },
       {
+        triggerKind: SUB_WORKFLOW_TRIGGER_KIND.READY_FOR_REVIEW,
+        parentStepIndex: 1,
+        parentKey: "open_pr_1",
+        eventKey: "pr_ready_for_review_event",
+        expectedFields: [
+          "steps.pr_ready_for_review_event.source_branch",
+          "steps.pr_ready_for_review_event.target_branch",
+          "steps.pr_ready_for_review_event.pr_title",
+        ],
+        invalidOther: "{steps.pr_ready_for_review_event.output}",
+      },
+      {
         triggerKind: SUB_WORKFLOW_TRIGGER_KIND.ACTION_FAILURE,
         parentStepIndex: 1,
         parentKey: "open_pr_1",
@@ -385,5 +397,62 @@ describe("blackboardContext", () => {
       "steps.open_pr_1",
       "steps.code_review_event",
     ]);
+
+    const readyTree = buildBlackboardTreeForGraphNode({
+      nodes: [
+        {
+          localKey: 1,
+          nodeKey: "start",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.START,
+          label: "Start",
+          loopGroupKey: null,
+          step: null,
+        },
+        {
+          localKey: 2,
+          nodeKey: "pr",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.CREATE_PULL_REQUEST,
+          label: "Open PR",
+          loopGroupKey: null,
+          step: null,
+        },
+        {
+          localKey: 3,
+          nodeKey: "on_ready",
+          nodeType: WORKFLOW_GRAPH_NODE_TYPE.SLACK_NOTIFICATION,
+          label: "Notify Ready",
+          loopGroupKey: null,
+          step: null,
+        },
+      ],
+      edges: [
+        {
+          localKey: 10,
+          sourceNodeKey: "start",
+          event: WORKFLOW_NODE_EVENT.COMPLETED,
+          targetNodeKey: "pr",
+        },
+        {
+          localKey: 11,
+          sourceNodeKey: "pr",
+          event: WORKFLOW_NODE_EVENT.PR_READY_FOR_REVIEW,
+          targetNodeKey: "on_ready",
+        },
+      ],
+      targetNodeKey: "on_ready",
+    });
+
+    const readyStepIds =
+      readyTree.find((n) => n.id === "steps")?.children?.map((c) => c.id) ?? [];
+    expect(readyStepIds).toEqual([
+      "steps.open_pr_1",
+      "steps.pr_ready_for_review_event",
+    ]);
+    expect(
+      findUnresolvedPlaceholders(
+        "{steps.pr_ready_for_review_event.source_branch} -> {steps.pr_ready_for_review_event.target_branch}: {steps.pr_ready_for_review_event.pr_title}",
+        readyTree,
+      ),
+    ).toEqual([]);
   });
 });

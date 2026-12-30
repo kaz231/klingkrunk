@@ -276,7 +276,9 @@
   }
 
   [data-testid="workflow-flow-canvas"]
-    :global(.workflow-edge--code_review_assigned) {
+    :global(.workflow-edge--code_review_assigned),
+  [data-testid="workflow-flow-canvas"]
+    :global(.workflow-edge--pr_ready_for_review) {
     --xy-edge-stroke: var(--ui-accent-info-border);
   }
 

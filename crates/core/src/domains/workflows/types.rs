@@ -18,6 +18,7 @@ pub const STEP_TYPE_UPDATE_PR_DESCRIPTION: &str = "update_pr_description";
 pub const STEP_TYPE_PR_REVIEW: &str = "pr_review";
 pub const STEP_TYPE_PR_CONFLICT: &str = "pr_conflict";
 pub const STEP_TYPE_PR_MERGED: &str = "pr_merged";
+pub const STEP_TYPE_PR_READY_FOR_REVIEW: &str = "pr_ready_for_review";
 pub const STEP_TYPE_PR_ACTION_FAILURE: &str = "pr_action_failure";
 pub const STEP_TYPE_FAILURE_SUB_WORKFLOW: &str = "failure_sub_workflow";
 pub const DEFAULT_SCRIPT_RETRY_LIMIT: u32 = 3;
@@ -57,6 +58,7 @@ pub enum WorkflowNodeEvent {
     NotModified,
     CodeReviewAssigned,
     Merged,
+    PrReadyForReview,
     PrConflict,
     PrActionFailed,
 }
@@ -69,6 +71,7 @@ impl WorkflowNodeEvent {
         Self::NotModified,
         Self::CodeReviewAssigned,
         Self::Merged,
+        Self::PrReadyForReview,
         Self::PrConflict,
         Self::PrActionFailed,
     ];
@@ -82,6 +85,7 @@ impl WorkflowNodeEvent {
             Self::NotModified => "not_modified",
             Self::CodeReviewAssigned => "code_review_assigned",
             Self::Merged => "merged",
+            Self::PrReadyForReview => "pr_ready_for_review",
             Self::PrConflict => "pr_conflict",
             Self::PrActionFailed => "pr_action_failed",
         }
@@ -96,6 +100,7 @@ impl WorkflowNodeEvent {
             "not_modified" => Ok(Self::NotModified),
             "code_review_assigned" => Ok(Self::CodeReviewAssigned),
             "merged" => Ok(Self::Merged),
+            "pr_ready_for_review" => Ok(Self::PrReadyForReview),
             "pr_conflict" => Ok(Self::PrConflict),
             "pr_action_failed" => Ok(Self::PrActionFailed),
             other => Err(format!("Unsupported workflow node event: {other}")),
@@ -151,6 +156,7 @@ const CREATE_PR_ALLOWED_EVENTS: &[WorkflowNodeEvent] = &[
     WorkflowNodeEvent::Failed,
     WorkflowNodeEvent::CodeReviewAssigned,
     WorkflowNodeEvent::Merged,
+    WorkflowNodeEvent::PrReadyForReview,
     WorkflowNodeEvent::PrConflict,
     WorkflowNodeEvent::PrActionFailed,
 ];
@@ -351,6 +357,26 @@ pub struct PrMergedStepConfig {
     pub head_branch: String,
     #[serde(default)]
     pub merged_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrReadyForReviewStepConfig {
+    pub parent_step_key: String,
+    pub ready_for_review_run_id: i64,
+    #[serde(default)]
+    pub pr_url: String,
+    #[serde(default)]
+    pub pr_number: u64,
+    #[serde(default)]
+    pub pr_title: String,
+    #[serde(default)]
+    pub pr_body: String,
+    #[serde(default)]
+    pub base_branch: String,
+    #[serde(default)]
+    pub head_branch: String,
+    #[serde(default)]
+    pub ready_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -891,6 +917,9 @@ pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
     if serde_json::from_str::<PrMergedStepConfig>(raw).is_ok() {
         return STEP_TYPE_PR_MERGED.to_string();
     }
+    if serde_json::from_str::<PrReadyForReviewStepConfig>(raw).is_ok() {
+        return STEP_TYPE_PR_READY_FOR_REVIEW.to_string();
+    }
     if serde_json::from_str::<PrActionFailureStepConfig>(raw).is_ok() {
         return STEP_TYPE_PR_ACTION_FAILURE.to_string();
     }
@@ -933,7 +962,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn node_event_serde_and_parse_cover_all_eight_variants() {
+    fn node_event_serde_and_parse_cover_all_variants() {
         let expected = [
             (WorkflowNodeEvent::Completed, "completed"),
             (WorkflowNodeEvent::Failed, "failed"),
@@ -944,6 +973,7 @@ mod tests {
                 "code_review_assigned",
             ),
             (WorkflowNodeEvent::Merged, "merged"),
+            (WorkflowNodeEvent::PrReadyForReview, "pr_ready_for_review"),
             (WorkflowNodeEvent::PrConflict, "pr_conflict"),
             (WorkflowNodeEvent::PrActionFailed, "pr_action_failed"),
         ];
@@ -969,16 +999,21 @@ mod tests {
         assert!(WorkflowNodeType::AiAgent.supports_event(WorkflowNodeEvent::CodeModified));
         assert!(WorkflowNodeType::AiAgent.supports_event(WorkflowNodeEvent::NotModified));
         assert!(!WorkflowNodeType::AiAgent.supports_event(WorkflowNodeEvent::Merged));
+        assert!(!WorkflowNodeType::AiAgent.supports_event(WorkflowNodeEvent::PrReadyForReview));
         assert!(
             WorkflowNodeType::CreatePullRequest
                 .supports_event(WorkflowNodeEvent::CodeReviewAssigned)
         );
         assert!(WorkflowNodeType::CreatePullRequest.supports_event(WorkflowNodeEvent::Merged));
+        assert!(
+            WorkflowNodeType::CreatePullRequest.supports_event(WorkflowNodeEvent::PrReadyForReview)
+        );
         assert!(WorkflowNodeType::CreatePullRequest.supports_event(WorkflowNodeEvent::PrConflict));
         assert!(
             WorkflowNodeType::CreatePullRequest.supports_event(WorkflowNodeEvent::PrActionFailed)
         );
         assert!(!WorkflowNodeType::Script.supports_event(WorkflowNodeEvent::CodeModified));
+        assert!(!WorkflowNodeType::Script.supports_event(WorkflowNodeEvent::PrReadyForReview));
         assert!(WorkflowNodeType::parse("manual_sub_workflow").is_err());
         assert!(WorkflowNodeType::parse("pr_manual").is_err());
     }

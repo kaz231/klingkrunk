@@ -265,6 +265,12 @@ export const WORKFLOW_EVENT_DESCRIPTORS: Readonly<
     label: "PR Merged",
     description: "Runs once when the pull request is merged.",
   }),
+  [WORKFLOW_NODE_EVENT.PR_READY_FOR_REVIEW]: Object.freeze({
+    event: WORKFLOW_NODE_EVENT.PR_READY_FOR_REVIEW,
+    label: "PR Ready for Review",
+    description:
+      "Runs each time a draft pull request is marked ready for review.",
+  }),
   [WORKFLOW_NODE_EVENT.PR_CONFLICT]: Object.freeze({
     event: WORKFLOW_NODE_EVENT.PR_CONFLICT,
     label: "PR Conflict",
@@ -297,6 +303,7 @@ const CREATE_PR_ALLOWED_EVENTS: readonly WorkflowNodeEvent[] = Object.freeze([
   WORKFLOW_NODE_EVENT.FAILED,
   WORKFLOW_NODE_EVENT.CODE_REVIEW_ASSIGNED,
   WORKFLOW_NODE_EVENT.MERGED,
+  WORKFLOW_NODE_EVENT.PR_READY_FOR_REVIEW,
   WORKFLOW_NODE_EVENT.PR_CONFLICT,
   WORKFLOW_NODE_EVENT.PR_ACTION_FAILED,
 ]);

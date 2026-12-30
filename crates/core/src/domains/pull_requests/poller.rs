@@ -11,6 +11,7 @@ use super::state::{
 use super::triggers::{
     detect_and_trigger_pr_action_failure_sub_workflows,
     detect_and_trigger_pr_conflict_sub_workflow, detect_and_trigger_pr_merged_sub_workflow,
+    detect_and_trigger_pr_ready_for_review_sub_workflow,
     detect_and_trigger_pr_review_sub_workflows,
 };
 use crate::domains::connectors::github::{
@@ -896,6 +897,21 @@ async fn poll_single_pr_outcome(
         pr_title.as_deref(),
     );
 
+    if is_pr_ready_for_review_transition(target.cached.as_ref(), &next_record) {
+        detect_and_trigger_pr_ready_for_review_sub_workflow(
+            repo_store,
+            sink,
+            target.task_id,
+            &target.pr_url,
+            pull_number,
+            base_branch.as_deref(),
+            head_branch.as_deref(),
+            pr_title.as_deref(),
+            pr_body.as_deref(),
+            next_record.github_updated_at.as_deref(),
+        );
+    }
+
     if is_merged {
         detect_and_trigger_pr_merged_sub_workflow(
             repo_store,
@@ -1295,6 +1311,17 @@ pub fn is_pr_ready_for_merge(record: &PrStatusRecord) -> bool {
 
 pub fn is_pr_merged_transition(prev: Option<&PrStatusRecord>, next: &PrStatusRecord) -> bool {
     next.merged && !prev.map(|p| p.merged).unwrap_or(false)
+}
+
+/// Returns `true` when an open, unmerged PR transitions from `draft: true` to `draft: false`.
+pub fn is_pr_ready_for_review_transition(
+    prev: Option<&PrStatusRecord>,
+    next: &PrStatusRecord,
+) -> bool {
+    prev.is_some_and(|p| p.draft && !p.merged && p.pr_state == "open")
+        && !next.draft
+        && next.pr_state == "open"
+        && !next.merged
 }
 
 fn format_pr_notification_content(
@@ -5319,5 +5346,206 @@ mod tests {
 
             handle.abort();
         });
+    }
+
+    #[test]
+    fn poll_cycle_triggers_pr_ready_for_review_only_on_draft_to_open_transitions_and_repeats() {
+        use crate::domains::workflows::{
+            CreatePullRequestStepConfig, PrReadyForReviewStepConfig, WorkflowEdgeInput,
+            WorkflowGraphInput, WorkflowNodeEvent, WorkflowNodeInput,
+        };
+        use crate::workflow_runner::{
+            PersistedWorkflowGraph, STEP_TYPE_WORKFLOW_GRAPH, STEP_WORKFLOW_GRAPH,
+        };
+        use std::collections::HashMap;
+
+        let (_tmp, conn) = seed_two_pr_repo();
+        let task_id = {
+            let g = conn.lock().unwrap();
+            let tasks = crate::domains::tasks::list_tasks(&g).unwrap();
+            let t = tasks
+                .into_iter()
+                .find(|t| t.pr_url.as_deref() == Some("https://github.com/org/repo/pull/42"))
+                .unwrap();
+
+            let pr_node = WorkflowNodeInput {
+                node_key: "open_pr".to_string(),
+                node_type: "create_pull_request".to_string(),
+                create_pr_config: Some(CreatePullRequestStepConfig {
+                    custom_template: "Body".to_string(),
+                    agent: "local".to_string(),
+                    base_branch: Some("main".to_string()),
+                    draft: true,
+                    ..Default::default()
+                }),
+                ..WorkflowNodeInput::default()
+            };
+            let graph = WorkflowGraphInput {
+                nodes: vec![
+                    WorkflowNodeInput::start("start"),
+                    pr_node,
+                    WorkflowNodeInput::script("on_ready", Some("Ready"), "echo ready"),
+                    WorkflowNodeInput::end("end", None),
+                ],
+                edges: vec![
+                    WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "open_pr"),
+                    WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Completed, "end"),
+                    WorkflowEdgeInput::new(
+                        "open_pr",
+                        WorkflowNodeEvent::PrReadyForReview,
+                        "on_ready",
+                    ),
+                    WorkflowEdgeInput::new("on_ready", WorkflowNodeEvent::Completed, "end"),
+                ],
+                loop_groups: Vec::new(),
+            };
+            let persisted = PersistedWorkflowGraph {
+                graph,
+                node_step_keys: HashMap::from([(
+                    "open_pr".to_string(),
+                    "workflow_step_1".to_string(),
+                )]),
+                step_node_keys: HashMap::from([(
+                    "workflow_step_1".to_string(),
+                    "open_pr".to_string(),
+                )]),
+            };
+            db::upsert_task_step_with_config(
+                &g,
+                t.id,
+                STEP_WORKFLOW_GRAPH,
+                STEP_TYPE_WORKFLOW_GRAPH,
+                "Workflow Graph",
+                "completed",
+                None,
+                "",
+                Some(&serde_json::to_string(&persisted).unwrap()),
+                true,
+                true,
+            )
+            .unwrap();
+            db::upsert_task_step_with_config(
+                &g,
+                t.id,
+                "workflow_step_1",
+                "create_pull_request",
+                "Open PR",
+                "completed",
+                None,
+                "",
+                Some(r#"{"agent":"local","base_branch":"main","draft":true}"#),
+                true,
+                true,
+            )
+            .unwrap();
+            t.id
+        };
+
+        #[derive(Default)]
+        struct ReadySink {
+            triggered: Mutex<Vec<(i64, PrReadyForReviewStepConfig)>>,
+        }
+        impl PrNotificationSink for ReadySink {
+            fn emit_poll_status(&self, _: &PrPollStatusPayload) {}
+            fn emit_pr_updated(&self, _: &PrUpdatedPayload) {}
+            fn notify_pr_ready(&self, _: i64, _: &str, _: &str, _: &str, _: &str) {}
+            fn notify_pr_merged(&self, _: i64, _: &str, _: &str, _: &str, _: &str) {}
+            fn trigger_pr_ready_for_review_sub_workflow(
+                &self,
+                task_id: i64,
+                ready: PrReadyForReviewStepConfig,
+            ) -> Result<bool, String> {
+                self.triggered.lock().unwrap().push((task_id, ready));
+                Ok(true)
+            }
+        }
+
+        // Pull #42 sequence: open -> open -> draft -> open (trigger #1) -> open -> draft -> open (trigger #2) -> draft -> merged (no trigger)
+        // Pull #43 sequence: always open (never triggers)
+        let pr42_states = Arc::new(Mutex::new(std::collections::VecDeque::from(vec![
+            ("open", false, false, "Open initial"),
+            ("open", false, false, "Stays open"),
+            ("open", false, true, "Back to draft"),
+            ("open", false, false, "Ready #1"),
+            ("open", false, false, "Stays open after #1"),
+            ("open", false, true, "Draft again"),
+            ("open", false, false, "Ready #2"),
+            ("open", false, true, "Draft before merge"),
+            ("closed", true, false, "Merged from draft"),
+        ])));
+        let pr42_states_c = Arc::clone(&pr42_states);
+
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local",
+            Arc::new(move |req| match req.url().path() {
+                "/repos/org/repo/pulls/42" => {
+                    let (state, merged, draft, title) =
+                        pr42_states_c.lock().unwrap().pop_front().unwrap();
+                    Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!({
+                            "state": state,
+                            "merged": merged,
+                            "draft": draft,
+                            "title": title,
+                            "base": { "ref": "main" },
+                            "head": { "sha": "sha-42", "ref": "feat/pr-42" },
+                            "updated_at": "2026-12-30T12:00:00Z",
+                            "requested_reviewers": []
+                        }),
+                    ))
+                }
+                "/repos/org/repo/pulls/43" => Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({
+                        "state": "open",
+                        "merged": false,
+                        "draft": false,
+                        "title": "PR 43 always open",
+                        "base": { "ref": "main" },
+                        "head": { "sha": "sha-43", "ref": "feat/pr-43" },
+                        "updated_at": "2026-12-30T12:00:00Z",
+                        "requested_reviewers": []
+                    }),
+                )),
+                _ => Ok(json_response(StatusCode::OK, vec![], json!([]))),
+            }),
+        );
+
+        let repo = SqlitePrPollerRepo(Arc::clone(&conn));
+        let sink = ReadySink::default();
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut last_polled = None;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for _ in 0..9 {
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled,
+                    Duration::ZERO,
+                )
+                .await;
+            }
+        });
+
+        let triggered = sink.triggered.lock().unwrap();
+        assert_eq!(triggered.len(), 2);
+        assert_eq!(triggered[0].0, task_id);
+        assert_eq!(triggered[0].1.pr_title, "Ready #1");
+        assert_eq!(triggered[0].1.head_branch, "feat/pr-42");
+        assert_eq!(triggered[0].1.base_branch, "main");
+        assert_eq!(triggered[1].0, task_id);
+        assert_eq!(triggered[1].1.pr_title, "Ready #2");
     }
 }

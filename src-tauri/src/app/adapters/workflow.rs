@@ -294,6 +294,19 @@ impl WorkflowRepo for TauriWorkflowRepo {
         tasks::try_insert_pr_merged_step(&conn, task_id, merged, title, subtitle, logs)
     }
 
+    fn try_insert_pr_ready_for_review_step(
+        &self,
+        task_id: i64,
+        ready: klingkrunk_core::domains::workflows::PrReadyForReviewStepConfig,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+    ) -> Result<Option<(i64, tasks::TaskStep)>, String> {
+        let state = self.app.state::<DbState>();
+        let conn = state.lock("TauriWorkflowRepo::try_insert_pr_ready_for_review_step")?;
+        tasks::try_insert_pr_ready_for_review_step(&conn, task_id, ready, title, subtitle, logs)
+    }
+
     fn try_insert_pr_action_failure_step(
         &self,
         task_id: i64,

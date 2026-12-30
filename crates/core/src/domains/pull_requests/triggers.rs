@@ -5,9 +5,9 @@ use super::state::{
 };
 use crate::domains::workflows::{
     ACTION_FAILURE_STATUS_CANCELLED, ACTION_FAILURE_STATUS_FAILED, PrActionFailureStepConfig,
-    PrConflictStepConfig, PrMergedStepConfig, PrReviewComment, PrReviewStepConfig,
-    REVIEW_TYPE_COMMENTS, REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_ACTION_FAILURE,
-    STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MERGED, WorkflowNodeEvent,
+    PrConflictStepConfig, PrMergedStepConfig, PrReadyForReviewStepConfig, PrReviewComment,
+    PrReviewStepConfig, REVIEW_TYPE_COMMENTS, REVIEW_TYPE_REQUEST_CHANGES,
+    STEP_TYPE_PR_ACTION_FAILURE, STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MERGED, WorkflowNodeEvent,
 };
 use crate::workflow_runner::{
     find_task_pr_event_handler, find_task_pr_step_action_failure_sub_workflow,
@@ -429,6 +429,68 @@ pub(super) fn detect_and_trigger_pr_merged_sub_workflow(
                 "[pr_poller] failed to trigger merged sub-workflow for task {task_id} pr {trimmed_url}: {err}"
             );
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn detect_and_trigger_pr_ready_for_review_sub_workflow(
+    repo_store: &dyn PrPollerRepo,
+    sink: &dyn PrNotificationSink,
+    task_id: i64,
+    pr_url: &str,
+    pull_number: u64,
+    base_branch: Option<&str>,
+    head_branch: Option<&str>,
+    pr_title: Option<&str>,
+    pr_body: Option<&str>,
+    ready_at: Option<&str>,
+) {
+    let existing_steps = match repo_store.list_task_steps(task_id) {
+        Ok(steps) => steps,
+        Err(err) => {
+            eprintln!("[pr_poller] failed to list task steps for task {task_id}: {err}");
+            return;
+        }
+    };
+    let Some(target) =
+        find_task_pr_event_handler(&existing_steps, WorkflowNodeEvent::PrReadyForReview)
+    else {
+        return;
+    };
+
+    let resolved_base = base_branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            target
+                .base_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("main")
+        .to_string();
+
+    let ready_cfg = PrReadyForReviewStepConfig {
+        parent_step_key: target.parent_step_key,
+        ready_for_review_run_id: 0,
+        pr_url: pr_url.trim().to_string(),
+        pr_number: pull_number,
+        pr_title: pr_title.unwrap_or("").trim().to_string(),
+        pr_body: pr_body.unwrap_or("").to_string(),
+        base_branch: resolved_base,
+        head_branch: head_branch.unwrap_or("").trim().to_string(),
+        ready_at: ready_at
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+    };
+
+    if let Err(err) = sink.trigger_pr_ready_for_review_sub_workflow(task_id, ready_cfg) {
+        eprintln!(
+            "[pr_poller] failed to trigger ready-for-review sub-workflow for task {task_id} pr {}: {err}",
+            pr_url.trim()
+        );
     }
 }
 
@@ -1950,6 +2012,7 @@ mod tests {
                 WorkflowNodeInput::script("on_review", None, "echo review"),
                 WorkflowNodeInput::script("on_conflict", None, "echo conflict"),
                 WorkflowNodeInput::script("on_merged", None, "echo merged"),
+                WorkflowNodeInput::script("on_ready", None, "echo ready"),
                 WorkflowNodeInput::script("on_action_fail", None, "echo action"),
                 WorkflowNodeInput::end("end", None),
             ],
@@ -1963,6 +2026,7 @@ mod tests {
                 ),
                 WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::PrConflict, "on_conflict"),
                 WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Merged, "on_merged"),
+                WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::PrReadyForReview, "on_ready"),
                 WorkflowEdgeInput::new(
                     "open_pr",
                     WorkflowNodeEvent::PrActionFailed,
@@ -1971,6 +2035,7 @@ mod tests {
                 WorkflowEdgeInput::new("on_review", WorkflowNodeEvent::Completed, "end"),
                 WorkflowEdgeInput::new("on_conflict", WorkflowNodeEvent::Completed, "end"),
                 WorkflowEdgeInput::new("on_merged", WorkflowNodeEvent::Completed, "end"),
+                WorkflowEdgeInput::new("on_ready", WorkflowNodeEvent::Completed, "end"),
                 WorkflowEdgeInput::new("on_action_fail", WorkflowNodeEvent::Completed, "end"),
             ],
             loop_groups: Vec::new(),
@@ -2016,6 +2081,7 @@ mod tests {
             reviews: Mutex<Vec<PrReviewStepConfig>>,
             conflicts: Mutex<Vec<PrConflictStepConfig>>,
             merged: Mutex<Vec<PrMergedStepConfig>>,
+            ready_for_review: Mutex<Vec<PrReadyForReviewStepConfig>>,
             action_failures: Mutex<Vec<PrActionFailureStepConfig>>,
         }
         impl PrNotificationSink for GraphTriggerSink {
@@ -2045,6 +2111,14 @@ mod tests {
                 merged: PrMergedStepConfig,
             ) -> Result<bool, String> {
                 self.merged.lock().unwrap().push(merged);
+                Ok(true)
+            }
+            fn trigger_pr_ready_for_review_sub_workflow(
+                &self,
+                _task_id: i64,
+                ready: PrReadyForReviewStepConfig,
+            ) -> Result<bool, String> {
+                self.ready_for_review.lock().unwrap().push(ready);
                 Ok(true)
             }
             fn trigger_pr_action_failure_sub_workflow(
@@ -2123,6 +2197,18 @@ mod tests {
             None,
             None,
         );
+        detect_and_trigger_pr_ready_for_review_sub_workflow(
+            &repo,
+            &sink,
+            task.id,
+            "https://github.com/acme/web/pull/304",
+            304,
+            None,
+            Some("gh-304"),
+            Some("Graph PR"),
+            None,
+            Some("2026-12-30T12:00:00Z"),
+        );
         rt.block_on(async {
             detect_and_trigger_pr_review_sub_workflows(
                 &repo,
@@ -2169,6 +2255,13 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].parent_step_key, "workflow_step_1");
         assert_eq!(merged[0].base_branch, "develop");
+
+        let ready = sink.ready_for_review.lock().unwrap();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].parent_step_key, "workflow_step_1");
+        assert_eq!(ready[0].base_branch, "develop");
+        assert_eq!(ready[0].head_branch, "gh-304");
+        assert_eq!(ready[0].pr_title, "Graph PR");
 
         let reviews = sink.reviews.lock().unwrap();
         assert_eq!(reviews.len(), 1);

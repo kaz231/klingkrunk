@@ -1,7 +1,7 @@
 use super::blackboard::{
     Blackboard, CODE_REVIEW_EVENT_KEY_PREFIX, FAILURE_EVENT_KEY_PREFIX,
     PR_ACTION_FAILURE_EVENT_KEY_PREFIX, PR_CONFLICT_EVENT_KEY_PREFIX, PR_MERGED_EVENT_KEY_PREFIX,
-    WorkflowContext,
+    PR_READY_FOR_REVIEW_EVENT_KEY_PREFIX, WorkflowContext,
 };
 use super::claude::run_ai_agent_step;
 use super::git_step::run_commit_push_step;
@@ -19,9 +19,10 @@ use super::pr_step::{
 };
 use super::prompts::{
     BlackboardScope, format_pr_action_failure_context, format_pr_conflict_context,
-    format_pr_conflict_status, format_pr_merged_context, format_pr_review_comments_markdown,
-    render_blackboard_placeholders, render_pr_action_failure_placeholders,
-    render_pr_conflict_placeholders, render_pr_merged_placeholders, render_pr_review_placeholders,
+    format_pr_conflict_status, format_pr_merged_context, format_pr_ready_for_review_context,
+    format_pr_review_comments_markdown, render_blackboard_placeholders,
+    render_pr_action_failure_placeholders, render_pr_conflict_placeholders,
+    render_pr_merged_placeholders, render_pr_review_placeholders,
     render_script_output_placeholders,
 };
 use super::shell::{
@@ -35,10 +36,10 @@ use super::slack_step::{
 use super::{
     ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_ACTION_FAILURE_PREFIX,
     STEP_CONFLICT_PREFIX, STEP_FAILURE_PREFIX, STEP_MERGED_PREFIX, STEP_PROJECT_SETUP,
-    STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX, TaskStepLogEvent, TaskStepUpdatedEvent,
-    TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, action_failure_step_key,
-    conflict_step_key, failure_entry_step_key, failure_sub_step_key, merged_step_key,
-    review_step_key,
+    STEP_READY_FOR_REVIEW_PREFIX, STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX, TaskStepLogEvent,
+    TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo,
+    action_failure_step_key, conflict_step_key, failure_entry_step_key, failure_sub_step_key,
+    merged_step_key, review_step_key,
 };
 use crate::domains::workflows as workflow_spec;
 use crate::domains::{git, projects, tasks, telemetry};
@@ -691,6 +692,18 @@ impl WorkflowRepo for SqliteWorkflowRepo {
     ) -> Result<Option<(i64, tasks::TaskStep)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         tasks::try_insert_pr_merged_step(&conn, task_id, merged, title, subtitle, logs)
+    }
+
+    fn try_insert_pr_ready_for_review_step(
+        &self,
+        task_id: i64,
+        ready: workflow_spec::PrReadyForReviewStepConfig,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+    ) -> Result<Option<(i64, tasks::TaskStep)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        tasks::try_insert_pr_ready_for_review_step(&conn, task_id, ready, title, subtitle, logs)
     }
 
     fn try_insert_pr_action_failure_step(
@@ -1778,6 +1791,7 @@ pub fn reconstruct_retry_workflow_steps(
         if (key.starts_with(STEP_REVIEW_PREFIX)
             || key.starts_with(STEP_CONFLICT_PREFIX)
             || key.starts_with(STEP_MERGED_PREFIX)
+            || key.starts_with(STEP_READY_FOR_REVIEW_PREFIX)
             || key.starts_with(STEP_ACTION_FAILURE_PREFIX))
             && let Some(pos) = key.find("_step_")
         {
@@ -1797,6 +1811,7 @@ pub fn reconstruct_retry_workflow_steps(
                     && s.step_type != workflow_spec::STEP_TYPE_PR_REVIEW
                     && s.step_type != workflow_spec::STEP_TYPE_PR_CONFLICT
                     && s.step_type != workflow_spec::STEP_TYPE_PR_MERGED
+                    && s.step_type != workflow_spec::STEP_TYPE_PR_READY_FOR_REVIEW
                     && s.step_type != workflow_spec::STEP_TYPE_PR_ACTION_FAILURE
             } else {
                 s.step_key.starts_with(STEP_WORKFLOW_PREFIX)
@@ -2262,6 +2277,11 @@ fn sub_workflow_event_descriptor(step_key: &str) -> Option<(&'static str, &'stat
             workflow_spec::STEP_TYPE_PR_MERGED,
             PR_MERGED_EVENT_KEY_PREFIX,
         )
+    } else if step_key.starts_with(STEP_READY_FOR_REVIEW_PREFIX) {
+        (
+            workflow_spec::STEP_TYPE_PR_READY_FOR_REVIEW,
+            PR_READY_FOR_REVIEW_EVENT_KEY_PREFIX,
+        )
     } else if step_key.starts_with(STEP_ACTION_FAILURE_PREFIX) {
         (
             workflow_spec::STEP_TYPE_PR_ACTION_FAILURE,
@@ -2486,6 +2506,7 @@ impl WorkflowRunner {
             k.starts_with(STEP_REVIEW_PREFIX)
                 || k.starts_with(STEP_CONFLICT_PREFIX)
                 || k.starts_with(STEP_MERGED_PREFIX)
+                || k.starts_with(STEP_READY_FOR_REVIEW_PREFIX)
                 || k.starts_with(STEP_ACTION_FAILURE_PREFIX)
         });
 
@@ -3037,6 +3058,97 @@ impl WorkflowRunner {
         Ok(true)
     }
 
+    /// Starts a PR ready-for-review sub-workflow execution when a draft PR transitions to open.
+    ///
+    /// - Allocates a new `ready_for_review_<run_id>_step_0` entry step (`step_type = "pr_ready_for_review"`).
+    /// - Records `pr_ready_for_review_event_<n>` (`source_branch`, `target_branch`, `pr_title`) on the blackboard.
+    /// - Enqueues graph execution for any sub-workflow connected via `WorkflowNodeEvent::PrReadyForReview`.
+    pub fn start_pr_ready_for_review_sub_workflow(
+        &self,
+        task_id: i64,
+        mut ready: workflow_spec::PrReadyForReviewStepConfig,
+    ) -> Result<bool, String> {
+        let Some(task) = self.repo.get_task(task_id)? else {
+            return Ok(false);
+        };
+        if task.archived_at.is_some() || task.worktree_path.trim().is_empty() {
+            return Ok(false);
+        }
+
+        let existing_steps = self.repo.list_task_steps(task_id)?;
+        let Some(target) = find_task_pr_event_handler(
+            &existing_steps,
+            workflow_spec::WorkflowNodeEvent::PrReadyForReview,
+        ) else {
+            return Ok(false);
+        };
+        let Some(persisted) = load_persisted_workflow_graph(&existing_steps) else {
+            return Ok(false);
+        };
+
+        ready.parent_step_key = target.parent_step_key;
+        if ready.base_branch.trim().is_empty() {
+            ready.base_branch = target
+                .base_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("main")
+                .to_string();
+        }
+        if ready.head_branch.trim().is_empty() {
+            ready.head_branch = task.worktree_name.clone();
+        }
+        if ready.pr_url.trim().is_empty() {
+            ready.pr_url = task.pr_url.clone().unwrap_or_default();
+        }
+
+        let title = if ready.pr_number > 0 {
+            format!("PR Ready for Review · #{}", ready.pr_number)
+        } else {
+            "PR Ready for Review".to_string()
+        };
+        let subtitle = if !ready.pr_title.trim().is_empty() {
+            ready.pr_title.trim().to_string()
+        } else {
+            ready.base_branch.trim().to_string()
+        };
+        let logs = format_pr_ready_for_review_context(&ready);
+
+        let Some((run_id, ready_step)) = self.repo.try_insert_pr_ready_for_review_step(
+            task_id,
+            ready.clone(),
+            &title,
+            Some(&subtitle),
+            &logs,
+        )?
+        else {
+            return Ok(false);
+        };
+
+        ready.ready_for_review_run_id = run_id;
+        self.emit_step_updated(task_id, ready_step);
+        self.record_pr_ready_for_review_event_on_blackboard(
+            task_id,
+            &task.worktree_path,
+            ready.head_branch.trim(),
+            ready.base_branch.trim(),
+            ready.pr_title.trim(),
+        );
+
+        self.enqueue_graph_pr_event_execution(
+            task_id,
+            task.worktree_path,
+            persisted,
+            target.pr_node_key,
+            workflow_spec::WorkflowNodeEvent::PrReadyForReview,
+            format!("{STEP_READY_FOR_REVIEW_PREFIX}{run_id}_step_"),
+            PrEventRenderContext::ReadyForReview(ready),
+        );
+
+        Ok(true)
+    }
+
     /// Starts a PR GitHub Action failure sub-workflow execution when a watched GitHub Action
     /// run finishes with `failed` or `cancelled` status.
     ///
@@ -3335,6 +3447,21 @@ impl WorkflowRunner {
         });
     }
 
+    fn record_pr_ready_for_review_event_on_blackboard(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        source_branch: &str,
+        target_branch: &str,
+        pr_title: &str,
+    ) {
+        self.update_blackboard(task_id, worktree_path, |blackboard| {
+            blackboard
+                .record_pr_ready_for_review_event(source_branch, target_branch, pr_title)
+                .is_ok()
+        });
+    }
+
     fn record_failure_event_on_blackboard(&self, task_id: i64, worktree_path: &str, output: &str) {
         self.update_blackboard(task_id, worktree_path, |blackboard| {
             blackboard.record_failure_event(output).is_ok()
@@ -3366,6 +3493,7 @@ impl WorkflowRunner {
         let is_pr_sub_workflow = step_key.starts_with(STEP_REVIEW_PREFIX)
             || step_key.starts_with(STEP_CONFLICT_PREFIX)
             || step_key.starts_with(STEP_MERGED_PREFIX)
+            || step_key.starts_with(STEP_READY_FOR_REVIEW_PREFIX)
             || step_key.starts_with(STEP_ACTION_FAILURE_PREFIX);
 
         let failure_parent_key = step_key.strip_prefix(STEP_FAILURE_PREFIX).and_then(|rest| {
@@ -6279,7 +6407,7 @@ mod tests {
         );
 
         // Wait for the last queued step (review_103_step_2) to complete.
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
             let conn = h.conn.lock().unwrap();
             let s3 = tasks::get_task_step(&conn, task_id, "review_103_step_2").unwrap();

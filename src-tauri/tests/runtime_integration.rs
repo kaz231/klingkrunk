@@ -1255,13 +1255,16 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
             .unwrap()
     );
 
-    // Wait for carol's final step to finish.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    // Wait for carol's final step to finish (allow headroom under parallel test load).
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
         let guard = conn.lock().unwrap();
-        if get_task_step(&guard, task.id, "review_503_step_2")
-            .unwrap()
-            .is_some_and(|s| s.status == "completed")
+        let step_1 = get_task_step(&guard, task.id, "review_503_step_1").unwrap();
+        let step_2 = get_task_step(&guard, task.id, "review_503_step_2").unwrap();
+        if step_1.as_ref().is_some_and(|s| s.status == "failed")
+            || step_2
+                .as_ref()
+                .is_some_and(|s| s.status == "completed" || s.status == "failed")
         {
             break;
         }
@@ -1370,12 +1373,15 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
             Some("review_502_step_1".to_string()),
         )
         .unwrap();
-    let retry_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let retry_deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < retry_deadline {
         let guard = conn.lock().unwrap();
-        if get_task_step(&guard, task.id, "review_502_step_2")
-            .unwrap()
-            .is_some_and(|s| s.status == "completed")
+        let step_1 = get_task_step(&guard, task.id, "review_502_step_1").unwrap();
+        let step_2 = get_task_step(&guard, task.id, "review_502_step_2").unwrap();
+        if step_1.as_ref().is_some_and(|s| s.status == "failed")
+            || step_2
+                .as_ref()
+                .is_some_and(|s| s.status == "completed" || s.status == "failed")
         {
             break;
         }

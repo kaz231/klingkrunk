@@ -26,6 +26,7 @@ export const STEP_TYPE_PR_REVIEW = "pr_review";
 export const STEP_TYPE_FAILURE_SUB_WORKFLOW = "failure_sub_workflow";
 export const STEP_TYPE_PR_CONFLICT = "pr_conflict";
 export const STEP_TYPE_PR_MERGED = "pr_merged";
+export const STEP_TYPE_PR_READY_FOR_REVIEW = "pr_ready_for_review";
 export const STEP_TYPE_PR_ACTION_FAILURE = "pr_action_failure";
 export const STEP_TYPE_MERGEABILITY_CHECK = "mergeability_check";
 
@@ -43,6 +44,7 @@ export const GRAPH_EVENT = Object.freeze({
   NOT_MODIFIED: "not_modified",
   CODE_REVIEW_ASSIGNED: "code_review_assigned",
   MERGED: "merged",
+  PR_READY_FOR_REVIEW: "pr_ready_for_review",
   PR_CONFLICT: "pr_conflict",
   PR_ACTION_FAILED: "pr_action_failed",
 } as const satisfies Record<string, WorkflowNodeEvent>);
@@ -79,6 +81,7 @@ export const SUB_WORKFLOW_EVENT_STEP_TYPES = new Set<string>([
   STEP_TYPE_PR_REVIEW,
   STEP_TYPE_PR_CONFLICT,
   STEP_TYPE_PR_MERGED,
+  STEP_TYPE_PR_READY_FOR_REVIEW,
   STEP_TYPE_PR_ACTION_FAILURE,
   STEP_TYPE_FAILURE_SUB_WORKFLOW,
 ]);
@@ -87,6 +90,7 @@ const REVIEW_STEP_KEY_RE = /^review_(\d+)_step_(\d+)$/;
 const FAILURE_STEP_KEY_RE = /^failure_(.+)_step_(\d+)$/;
 const CONFLICT_STEP_KEY_RE = /^conflict_(\d+)_step_(\d+)$/;
 const MERGED_STEP_KEY_RE = /^merged_(\d+)_step_(\d+)$/;
+const READY_FOR_REVIEW_STEP_KEY_RE = /^ready_for_review_(\d+)_step_(\d+)$/;
 const ACTION_FAILURE_STEP_KEY_RE = /^action_failure_(\d+)_step_(\d+)$/;
 
 export type TimelineStepLike = Partial<Omit<TaskStep, "created_at">> & {
@@ -222,6 +226,18 @@ export interface PrMergedStepConfig {
   merged_at: string | null;
 }
 
+export interface PrReadyForReviewStepConfig {
+  parent_step_key: string;
+  ready_for_review_run_id: number;
+  pr_url: string;
+  pr_number: number;
+  pr_title: string;
+  pr_body: string;
+  base_branch: string;
+  head_branch: string;
+  ready_at: string | null;
+}
+
 export interface PrActionFailureStepConfig {
   parent_step_key: string;
   action_failure_run_id: number;
@@ -279,6 +295,14 @@ export interface MergedSubWorkflowBranch extends SubWorkflowSummary {
   steps: TimelineStepLike[];
 }
 
+export interface ReadyForReviewSubWorkflowBranch extends SubWorkflowSummary {
+  readyForReviewRunId: number;
+  parentStepKey: string;
+  entryStep: TimelineStepLike;
+  readyForReviewConfig: PrReadyForReviewStepConfig | null;
+  steps: TimelineStepLike[];
+}
+
 export interface ActionFailureSubWorkflowBranch extends SubWorkflowSummary {
   actionFailureRunId: number;
   parentStepKey: string;
@@ -325,6 +349,10 @@ export interface TimelineModel {
   reviewBranchesByParent: Record<string, ReviewSubWorkflowBranch[]>;
   conflictBranchesByParent: Record<string, ConflictSubWorkflowBranch[]>;
   mergedBranchesByParent: Record<string, MergedSubWorkflowBranch[]>;
+  readyForReviewBranchesByParent: Record<
+    string,
+    ReadyForReviewSubWorkflowBranch[]
+  >;
   actionFailureBranchesByParent: Record<
     string,
     ActionFailureSubWorkflowBranch[]
@@ -672,6 +700,38 @@ export function parseMergedStepConfig(
 }
 
 /**
+ * Safely parses `PrReadyForReviewStepConfig` from a `pr_ready_for_review` task step's `config_json`.
+ */
+export function parseReadyForReviewStepConfig(
+  step: TimelineStepLike | null | undefined,
+): PrReadyForReviewStepConfig | null {
+  const raw = step?.config_json;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      parent_step_key:
+        typeof parsed.parent_step_key === "string"
+          ? parsed.parent_step_key
+          : "",
+      ready_for_review_run_id: Number(parsed.ready_for_review_run_id) || 0,
+      pr_url: typeof parsed.pr_url === "string" ? parsed.pr_url : "",
+      pr_number: Number(parsed.pr_number) || 0,
+      pr_title: typeof parsed.pr_title === "string" ? parsed.pr_title : "",
+      pr_body: typeof parsed.pr_body === "string" ? parsed.pr_body : "",
+      base_branch:
+        typeof parsed.base_branch === "string" ? parsed.base_branch : "",
+      head_branch:
+        typeof parsed.head_branch === "string" ? parsed.head_branch : "",
+      ready_at: typeof parsed.ready_at === "string" ? parsed.ready_at : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Safely parses `PrActionFailureStepConfig` from a `pr_action_failure` task step's `config_json`.
  */
 export function parseActionFailureStepConfig(
@@ -973,16 +1033,34 @@ export function groupConflictSubWorkflows(
 }
 
 /**
- * Groups `merged_{id}_step_{n}` task steps into horizontal sub-workflow branches keyed by parent PR step key.
+ * Groups numbered PR sub-workflow `<prefix>_<run_id>_step_<n>` task steps into horizontal
+ * branches keyed by parent PR step key.
  */
-export function groupMergedSubWorkflows(
+function groupPrSubWorkflowRunBranches<
+  TBranch extends SubWorkflowSummary & { parentStepKey: string },
+>(
   steps: TimelineStepLike[],
   telemetryByStep: Record<
     string,
     TimelineTelemetryLike | null | undefined
-  > | null = {},
-): Record<string, MergedSubWorkflowBranch[]> {
-  const byParent: Record<string, MergedSubWorkflowBranch[]> = {};
+  > | null,
+  {
+    keyRe,
+    entryStepType,
+    buildBranch,
+  }: {
+    keyRe: RegExp;
+    entryStepType: string;
+    buildBranch: (params: {
+      runId: number;
+      entryStep: TimelineStepLike;
+      subSteps: TimelineStepLike[];
+      fallbackPrStepKey: string | null;
+      summary: SubWorkflowSummary;
+    }) => TBranch;
+  },
+): Record<string, TBranch[]> {
+  const byParent: Record<string, TBranch[]> = {};
   if (!Array.isArray(steps) || steps.length === 0) return byParent;
 
   const fallbackPrStepKey =
@@ -996,7 +1074,7 @@ export function groupMergedSubWorkflows(
   const grouped = new Map<
     number,
     {
-      mergedRunId: number;
+      runId: number;
       entryStep: TimelineStepLike | null;
       entries: Array<{ idx: number; step: TimelineStepLike }>;
     }
@@ -1006,49 +1084,47 @@ export function groupMergedSubWorkflows(
     if (!step || typeof step.step_key !== "string") {
       continue;
     }
-    const match = MERGED_STEP_KEY_RE.exec(step.step_key);
+    const match = keyRe.exec(step.step_key);
     if (!match) continue;
-    const mergedRunId = Number(match[1]);
+    const runId = Number(match[1]);
     const stepIdx = Number(match[2]);
-    let bucket = grouped.get(mergedRunId);
+    let bucket = grouped.get(runId);
     if (!bucket) {
-      bucket = { mergedRunId, entryStep: null, entries: [] };
-      grouped.set(mergedRunId, bucket);
+      bucket = { runId, entryStep: null, entries: [] };
+      grouped.set(runId, bucket);
     }
-    if (stepIdx === 0 || step.step_type === STEP_TYPE_PR_MERGED) {
+    if (stepIdx === 0 || step.step_type === entryStepType) {
       bucket.entryStep = step;
     } else {
       bucket.entries.push({ idx: stepIdx, step });
     }
   }
 
-  const branches: MergedSubWorkflowBranch[] = [];
+  const branches: Array<{ runId: number; branch: TBranch }> = [];
   for (const bucket of grouped.values()) {
     if (!bucket.entryStep) continue;
     bucket.entries.sort((a, b) => a.idx - b.idx);
     const subSteps = bucket.entries.map((e) => e.step);
-    const mergedConfig = parseMergedStepConfig(bucket.entryStep);
-    const parentStepKey =
-      mergedConfig?.parent_step_key || fallbackPrStepKey || "workflow_step_1";
     const summary = summarizeSubWorkflowBranch(
       subSteps,
       bucket.entryStep,
       telemetryByStep,
     );
-
     branches.push({
-      mergedRunId: bucket.mergedRunId,
-      parentStepKey,
-      entryStep: bucket.entryStep,
-      mergedConfig,
-      steps: subSteps,
-      ...summary,
+      runId: bucket.runId,
+      branch: buildBranch({
+        runId: bucket.runId,
+        entryStep: bucket.entryStep,
+        subSteps,
+        fallbackPrStepKey,
+        summary,
+      }),
     });
   }
 
-  branches.sort((a, b) => a.mergedRunId - b.mergedRunId);
+  branches.sort((a, b) => a.runId - b.runId);
 
-  for (const branch of branches) {
+  for (const { branch } of branches) {
     if (!byParent[branch.parentStepKey]) {
       byParent[branch.parentStepKey] = [];
     }
@@ -1056,6 +1132,78 @@ export function groupMergedSubWorkflows(
   }
 
   return byParent;
+}
+
+/**
+ * Groups `merged_{id}_step_{n}` task steps into horizontal sub-workflow branches keyed by parent PR step key.
+ */
+export function groupMergedSubWorkflows(
+  steps: TimelineStepLike[],
+  telemetryByStep: Record<
+    string,
+    TimelineTelemetryLike | null | undefined
+  > | null = {},
+): Record<string, MergedSubWorkflowBranch[]> {
+  return groupPrSubWorkflowRunBranches(steps, telemetryByStep, {
+    keyRe: MERGED_STEP_KEY_RE,
+    entryStepType: STEP_TYPE_PR_MERGED,
+    buildBranch: ({
+      runId,
+      entryStep,
+      subSteps,
+      fallbackPrStepKey,
+      summary,
+    }) => {
+      const mergedConfig = parseMergedStepConfig(entryStep);
+      const parentStepKey =
+        mergedConfig?.parent_step_key || fallbackPrStepKey || "workflow_step_1";
+      return {
+        mergedRunId: runId,
+        parentStepKey,
+        entryStep,
+        mergedConfig,
+        steps: subSteps,
+        ...summary,
+      };
+    },
+  });
+}
+
+/**
+ * Groups `ready_for_review_{id}_step_{n}` task steps into horizontal sub-workflow branches keyed by parent PR step key.
+ */
+export function groupReadyForReviewSubWorkflows(
+  steps: TimelineStepLike[],
+  telemetryByStep: Record<
+    string,
+    TimelineTelemetryLike | null | undefined
+  > | null = {},
+): Record<string, ReadyForReviewSubWorkflowBranch[]> {
+  return groupPrSubWorkflowRunBranches(steps, telemetryByStep, {
+    keyRe: READY_FOR_REVIEW_STEP_KEY_RE,
+    entryStepType: STEP_TYPE_PR_READY_FOR_REVIEW,
+    buildBranch: ({
+      runId,
+      entryStep,
+      subSteps,
+      fallbackPrStepKey,
+      summary,
+    }) => {
+      const readyForReviewConfig = parseReadyForReviewStepConfig(entryStep);
+      const parentStepKey =
+        readyForReviewConfig?.parent_step_key ||
+        fallbackPrStepKey ||
+        "workflow_step_1";
+      return {
+        readyForReviewRunId: runId,
+        parentStepKey,
+        entryStep,
+        readyForReviewConfig,
+        steps: subSteps,
+        ...summary,
+      };
+    },
+  });
 }
 
 /**
@@ -1314,6 +1462,7 @@ const WORKFLOW_EVENT_LABELS: Readonly<Record<string, string>> = Object.freeze({
   [GRAPH_EVENT.NOT_MODIFIED]: "Not modified",
   [GRAPH_EVENT.CODE_REVIEW_ASSIGNED]: "Code review",
   [GRAPH_EVENT.MERGED]: "Merged",
+  [GRAPH_EVENT.PR_READY_FOR_REVIEW]: "Ready for review",
   [GRAPH_EVENT.PR_CONFLICT]: "PR conflict",
   [GRAPH_EVENT.PR_ACTION_FAILED]: "Action failed",
 });
@@ -1413,6 +1562,11 @@ const PR_EVENT_PREFIX_SPECS: ReadonlyArray<{
     re: MERGED_STEP_KEY_RE,
     event: GRAPH_EVENT.MERGED,
     entryType: STEP_TYPE_PR_MERGED,
+  },
+  {
+    re: READY_FOR_REVIEW_STEP_KEY_RE,
+    event: GRAPH_EVENT.PR_READY_FOR_REVIEW,
+    entryType: STEP_TYPE_PR_READY_FOR_REVIEW,
   },
   {
     re: ACTION_FAILURE_STEP_KEY_RE,
@@ -1909,6 +2063,7 @@ function buildLoopGroupRuns({
 const PR_LIFECYCLE_EVENTS = new Set<string>([
   GRAPH_EVENT.CODE_REVIEW_ASSIGNED,
   GRAPH_EVENT.MERGED,
+  GRAPH_EVENT.PR_READY_FOR_REVIEW,
   GRAPH_EVENT.PR_CONFLICT,
   GRAPH_EVENT.PR_ACTION_FAILED,
 ]);
@@ -2450,6 +2605,10 @@ export function deriveTimelineModel({
     stepsList,
     telemetryByStep,
   );
+  const readyForReviewBranchesByParent = groupReadyForReviewSubWorkflows(
+    stepsList,
+    telemetryByStep,
+  );
   const actionFailureBranchesByParent = groupActionFailureSubWorkflows(
     stepsList,
     telemetryByStep,
@@ -2577,6 +2736,7 @@ export function deriveTimelineModel({
     reviewBranchesByParent,
     conflictBranchesByParent,
     mergedBranchesByParent,
+    readyForReviewBranchesByParent,
     actionFailureBranchesByParent,
     failureBranchesByParent,
     unifiedWorkflow,
@@ -2605,6 +2765,7 @@ export function isRetryableWorkflowStepKey(
       REVIEW_STEP_KEY_RE.test(stepKey) ||
       CONFLICT_STEP_KEY_RE.test(stepKey) ||
       MERGED_STEP_KEY_RE.test(stepKey) ||
+      READY_FOR_REVIEW_STEP_KEY_RE.test(stepKey) ||
       ACTION_FAILURE_STEP_KEY_RE.test(stepKey)),
   );
 }
@@ -2621,6 +2782,7 @@ export function isReviewableStep(
       REVIEW_STEP_KEY_RE.test(step.step_key) ||
       CONFLICT_STEP_KEY_RE.test(step.step_key) ||
       MERGED_STEP_KEY_RE.test(step.step_key) ||
+      READY_FOR_REVIEW_STEP_KEY_RE.test(step.step_key) ||
       ACTION_FAILURE_STEP_KEY_RE.test(step.step_key) ||
       FAILURE_STEP_KEY_RE.test(step.step_key)) &&
     step.status === "completed" &&

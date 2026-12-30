@@ -74,6 +74,7 @@ export const WORKFLOW_NODE_EVENT = Object.freeze({
   NOT_MODIFIED: "not_modified",
   CODE_REVIEW_ASSIGNED: "code_review_assigned",
   MERGED: "merged",
+  PR_READY_FOR_REVIEW: "pr_ready_for_review",
   PR_CONFLICT: "pr_conflict",
   PR_ACTION_FAILED: "pr_action_failed",
 } as const);

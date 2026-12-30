@@ -1,7 +1,8 @@
 use crate::domains::workflows::{
-    PrActionFailureStepConfig, PrConflictStepConfig, PrMergedStepConfig, STEP_TYPE_AI_AGENT,
-    STEP_TYPE_FAILURE_SUB_WORKFLOW, STEP_TYPE_PR_ACTION_FAILURE, STEP_TYPE_PR_CONFLICT,
-    STEP_TYPE_PR_MERGED, STEP_TYPE_PR_REVIEW, infer_step_type_from_config,
+    PrActionFailureStepConfig, PrConflictStepConfig, PrMergedStepConfig,
+    PrReadyForReviewStepConfig, STEP_TYPE_AI_AGENT, STEP_TYPE_FAILURE_SUB_WORKFLOW,
+    STEP_TYPE_PR_ACTION_FAILURE, STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MERGED,
+    STEP_TYPE_PR_READY_FOR_REVIEW, STEP_TYPE_PR_REVIEW, infer_step_type_from_config,
 };
 
 const LEGACY_STEP_TYPE_PR_MANUAL: &str = "pr_manual";
@@ -371,6 +372,30 @@ impl PrSubWorkflowEntryConfig for PrMergedStepConfig {
     }
 }
 
+impl PrSubWorkflowEntryConfig for PrReadyForReviewStepConfig {
+    const STEP_TYPE: &'static str = STEP_TYPE_PR_READY_FOR_REVIEW;
+    const KEY_PREFIX: &'static str = "ready_for_review_";
+    const LABEL: &'static str = "ready for review";
+
+    fn normalize(&mut self) -> Result<(), String> {
+        self.pr_url = self.pr_url.trim().to_string();
+        Ok(())
+    }
+
+    fn is_duplicate(&self, _existing: Option<&Self>) -> bool {
+        // Every draft -> ready_for_review transition starts a new sub-workflow run.
+        false
+    }
+
+    fn set_run_id(&mut self, run_id: i64) {
+        self.ready_for_review_run_id = run_id;
+    }
+
+    fn timestamp(&self) -> Option<&str> {
+        self.ready_at.as_deref()
+    }
+}
+
 impl PrSubWorkflowEntryConfig for PrActionFailureStepConfig {
     const STEP_TYPE: &'static str = STEP_TYPE_PR_ACTION_FAILURE;
     const KEY_PREFIX: &'static str = "action_failure_";
@@ -512,6 +537,19 @@ pub fn try_insert_pr_merged_step(
     try_insert_pr_sub_workflow_step(conn, task_id, merged, title, subtitle, logs)
 }
 
+/// Atomically records a PR ready-for-review sub-workflow entry step
+/// (`ready_for_review_<run_id>_step_0`), allocating a monotonically increasing `run_id`.
+pub fn try_insert_pr_ready_for_review_step(
+    conn: &Connection,
+    task_id: i64,
+    ready: PrReadyForReviewStepConfig,
+    title: &str,
+    subtitle: Option<&str>,
+    logs: &str,
+) -> Result<Option<(i64, TaskStep)>, String> {
+    try_insert_pr_sub_workflow_step(conn, task_id, ready, title, subtitle, logs)
+}
+
 /// Atomically records a PR GitHub Action failure sub-workflow entry step (`action_failure_<run_id>_step_0`)
 /// if no `pr_action_failure` step already exists for `(task_id, github_run_id)`.
 /// Returns `Ok(Some((run_id, step)))` when newly inserted, or `Ok(None)` if already handled.
@@ -537,6 +575,7 @@ fn parse_sub_workflow_child_step<'a>(
             | STEP_TYPE_FAILURE_SUB_WORKFLOW
             | STEP_TYPE_PR_CONFLICT
             | STEP_TYPE_PR_MERGED
+            | STEP_TYPE_PR_READY_FOR_REVIEW
             | STEP_TYPE_PR_ACTION_FAILURE
     ) {
         return None;
@@ -548,6 +587,7 @@ fn parse_sub_workflow_child_step<'a>(
         || step_key.starts_with("manual_")
         || step_key.starts_with("conflict_")
         || step_key.starts_with("merged_")
+        || step_key.starts_with("ready_for_review_")
         || step_key.starts_with("action_failure_"))
     {
         return None;
@@ -616,6 +656,8 @@ pub fn reconcile_interrupted_task_steps(
                     OR step_key LIKE 'manual_%_step_%'
                     OR step_key LIKE 'conflict_%_step_%'
                     OR step_key LIKE 'merged_%_step_%'
+                    OR step_key LIKE 'ready_for_review_%_step_%'
+                    OR step_key LIKE 'action_failure_%_step_%'
                  ORDER BY task_id ASC, id ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -1494,5 +1536,75 @@ mod tests {
         let (run_id_2, step_2) = second.expect("distinct github_run_id should insert");
         assert_eq!(run_id_2, 2);
         assert_eq!(step_2.step_key, "action_failure_2_step_0");
+    }
+
+    #[test]
+    fn try_insert_pr_ready_for_review_step_allocates_monotonic_run_ids() {
+        let base = crate::test_support::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let proj = add_project(&conn, base.path().to_str().unwrap()).unwrap();
+        let task = create_task(
+            &conn,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "GH-365",
+                issue_summary: "Ready for review",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "gh-365",
+                worktree_path: "/tmp/wt365",
+                base_branch: None,
+                additional_context: None,
+            },
+        )
+        .unwrap();
+
+        let mk_cfg = || PrReadyForReviewStepConfig {
+            parent_step_key: "workflow_step_1".to_string(),
+            ready_for_review_run_id: 0,
+            pr_url: "https://github.com/acme/web/pull/365".to_string(),
+            pr_number: 365,
+            pr_title: "Add ready event".to_string(),
+            pr_body: String::new(),
+            base_branch: "main".to_string(),
+            head_branch: "gh-365".to_string(),
+            ready_at: Some("2026-12-30T12:00:00Z".to_string()),
+        };
+
+        let (run_1, step_1) = try_insert_pr_ready_for_review_step(
+            &conn,
+            task.id,
+            mk_cfg(),
+            "PR Ready for Review · #365",
+            Some("Add ready event"),
+            "ready 1",
+        )
+        .unwrap()
+        .expect("first ready transition should insert");
+        assert_eq!(run_1, 1);
+        assert_eq!(step_1.step_key, "ready_for_review_1_step_0");
+        assert_eq!(step_1.step_type, STEP_TYPE_PR_READY_FOR_REVIEW);
+
+        // Repeated draft -> ready_for_review transition for the same PR inserts a new run.
+        let (run_2, step_2) = try_insert_pr_ready_for_review_step(
+            &conn,
+            task.id,
+            mk_cfg(),
+            "PR Ready for Review · #365",
+            Some("Add ready event"),
+            "ready 2",
+        )
+        .unwrap()
+        .expect("second ready transition should insert");
+        assert_eq!(run_2, 2);
+        assert_eq!(step_2.step_key, "ready_for_review_2_step_0");
+        assert_eq!(step_2.step_type, STEP_TYPE_PR_READY_FOR_REVIEW);
     }
 }
