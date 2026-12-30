@@ -128,7 +128,14 @@ pub(crate) fn parse_antigravity_oneshot_output(
         .unwrap_or(trimmed);
 
     let payload: AgyOneshotPayload = serde_json::from_str(json_candidate).map_err(|err| {
-        eprintln!("[antigravity] Unexpected JSON output: {trimmed}");
+        crate::logging::warn(
+            "workflow_runner.antigravity",
+            "Unexpected Antigravity CLI JSON output",
+            serde_json::json!({
+                "origin_error": err.to_string(),
+                "response": trimmed,
+            }),
+        );
         format!("Antigravity CLI returned unexpected JSON output: {err}")
     })?;
 

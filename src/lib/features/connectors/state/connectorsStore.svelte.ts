@@ -1,3 +1,4 @@
+import { logger } from "$lib/transport/index.js";
 import type { ToastType } from "$lib/ui/patterns/ToastBanner.svelte";
 import {
   cancelLlmDownload,
@@ -92,7 +93,12 @@ export function createConnectorsStore(
       if (disposed || reqEpoch !== epoch || reqSeq !== connectorStatusReqSeq) {
         return;
       }
-      console.warn("Failed to load Atlassian connector status:", err);
+      logger.warn(
+        "features.connectors",
+        "Failed to load Atlassian connector status",
+        undefined,
+        err,
+      );
     }
   }
 
@@ -110,7 +116,12 @@ export function createConnectorsStore(
       if (disposed || reqEpoch !== epoch || reqSeq !== githubAccountsReqSeq) {
         return;
       }
-      console.warn("Failed to load GitHub accounts:", err);
+      logger.warn(
+        "features.connectors",
+        "Failed to load GitHub accounts",
+        undefined,
+        err,
+      );
     }
   }
 
@@ -121,8 +132,10 @@ export function createConnectorsStore(
       loadGithubAccounts(),
       Promise.resolve(deps.onProjectsRefresh?.()).catch((err) => {
         if (disposed || reqEpoch !== epoch) return;
-        console.warn(
-          "Failed to refresh projects after GitHub account change:",
+        logger.warn(
+          "features.connectors",
+          "Failed to refresh projects after GitHub account change",
+          undefined,
           err,
         );
       }),
@@ -144,7 +157,12 @@ export function createConnectorsStore(
       if (disposed || reqEpoch !== epoch || reqSeq !== slackAccountsReqSeq) {
         return;
       }
-      console.warn("Failed to load Slack accounts:", err);
+      logger.warn(
+        "features.connectors",
+        "Failed to load Slack accounts",
+        undefined,
+        err,
+      );
     }
   }
 
@@ -155,8 +173,10 @@ export function createConnectorsStore(
       loadSlackAccounts(),
       Promise.resolve(deps.onProjectsRefresh?.()).catch((err) => {
         if (disposed || reqEpoch !== epoch) return;
-        console.warn(
-          "Failed to refresh projects after Slack account change:",
+        logger.warn(
+          "features.connectors",
+          "Failed to refresh projects after Slack account change",
+          undefined,
           err,
         );
       }),
@@ -178,7 +198,12 @@ export function createConnectorsStore(
       if (disposed || reqEpoch !== epoch || reqSeq !== llmModelsReqSeq) {
         return;
       }
-      console.warn("Failed to load LLM models:", err);
+      logger.warn(
+        "features.connectors",
+        "Failed to load LLM models",
+        undefined,
+        err,
+      );
     }
   }
 
@@ -189,7 +214,12 @@ export function createConnectorsStore(
       await cancelLlmDownload(llmDownload.modelId);
     } catch (err) {
       if (disposed || reqEpoch !== epoch) return;
-      console.warn("Failed to cancel LLM download:", err);
+      logger.warn(
+        "features.connectors",
+        "Failed to cancel LLM download",
+        { model_id: llmDownload?.modelId ?? null },
+        err,
+      );
     }
   }
 

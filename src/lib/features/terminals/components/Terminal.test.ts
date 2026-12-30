@@ -464,14 +464,17 @@ describe("Terminal.svelte Shift+Enter soft break", () => {
 
     await flushMicrotasks();
     expect(warnSpy).toHaveBeenCalledWith(
-      "Failed to write soft break to terminal term-warn:",
+      "Failed to write soft break to terminal",
       expect.objectContaining({
-        name: "TransportError",
-        kind: "command",
-        code: "command_failed",
-        message: "pty write failed",
-        source: "tauri",
-        target: "write_terminal",
+        terminal_id: "term-warn",
+        origin_error: expect.objectContaining({
+          name: "TransportError",
+          kind: "command",
+          code: "command_failed",
+          message: "pty write failed",
+          source: "tauri",
+          target: "write_terminal",
+        }),
       }),
     );
   });

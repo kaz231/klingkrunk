@@ -119,6 +119,88 @@ fn build_jql_search_args(cloud_id: &str, jql: &str, limit: u32) -> serde_json::V
     })
 }
 
+fn summarize_jira_mcp_response(payload: &serde_json::Value) -> serde_json::Value {
+    match payload {
+        serde_json::Value::Object(map) => {
+            let mut summary = serde_json::Map::new();
+            summary.insert("status".to_string(), json!("ok"));
+            summary.insert("kind".to_string(), json!("object"));
+            if let Some(issues) = map.get("issues").and_then(|v| v.as_array()) {
+                summary.insert("issue_count".to_string(), json!(issues.len()));
+            }
+            if let Some(values) = map.get("values").and_then(|v| v.as_array()) {
+                summary.insert("value_count".to_string(), json!(values.len()));
+            }
+            if let Some(key) = map.get("key").and_then(|v| v.as_str()) {
+                summary.insert("issue_key".to_string(), json!(key));
+            }
+            serde_json::Value::Object(summary)
+        }
+        serde_json::Value::Array(items) => json!({
+            "status": "ok",
+            "kind": "array",
+            "count": items.len(),
+        }),
+        serde_json::Value::String(s) => json!({
+            "status": "ok",
+            "kind": "string",
+            "bytes": s.len(),
+        }),
+        _ => json!({
+            "status": "ok",
+            "kind": "scalar",
+        }),
+    }
+}
+
+async fn call_jira_mcp_tool(
+    mcp: &mut McpClient,
+    tool_name: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let started_at = std::time::Instant::now();
+    let token = mcp.access_token().to_string();
+    let redacted_args = crate::logging::redact_json_with_secrets(args.clone(), &[token.as_str()]);
+    let request_meta = json!({
+        "tool_name": tool_name,
+        "arguments": redacted_args,
+    });
+
+    match mcp.call_tool(tool_name, args).await {
+        Ok(payload) => {
+            let duration_ms = started_at.elapsed().as_millis() as u64;
+            crate::logging::debug(
+                "connectors.atlassian.jira",
+                "Jira MCP tool call completed",
+                json!({
+                    "tool_name": tool_name,
+                    "duration_ms": duration_ms,
+                    "request": request_meta,
+                    "response": summarize_jira_mcp_response(&payload),
+                }),
+            );
+            Ok(payload)
+        }
+        Err(err) => {
+            let duration_ms = started_at.elapsed().as_millis() as u64;
+            let redacted_err =
+                crate::logging::redact_known_secret(&crate::logging::redact_string(&err), &token);
+            crate::logging::debug(
+                "connectors.atlassian.jira",
+                "Jira MCP tool call failed",
+                json!({
+                    "tool_name": tool_name,
+                    "duration_ms": duration_ms,
+                    "request": request_meta,
+                    "response": { "status": "error" },
+                    "origin_error": redacted_err,
+                }),
+            );
+            Err(err)
+        }
+    }
+}
+
 pub async fn search_atlassian_issues_with_endpoints(
     http: &reqwest::Client,
     conn_mutex: &Mutex<rusqlite::Connection>,
@@ -140,12 +222,12 @@ pub async fn search_atlassian_issues_with_endpoints(
     if tools.contains(TOOL_SEARCH_JIRA_ISSUES_USING_JQL) || tools.is_empty() {
         let cloud_id =
             resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
-        let payload = mcp
-            .call_tool(
-                TOOL_SEARCH_JIRA_ISSUES_USING_JQL,
-                build_jql_search_args(&cloud_id, &jql, limit),
-            )
-            .await?;
+        let payload = call_jira_mcp_tool(
+            &mut mcp,
+            TOOL_SEARCH_JIRA_ISSUES_USING_JQL,
+            build_jql_search_args(&cloud_id, &jql, limit),
+        )
+        .await?;
 
         let mut parsed = parse_issue_summary_list(&payload, record.tenant_url.as_deref());
         if !parsed.is_empty() {
@@ -175,12 +257,12 @@ pub async fn search_atlassian_issues_with_endpoints(
         }
 
         for site in sites.into_iter().filter(|s| s.id != cloud_id).take(5) {
-            if let Ok(alt_payload) = mcp
-                .call_tool(
-                    TOOL_SEARCH_JIRA_ISSUES_USING_JQL,
-                    build_jql_search_args(&site.id, &jql, limit),
-                )
-                .await
+            if let Ok(alt_payload) = call_jira_mcp_tool(
+                &mut mcp,
+                TOOL_SEARCH_JIRA_ISSUES_USING_JQL,
+                build_jql_search_args(&site.id, &jql, limit),
+            )
+            .await
             {
                 let alt_parsed = parse_issue_summary_list(&alt_payload, Some(&site.url));
                 if !alt_parsed.is_empty() {
@@ -198,18 +280,25 @@ pub async fn search_atlassian_issues_with_endpoints(
             }
         }
 
-        eprintln!(
-            "[atlassian_mcp] searchJiraIssuesUsingJql returned 0 parsed issues for jql={jql:?}. Raw payload: {payload}"
+        crate::logging::warn(
+            "connectors.atlassian.jira",
+            "Jira JQL search returned zero parsed issues",
+            json!({
+                "request": {
+                    "tool_name": TOOL_SEARCH_JIRA_ISSUES_USING_JQL,
+                    "jql": jql,
+                },
+                "response": payload,
+            }),
         );
         parsed.clear();
         return Ok(parsed);
     }
 
     let payload = if tools.contains("searchAtlassian") {
-        mcp.call_tool("searchAtlassian", json!({ "query": query }))
-            .await?
+        call_jira_mcp_tool(&mut mcp, "searchAtlassian", json!({ "query": query })).await?
     } else if tools.contains("search") {
-        mcp.call_tool("search", json!({ "query": query })).await?
+        call_jira_mcp_tool(&mut mcp, "search", json!({ "query": query })).await?
     } else {
         return Err(
             "No Jira issue search tool is available on this Atlassian MCP connection".to_string(),
@@ -247,7 +336,8 @@ pub async fn get_atlassian_issue_with_endpoints(
         let cloud_id =
             resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
         resolved_cloud_id = Some(cloud_id.clone());
-        mcp.call_tool(
+        call_jira_mcp_tool(
+            &mut mcp,
             TOOL_GET_JIRA_ISSUE,
             json!({
                 "cloudId": cloud_id,
@@ -257,10 +347,9 @@ pub async fn get_atlassian_issue_with_endpoints(
         )
         .await?
     } else if tools.contains("fetchAtlassian") {
-        mcp.call_tool("fetchAtlassian", json!({ "id": trimmed_key }))
-            .await?
+        call_jira_mcp_tool(&mut mcp, "fetchAtlassian", json!({ "id": trimmed_key })).await?
     } else if tools.contains("fetch") {
-        mcp.call_tool("fetch", json!({ "id": trimmed_key })).await?
+        call_jira_mcp_tool(&mut mcp, "fetch", json!({ "id": trimmed_key })).await?
     } else {
         return Err(
             "No Jira issue read tool is available on this Atlassian MCP connection".to_string(),
@@ -272,23 +361,31 @@ pub async fn get_atlassian_issue_with_endpoints(
         && tools.contains(TOOL_LIST_JIRA_ISSUE_COMMENTS)
         && let Some(cloud_id) = resolved_cloud_id
         && parse_issue_comment_total_v2(&payload) > 0
-        && let Ok(comments_payload) = mcp
-            .call_tool(
-                TOOL_LIST_JIRA_ISSUE_COMMENTS,
-                json!({
-                    "cloudId": cloud_id,
-                    "issueIdOrKey": trimmed_key,
-                    "maxResults": 50
-                }),
-            )
-            .await
+        && let Ok(comments_payload) = call_jira_mcp_tool(
+            &mut mcp,
+            TOOL_LIST_JIRA_ISSUE_COMMENTS,
+            json!({
+                "cloudId": cloud_id,
+                "issueIdOrKey": trimmed_key,
+                "maxResults": 50
+            }),
+        )
+        .await
         && let Ok(comments) = parse_jira_issue_comments_v2(&comments_payload)
     {
         detail.comments = comments;
     }
     if detail.summary == "(No summary)" {
-        eprintln!(
-            "[atlassian_mcp] getJiraIssue returned no summary for {trimmed_key}. Raw payload: {payload}"
+        crate::logging::warn(
+            "connectors.atlassian.jira",
+            "Jira issue detail returned without summary",
+            json!({
+                "request": {
+                    "tool_name": TOOL_GET_JIRA_ISSUE,
+                    "issue_key": trimmed_key,
+                },
+                "response": payload,
+            }),
         );
     }
     Ok(detail)
@@ -326,17 +423,17 @@ pub async fn list_atlassian_projects_with_endpoints(
     let mut start_at: usize = 0;
 
     for _ in 0..MAX_JIRA_PROJECT_PAGES {
-        let payload = mcp
-            .call_tool(
-                tool_name,
-                json!({
-                    "cloudId": cloud_id,
-                    "action": "create",
-                    "startAt": start_at,
-                    "maxResults": JIRA_PROJECTS_PAGE_SIZE
-                }),
-            )
-            .await?;
+        let payload = call_jira_mcp_tool(
+            &mut mcp,
+            tool_name,
+            json!({
+                "cloudId": cloud_id,
+                "action": "create",
+                "startAt": start_at,
+                "maxResults": JIRA_PROJECTS_PAGE_SIZE
+            }),
+        )
+        .await?;
 
         let page = parse_jira_projects_page_v2(&payload)?;
         let mut added_new = false;
@@ -396,15 +493,15 @@ pub async fn list_atlassian_issue_types_with_endpoints(
         )
     })?;
 
-    let payload = mcp
-        .call_tool(
-            tool_name,
-            json!({
-                "cloudId": cloud_id,
-                "projectIdOrKey": trimmed_key
-            }),
-        )
-        .await?;
+    let payload = call_jira_mcp_tool(
+        &mut mcp,
+        tool_name,
+        json!({
+            "cloudId": cloud_id,
+            "projectIdOrKey": trimmed_key
+        }),
+    )
+    .await?;
 
     parse_jira_issue_types_v2(&payload)
 }
@@ -435,8 +532,7 @@ async fn call_create_jira_issue_v2(
         }
     }
 
-    let payload = mcp
-        .call_tool(TOOL_CREATE_JIRA_ISSUE, args)
+    let payload = call_jira_mcp_tool(mcp, TOOL_CREATE_JIRA_ISSUE, args)
         .await
         .map_err(map_jira_write_error)?;
 
@@ -457,15 +553,15 @@ async fn resolve_jira_subtask_type_for_project(
     let Some(tool_name) = tool_name else {
         return Ok("Sub-task".to_string());
     };
-    let payload = mcp
-        .call_tool(
-            tool_name,
-            json!({
-                "cloudId": cloud_id,
-                "projectIdOrKey": project_key
-            }),
-        )
-        .await?;
+    let payload = call_jira_mcp_tool(
+        mcp,
+        tool_name,
+        json!({
+            "cloudId": cloud_id,
+            "projectIdOrKey": project_key
+        }),
+    )
+    .await?;
     let types = parse_jira_issue_types_v2(&payload)?;
     select_jira_subtask_issue_type(&types)
         .map(str::to_string)
@@ -643,24 +739,23 @@ pub async fn list_atlassian_statuses_with_endpoints(
         select_mcp_tool(&tools, TOOL_LIST_JIRA_STATUSES, TOOL_GET_JIRA_STATUSES)
         && tools.contains(status_tool)
     {
-        let payload = mcp
-            .call_tool(status_tool, json!({ "cloudId": cloud_id }))
-            .await?;
+        let payload =
+            call_jira_mcp_tool(&mut mcp, status_tool, json!({ "cloudId": cloud_id })).await?;
         return parse_jira_statuses_v2(&payload);
     }
 
     if tools.is_empty() || tools.contains(TOOL_SEARCH_JIRA_ISSUES_USING_JQL) {
-        let payload = mcp
-            .call_tool(
-                TOOL_SEARCH_JIRA_ISSUES_USING_JQL,
-                json!({
-                    "cloudId": cloud_id,
-                    "jql": "ORDER BY updated DESC",
-                    "maxResults": 50,
-                    "fields": ["status"]
-                }),
-            )
-            .await?;
+        let payload = call_jira_mcp_tool(
+            &mut mcp,
+            TOOL_SEARCH_JIRA_ISSUES_USING_JQL,
+            json!({
+                "cloudId": cloud_id,
+                "jql": "ORDER BY updated DESC",
+                "maxResults": 50,
+                "fields": ["status"]
+            }),
+        )
+        .await?;
         return parse_jira_statuses_from_search_v2(&payload);
     }
 
@@ -702,15 +797,15 @@ pub async fn update_atlassian_issue_with_endpoints(
     let cloud_id =
         resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
 
-    let transitions_payload = mcp
-        .call_tool(
-            TOOL_GET_TRANSITIONS_FOR_JIRA_ISSUE,
-            json!({
-                "cloudId": cloud_id,
-                "issueIdOrKey": trimmed_key,
-            }),
-        )
-        .await?;
+    let transitions_payload = call_jira_mcp_tool(
+        &mut mcp,
+        TOOL_GET_TRANSITIONS_FOR_JIRA_ISSUE,
+        json!({
+            "cloudId": cloud_id,
+            "issueIdOrKey": trimmed_key,
+        }),
+    )
+    .await?;
     let transitions = parse_jira_transitions_v2(&transitions_payload)?;
     let (transition_id, matched_status) = transitions
         .iter()
@@ -724,7 +819,8 @@ pub async fn update_atlassian_issue_with_endpoints(
             )
         })?;
 
-    mcp.call_tool(
+    call_jira_mcp_tool(
+        &mut mcp,
         TOOL_TRANSITION_JIRA_ISSUE,
         json!({
             "cloudId": cloud_id,
@@ -762,7 +858,8 @@ pub async fn update_atlassian_issue_with_endpoints(
                         .to_string()
                 })?
         };
-        mcp.call_tool(
+        call_jira_mcp_tool(
+            &mut mcp,
             TOOL_EDIT_JIRA_ISSUE,
             json!({
                 "cloudId": cloud_id,
@@ -831,7 +928,8 @@ pub async fn update_atlassian_issue_content_with_endpoints(
     let cloud_id =
         resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
 
-    mcp.call_tool(
+    call_jira_mcp_tool(
+        &mut mcp,
         TOOL_EDIT_JIRA_ISSUE,
         json!({
             "cloudId": cloud_id,
@@ -1690,5 +1788,128 @@ mod tests {
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0]["jql"], "ORDER BY updated DESC");
         assert_eq!(recorded[0]["fields"], json!(JIRA_SEARCH_SUMMARY_FIELDS));
+    }
+
+    #[test]
+    fn test_search_atlassian_issues_emits_jira_mcp_debug_logs_and_redacts_tokens() {
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let secret_token = "jira-secret-token-abc123";
+        let rec = ConnectorRecord {
+            id: CONNECTOR_ID.to_string(),
+            provider: "atlassian".to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("Alice".to_string()),
+            account_email: Some("alice@example.com".to_string()),
+            account_id: Some("acct-123".to_string()),
+            scope: Some(REQUESTED_SCOPES.to_string()),
+            tenant_id: Some("cloud-1".to_string()),
+            tenant_name: Some("Acme".to_string()),
+            tenant_url: Some("https://acme.atlassian.net".to_string()),
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some(secret_token.to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&conn, &rec).unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            Box::pin(async move {
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+                let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                let resp_body = match method {
+                    "initialize" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                    }),
+                    "tools/list" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "tools": [{ "name": TOOL_SEARCH_JIRA_ISSUES_USING_JQL }] }
+                    }),
+                    "tools/call" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{
+                                "type": "text",
+                                "text": json!({
+                                    "issues": [{
+                                        "key": "SF-10",
+                                        "fields": { "summary": "Test issue", "status": { "name": "To Do" } }
+                                    }]
+                                }).to_string()
+                            }]
+                        }
+                    }),
+                    _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+                Ok(HttpResponseData {
+                    status: reqwest::StatusCode::OK,
+                    headers: Default::default(),
+                    body: resp_body.to_string().into_bytes(),
+                })
+            })
+        }));
+
+        let endpoints = AtlassianEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let (issues_res, logs) = rt.block_on(crate::logging::capture_logs_async(
+            search_atlassian_issues_with_endpoints(
+                &http,
+                &conn_mutex,
+                "ORDER BY updated DESC",
+                Some(10),
+                &endpoints,
+            ),
+        ));
+        assert_eq!(issues_res.unwrap().len(), 1);
+
+        let jira_logs: Vec<_> = logs
+            .iter()
+            .filter(|e| e.target == "connectors.atlassian.jira")
+            .collect();
+        assert_eq!(jira_logs.len(), 1);
+        assert_eq!(jira_logs[0].level, crate::logging::LogLevel::Debug);
+        assert_eq!(
+            jira_logs[0].context["tool_name"],
+            TOOL_SEARCH_JIRA_ISSUES_USING_JQL
+        );
+        assert_eq!(jira_logs[0].context["response"]["status"], "ok");
+        assert!(jira_logs[0].context["duration_ms"].is_u64());
+
+        let mcp_logs: Vec<_> = logs
+            .iter()
+            .filter(|e| {
+                e.target == "connectors.atlassian.mcp"
+                    && e.context["tool_name"] == TOOL_SEARCH_JIRA_ISSUES_USING_JQL
+            })
+            .collect();
+        assert_eq!(mcp_logs.len(), 1);
+        assert_eq!(mcp_logs[0].context["response"]["status"], 200);
+        assert_eq!(
+            mcp_logs[0].context["request"]["headers"]["authorization"],
+            crate::logging::REDACTED_VALUE
+        );
+
+        let serialized = serde_json::to_string(&logs).unwrap();
+        assert!(!serialized.contains(secret_token));
     }
 }

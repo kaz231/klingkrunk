@@ -154,7 +154,7 @@ describe("transport/errors.ts", () => {
 
     expect(warnSpy).toHaveBeenCalledTimes(unexpectedInputs.length);
     expect(warnSpy).toHaveBeenCalledWith(
-      "Unexpected transport error shape:",
+      "Unexpected transport error shape",
       expect.objectContaining({
         error: expect.anything(),
         issues: expect.any(Array),

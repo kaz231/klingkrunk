@@ -1,3 +1,4 @@
+import { logger, type LogContextInput } from "$lib/transport/index.js";
 import type { LlmModelInfo } from "$lib/features/connectors";
 import type {
   GithubWorkflowInfo,
@@ -1982,9 +1983,10 @@ export function loadQuietly<T>(
   promise: Promise<T>,
   fallback: T,
   warnMsg: string,
+  context?: LogContextInput,
 ): Promise<T> {
   return promise.catch((err) => {
-    console.warn(warnMsg, err);
+    logger.warn("features.workflows", warnMsg, context, err);
     return fallback;
   });
 }
@@ -2001,8 +2003,8 @@ export function loadGlobalWorkflowContext({
   [DetectedCodingAgent[], LlmModelInfo[]]
 > {
   return Promise.all([
-    loadQuietly(detectCodingAgents(), [], "Failed to detect coding agents:"),
-    loadQuietly(listLlmModels(), [], "Failed to list LLM models:"),
+    loadQuietly(detectCodingAgents(), [], "Failed to detect coding agents"),
+    loadQuietly(listLlmModels(), [], "Failed to list LLM models"),
   ]);
 }
 
@@ -2032,25 +2034,29 @@ export function loadProjectWorkflowContext(
     loadQuietly(
       listProjectPrTemplates(project.id),
       [],
-      "Failed to list project PR templates:",
+      "Failed to list project PR templates",
+      { project_id: project.id },
     ),
     loadQuietly(
       listProjectRemoteBranches(project.id),
       [],
-      "Failed to list project remote branches:",
+      "Failed to list project remote branches",
+      { project_id: project.id },
     ),
     project.path
       ? loadQuietly(
           detectProjectTechnologies(project.path),
           null,
-          "Failed to detect project technologies:",
+          "Failed to detect project technologies",
+          { project_id: project.id },
         )
       : Promise.resolve(null),
     typeof listProjectGithubWorkflows === "function"
       ? loadQuietly(
           listProjectGithubWorkflows(project.id),
           [],
-          "Failed to list project GitHub workflows:",
+          "Failed to list project GitHub workflows",
+          { project_id: project.id },
         )
       : Promise.resolve([]),
   ]);

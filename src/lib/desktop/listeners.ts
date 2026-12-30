@@ -1,3 +1,4 @@
+import { logger } from "../transport/index.js";
 import { isMacPlatform } from "../shared/utils/platform.js";
 import { SHORTCUT_ID, listenShortcut } from "./shortcuts.js";
 import { openExternalUrl } from "./system.js";
@@ -41,7 +42,12 @@ export function mountDesktopListeners(
     }
     event.preventDefault();
     Promise.resolve(openExternal(href)).catch((err: unknown) => {
-      console.error("Failed to open external URL:", err);
+      logger.error(
+        "desktop.listeners",
+        "Failed to open external URL",
+        { url: href },
+        err,
+      );
     });
   };
 

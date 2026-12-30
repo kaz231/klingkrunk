@@ -193,7 +193,14 @@ pub fn parse_codex_jsonl_line(line: &str) -> CodexJsonlEvent {
     let envelope = match serde_json::from_str::<CodexStreamEnvelope>(trimmed) {
         Ok(env) => env,
         Err(err) => {
-            eprintln!("[codex] Malformed jsonl line ({err}): {trimmed}");
+            crate::logging::warn(
+                "agents.codex",
+                "Malformed Codex JSONL line",
+                serde_json::json!({
+                    "origin_error": err.to_string(),
+                    "line": trimmed,
+                }),
+            );
             return CodexJsonlEvent::Ignored;
         }
     };

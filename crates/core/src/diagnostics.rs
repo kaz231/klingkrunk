@@ -73,18 +73,26 @@ pub fn evaluate_duration(
 }
 
 fn emit_diagnostic(sink_override: Option<&Arc<dyn DiagnosticSink>>, event: DiagnosticEvent) {
+    let held_ms = event.elapsed.as_secs_f64() * 1000.0;
+    let threshold_ms = event.threshold.as_millis() as u64;
     match event.kind {
-        DiagnosticKind::SlowDbLock => eprintln!(
-            "[diagnostics][slow-db-lock] site={} held_ms={:.2} threshold_ms={}",
-            event.name,
-            event.elapsed.as_secs_f64() * 1000.0,
-            event.threshold.as_millis()
+        DiagnosticKind::SlowDbLock => crate::logging::warn(
+            "diagnostics.db_lock",
+            "Slow SQLite mutex lock held",
+            serde_json::json!({
+                "site": event.name,
+                "duration_ms": held_ms,
+                "threshold_ms": threshold_ms,
+            }),
         ),
-        DiagnosticKind::SlowIpcCommand => eprintln!(
-            "[diagnostics][slow-ipc] command={} elapsed_ms={:.2} threshold_ms={}",
-            event.name,
-            event.elapsed.as_secs_f64() * 1000.0,
-            event.threshold.as_millis()
+        DiagnosticKind::SlowIpcCommand => crate::logging::warn(
+            "diagnostics.ipc",
+            "Slow IPC command execution",
+            serde_json::json!({
+                "command": event.name,
+                "duration_ms": held_ms,
+                "threshold_ms": threshold_ms,
+            }),
         ),
     }
     if let Some(sink) = sink_override {

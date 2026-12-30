@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import type { ActionReturn } from "svelte/action";
+  import { logger } from "$lib/transport/index.js";
   import {
     cancelLlmDownload,
     clearLlmUsageLogs,
@@ -65,7 +66,12 @@
       usageLogs = logs;
     } catch (err) {
       if (!disposed && seq === usageReqSeq) {
-        console.warn("Failed to load LLM usage logs:", err);
+        logger.warn(
+          "features.settings",
+          "Failed to load LLM usage logs",
+          undefined,
+          err,
+        );
       }
     } finally {
       if (!disposed && seq === usageReqSeq) {

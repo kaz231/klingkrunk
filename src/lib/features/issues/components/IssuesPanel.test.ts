@@ -217,4 +217,51 @@ describe("IssuesPanel", () => {
 
     expect(warnSpy).not.toHaveBeenCalled();
   });
+
+  it("logs generic error messages with structured context when issue search or detail fails", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    apiMocks.searchAtlassianIssues.mockRejectedValueOnce(
+      new Error("Jira search timeout"),
+    );
+
+    render(IssuesPanel, {
+      props: {
+        connectorStatus: connectedStatus,
+        onOpenSettings: vi.fn(),
+      },
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    await flushUi();
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Issue list could not be loaded due to error",
+      expect.objectContaining({
+        request: { query: "", max_results: 25 },
+        origin_error: "Jira search timeout",
+        stack_trace: expect.any(String),
+      }),
+    );
+
+    apiMocks.searchAtlassianIssues.mockResolvedValueOnce([
+      { key: "PROJ-9", summary: "Broken issue", status: "To Do" },
+    ]);
+    apiMocks.getAtlassianIssue.mockRejectedValueOnce(
+      new Error("Jira issue detail failed"),
+    );
+
+    await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    await flushUi();
+    await fireEvent.click(screen.getByRole("button", { name: /PROJ-9/ }));
+    await flushUi();
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Issue detail could not be loaded due to error",
+      expect.objectContaining({
+        request: { issue_key: "PROJ-9" },
+        origin_error: "Jira issue detail failed",
+        stack_trace: expect.any(String),
+      }),
+    );
+  });
 });

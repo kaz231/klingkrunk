@@ -815,8 +815,14 @@ pub(crate) fn decode_mcp_v2_json<T: serde::de::DeserializeOwned>(
     let root = match val {
         Value::String(s) => {
             parsed_string = serde_json::from_str::<Value>(s.trim()).map_err(|err| {
-                eprintln!(
-                    "[atlassian_mcp] Unexpected Atlassian MCP v2 {context} response: {err}. Raw payload: {val}"
+                crate::logging::warn(
+                    "connectors.atlassian.parsers",
+                    "Unexpected Atlassian MCP v2 JSON response",
+                    serde_json::json!({
+                        "context": context,
+                        "origin_error": err.to_string(),
+                        "response": val,
+                    }),
                 );
                 format!("Unexpected Atlassian MCP v2 {context} response: {err}")
             })?;
@@ -829,7 +835,15 @@ pub(crate) fn decode_mcp_v2_json<T: serde::de::DeserializeOwned>(
         .filter(|d| d.is_object() || d.is_array())
         .unwrap_or(root);
     serde_json::from_value::<T>(target.clone()).map_err(|err| {
-        eprintln!("[atlassian_mcp] Unexpected Atlassian MCP v2 {context} response: {err}. Raw payload: {val}");
+        crate::logging::warn(
+            "connectors.atlassian.parsers",
+            "Unexpected Atlassian MCP v2 typed response",
+            serde_json::json!({
+                "context": context,
+                "origin_error": err.to_string(),
+                "response": val,
+            }),
+        );
         format!("Unexpected Atlassian MCP v2 {context} response: {err}")
     })
 }
@@ -970,7 +984,11 @@ pub(crate) fn parse_created_jira_issue_v2(
 ) -> Result<CreatedJiraIssue, String> {
     let parsed: AtlassianMcpV2CreatedIssueResponse = decode_mcp_v2_json(val, "create issue")?;
     if parsed.key.trim().is_empty() {
-        eprintln!("[atlassian_mcp] Empty issue key in createJiraIssue v2 response: {val}");
+        crate::logging::warn(
+            "connectors.atlassian.parsers",
+            "Atlassian MCP v2 createJiraIssue response contained empty issue key",
+            serde_json::json!({ "response": val }),
+        );
         return Err("Atlassian MCP v2 createJiraIssue response contained an empty key".to_string());
     }
     let url = issue_browse_url(tenant_url, &parsed.key, parsed.url);

@@ -297,7 +297,11 @@ async fn run_accept_loop(
                         });
                     }
                     Err(err) => {
-                        eprintln!("[approval-broker] accept error: {err}");
+                        crate::logging::warn(
+                            "agents.approval.broker",
+                            "Approval broker socket accept error",
+                            serde_json::json!({ "origin_error": err.to_string() }),
+                        );
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                 }
@@ -320,14 +324,23 @@ async fn handle_connection(
     let peer_uid = match stream.peer_cred() {
         Ok(cred) => cred.uid(),
         Err(err) => {
-            eprintln!("[approval-broker] rejecting connection without peer credentials: {err}");
+            crate::logging::warn(
+                "agents.approval.broker",
+                "Rejecting approval broker connection without peer credentials",
+                serde_json::json!({ "origin_error": err.to_string() }),
+            );
             return;
         }
     };
 
     if peer_uid != expected_uid {
-        eprintln!(
-            "[approval-broker] rejecting connection from mismatched UID {peer_uid} (expected {expected_uid})"
+        crate::logging::warn(
+            "agents.approval.broker",
+            "Rejecting approval broker connection from mismatched UID",
+            serde_json::json!({
+                "peer_uid": peer_uid,
+                "expected_uid": expected_uid,
+            }),
         );
         return;
     }

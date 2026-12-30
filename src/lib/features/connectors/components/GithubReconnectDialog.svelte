@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
+  import { logger } from "$lib/transport/index.js";
   import { pollGithubDeviceFlow, startGithubDeviceFlow } from "../api.js";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import { createGithubDeviceFlow } from "../githubDeviceFlow.js";
@@ -134,7 +135,12 @@
           <CopyButton
             value={flow.user_code}
             onError={(err) =>
-              console.warn("Failed to copy GitHub user code:", err)}
+              logger.warn(
+                "features.connectors",
+                "Failed to copy GitHub user code",
+                undefined,
+                err,
+              )}
           />
         </div>
       </div>

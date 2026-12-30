@@ -337,7 +337,11 @@ async fn poll_cycle_internal(
     let targets = match repo.list_tracked_open_prs() {
         Ok(list) => list,
         Err(err) => {
-            eprintln!("[pr_poller] failed to list tracked PRs: {err}");
+            crate::logging::warn(
+                "pull_requests.poller",
+                "Failed to list tracked open PRs",
+                serde_json::json!({ "origin_error": err }),
+            );
             return PollCycleOutcome::Completed;
         }
     };
@@ -1287,9 +1291,13 @@ fn persist_and_maybe_emit_with_details(
     let saved = match repo_store.upsert_pr_status_cache(record) {
         Ok(s) => s,
         Err(err) => {
-            eprintln!(
-                "[pr_poller] failed to save PR cache for task {}: {err}",
-                record.task_id
+            crate::logging::warn(
+                "pull_requests.poller",
+                "Failed to save PR status cache",
+                serde_json::json!({
+                    "task_id": record.task_id,
+                    "origin_error": err,
+                }),
             );
             return;
         }

@@ -363,9 +363,16 @@ async fn fetch_github_sub_issues_via_rest(
         ));
     }
     resp.json::<Value>().map_err(|err| {
-        eprintln!(
-            "[github_mcp] unexpected GitHub REST sub-issues payload for {owner}/{repo}#{issue_number}: {}",
-            resp.text()
+        crate::logging::warn(
+            "connectors.github.issues",
+            "Unexpected GitHub REST sub-issues payload",
+            serde_json::json!({
+                "owner": owner,
+                "repo": repo,
+                "issue_number": issue_number,
+                "origin_error": err.to_string(),
+                "response": resp.text(),
+            }),
         );
         format!("Unexpected GitHub REST sub-issues response: {err}")
     })
@@ -504,8 +511,10 @@ pub(crate) fn parse_created_github_issue(
         .or_else(|| html_url.as_deref().and_then(parse_issue_number_from_url))
         .or_else(|| raw_url.as_deref().and_then(parse_issue_number_from_url))
         .ok_or_else(|| {
-            eprintln!(
-                "[github_mcp] Unexpected GitHub MCP create issue response: missing issue number. Raw payload: {val}"
+            crate::logging::warn(
+                "connectors.github.issues",
+                "GitHub MCP create issue response missing issue number",
+                serde_json::json!({ "response": val }),
             );
             "Unexpected GitHub MCP create issue response: missing field `number` and no valid issue URL"
                 .to_string()
@@ -655,9 +664,16 @@ async fn resolve_github_issue_id(
         return Ok(None);
     }
     let dto = resp.json::<GithubRestIssueIdDto>().map_err(|err| {
-        eprintln!(
-            "[github_mcp] unexpected GitHub issue payload while resolving ID for {owner}/{repo}#{issue_number}: {}",
-            resp.text()
+        crate::logging::warn(
+            "connectors.github.issues",
+            "Unexpected GitHub issue payload while resolving ID",
+            serde_json::json!({
+                "owner": owner,
+                "repo": repo,
+                "issue_number": issue_number,
+                "origin_error": err.to_string(),
+                "response": resp.text(),
+            }),
         );
         format!("Unexpected GitHub issue payload while resolving issue ID: {err}")
     })?;
@@ -1522,8 +1538,13 @@ fn parse_github_parent_link(item: &Value) -> (Option<i64>, Option<String>) {
     match serde_json::from_value::<GithubMcpIssueParentFieldsDto>(item.clone()) {
         Ok(fields) => fields.into_parent_link(),
         Err(err) => {
-            eprintln!(
-                "[github_mcp] Unexpected GitHub MCP parent link fields: {err}. Raw payload: {item}"
+            crate::logging::warn(
+                "connectors.github.issues",
+                "Unexpected GitHub MCP parent link fields",
+                serde_json::json!({
+                    "origin_error": err.to_string(),
+                    "response": item,
+                }),
             );
             (None, None)
         }
@@ -1535,8 +1556,13 @@ fn parse_sub_issues_summary(item: &Value) -> Option<GithubSubIssuesSummary> {
     match serde_json::from_value::<GithubSubIssuesSummary>(raw.clone()) {
         Ok(summary) => Some(summary),
         Err(err) => {
-            eprintln!(
-                "[github_mcp] Unexpected GitHub sub_issues_summary payload: {err}. Raw payload: {raw}"
+            crate::logging::warn(
+                "connectors.github.issues",
+                "Unexpected GitHub sub_issues_summary payload",
+                serde_json::json!({
+                    "origin_error": err.to_string(),
+                    "response": raw,
+                }),
             );
             None
         }

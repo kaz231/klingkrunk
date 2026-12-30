@@ -25,9 +25,13 @@ impl github_mcp::GithubEventSink for TauriGithubEventSink {
             .app
             .emit(github_mcp::GITHUB_CREDENTIALS_EXPIRED_EVENT, payload)
         {
-            eprintln!(
-                "[github_mcp] failed to emit {}: {err}",
-                github_mcp::GITHUB_CREDENTIALS_EXPIRED_EVENT
+            klingkrunk_core::logging::warn(
+                "app.adapters.pr_poller",
+                "Failed to emit GitHub credentials expired event",
+                serde_json::json!({
+                    "event": github_mcp::GITHUB_CREDENTIALS_EXPIRED_EVENT,
+                    "origin_error": err.to_string(),
+                }),
             );
         }
     }
@@ -47,18 +51,26 @@ impl TauriPrNotificationSink {
 impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
     fn emit_poll_status(&self, payload: &pr_poller::PrPollStatusPayload) {
         if let Err(err) = self.app.emit(pr_poller::PR_POLL_STATUS_EVENT, payload) {
-            eprintln!(
-                "[pr_poller] failed to emit {}: {err}",
-                pr_poller::PR_POLL_STATUS_EVENT
+            klingkrunk_core::logging::warn(
+                "app.adapters.pr_poller",
+                "Failed to emit PR poll status event",
+                serde_json::json!({
+                    "event": pr_poller::PR_POLL_STATUS_EVENT,
+                    "origin_error": err.to_string(),
+                }),
             );
         }
     }
 
     fn emit_pr_updated(&self, payload: &pr_poller::PrUpdatedPayload) {
         if let Err(err) = self.app.emit(pr_poller::PR_UPDATED_EVENT, payload) {
-            eprintln!(
-                "[pr_poller] failed to emit {}: {err}",
-                pr_poller::PR_UPDATED_EVENT
+            klingkrunk_core::logging::warn(
+                "app.adapters.pr_poller",
+                "Failed to emit PR updated event",
+                serde_json::json!({
+                    "event": pr_poller::PR_UPDATED_EVENT,
+                    "origin_error": err.to_string(),
+                }),
             );
         }
     }
