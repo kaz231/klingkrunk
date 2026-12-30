@@ -33,6 +33,16 @@ const TOOL_LIST_JIRA_STATUSES: &str = "listJiraStatuses";
 
 const JIRA_PROJECTS_PAGE_SIZE: usize = 50;
 const MAX_JIRA_PROJECT_PAGES: usize = 40;
+const JIRA_SEARCH_SUMMARY_FIELDS: &[&str] = &[
+    "summary",
+    "status",
+    "priority",
+    "issuetype",
+    "assignee",
+    "updated",
+    "parent",
+    "subtasks",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpdatedJiraIssue {
@@ -127,7 +137,8 @@ pub async fn search_atlassian_issues_with_endpoints(
                 json!({
                     "cloudId": cloud_id,
                     "jql": jql,
-                    "maxResults": limit
+                    "maxResults": limit,
+                    "fields": JIRA_SEARCH_SUMMARY_FIELDS
                 }),
             )
             .await?;
@@ -166,7 +177,8 @@ pub async fn search_atlassian_issues_with_endpoints(
                     json!({
                         "cloudId": site.id,
                         "jql": jql,
-                        "maxResults": limit
+                        "maxResults": limit,
+                        "fields": JIRA_SEARCH_SUMMARY_FIELDS
                     }),
                 )
                 .await
@@ -1386,5 +1398,147 @@ mod tests {
         assert_eq!(recorded[1]["labels"], json!(["backend", "api"]));
 
         assert_eq!(recorded[2]["parent"], "ENG-100");
+    }
+
+    #[test]
+    fn test_search_atlassian_issues_requests_parent_subtasks_and_issuetype_fields() {
+        use crate::db::init_schema;
+        use crate::domains::connectors::{ConnectorRecord, upsert_connector};
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let rec = ConnectorRecord {
+            id: CONNECTOR_ID.to_string(),
+            provider: "atlassian".to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("Alice".to_string()),
+            account_email: Some("alice@example.com".to_string()),
+            account_id: Some("acct-123".to_string()),
+            scope: Some(REQUESTED_SCOPES.to_string()),
+            tenant_id: Some("cloud-1".to_string()),
+            tenant_name: Some("Acme".to_string()),
+            tenant_url: Some("https://acme.atlassian.net".to_string()),
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("tok-valid".to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&conn, &rec).unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let search_calls: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(Vec::new()));
+        let search_calls_ref = search_calls.clone();
+
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let search_calls_ref = search_calls_ref.clone();
+            Box::pin(async move {
+                if *req.method() != reqwest::Method::POST {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: Vec::new(),
+                    });
+                }
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+                let rpc_method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                let resp_body = match rpc_method {
+                    "initialize" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                    }),
+                    "tools/list" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{ "name": TOOL_SEARCH_JIRA_ISSUES_USING_JQL }]
+                        }
+                    }),
+                    "tools/call" => {
+                        let params = rpc.get("params").cloned().unwrap_or(json!({}));
+                        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                        search_calls_ref.lock().unwrap().push(args);
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{
+                                    "type": "text",
+                                    "text": json!({
+                                        "issues": [{
+                                            "key": "SF-356",
+                                            "fields": {
+                                                "summary": "Story with subtasks",
+                                                "status": { "name": "In Progress" },
+                                                "issuetype": { "name": "Story", "subtask": false },
+                                                "subtasks": [
+                                                    {
+                                                        "key": "SF-357",
+                                                        "fields": {
+                                                            "summary": "Sub-task 1",
+                                                            "status": { "name": "To Do" },
+                                                            "issuetype": { "name": "Sub-task", "subtask": true }
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        }]
+                                    }).to_string()
+                                }]
+                            }
+                        })
+                    }
+                    _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+                Ok(HttpResponseData {
+                    status: reqwest::StatusCode::OK,
+                    headers: Default::default(),
+                    body: resp_body.to_string().into_bytes(),
+                })
+            })
+        }));
+
+        let endpoints = AtlassianEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let issues = rt
+            .block_on(search_atlassian_issues_with_endpoints(
+                &http,
+                &conn_mutex,
+                "project = SF",
+                Some(50),
+                &endpoints,
+            ))
+            .unwrap();
+
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "SF-356");
+        assert_eq!(issues[0].subtask_count, 1);
+        assert_eq!(issues[0].subtasks.len(), 1);
+        assert_eq!(issues[0].subtasks[0].key, "SF-357");
+        assert_eq!(issues[0].subtasks[0].parent_key.as_deref(), Some("SF-356"));
+        assert!(issues[0].subtasks[0].is_subtask);
+
+        let recorded = search_calls.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        let fields = recorded[0]["fields"].as_array().unwrap();
+        assert!(fields.iter().any(|f| f == "parent"));
+        assert!(fields.iter().any(|f| f == "subtasks"));
+        assert!(fields.iter().any(|f| f == "issuetype"));
+        assert!(fields.iter().any(|f| f == "summary"));
+        assert!(fields.iter().any(|f| f == "status"));
     }
 }

@@ -40,6 +40,8 @@ export interface JiraIssueSummary {
   url: string | null;
   parent_key?: string | null;
   is_subtask?: boolean;
+  subtask_count?: number;
+  subtasks?: JiraIssueSummary[];
 }
 
 export interface JiraComment {

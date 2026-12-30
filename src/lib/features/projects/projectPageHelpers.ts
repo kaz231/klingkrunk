@@ -1,12 +1,14 @@
 import {
   getGithubIssueSubtasks,
   isConnectorConnected,
+  searchAtlassianIssues,
   type GithubIssueSummary,
   type JiraIssueSummary,
 } from "$lib/features/connectors";
 import {
   buildStartOrchestratorInput,
   type GroupedIssueInput,
+  type GroupedIssueSubtaskInput,
   type StartOrchestratorInput,
 } from "$lib/features/orchestrators";
 import type { ArchivedProjectTask, Task } from "$lib/features/tasks";
@@ -1718,6 +1720,7 @@ export interface FormattedProjectJiraIssueItem {
   parentKey: string | null;
   isSubtask: boolean;
   subIssuesCount?: number;
+  subtasks?: FormattedProjectJiraIssueItem[];
   taskId: number | null;
   taskArchived: boolean;
   issue: JiraIssue | JiraIssueInput;
@@ -1731,9 +1734,11 @@ export function formatProjectJiraIssueItem(
   {
     tasks = [],
     projectId = null,
+    includeSubtasks = true,
   }: {
     tasks?: TaskMatchList | null;
     projectId?: number | null;
+    includeSubtasks?: boolean;
   } = {},
 ): FormattedProjectJiraIssueItem {
   const rawKey = typeof issue?.key === "string" ? issue.key.trim() : "";
@@ -1773,6 +1778,36 @@ export function formatProjectJiraIssueItem(
 
   const parentKey = normalizeJiraIssueKey(issue?.parent_key) || null;
   const isSubtask = Boolean(issue?.is_subtask);
+  const rawInlineSubtasks =
+    includeSubtasks && Array.isArray(issue?.subtasks)
+      ? issue.subtasks.filter(
+          (sub): sub is JiraIssueSummary =>
+            Boolean(sub) &&
+            typeof sub === "object" &&
+            typeof sub.key === "string" &&
+            Boolean(sub.key.trim()),
+        )
+      : [];
+  const formattedInlineSubtasks = rawInlineSubtasks.map((sub) =>
+    formatProjectJiraIssueItem(
+      {
+        ...sub,
+        parent_key: sub.parent_key ?? (rawKey || null),
+        is_subtask: true,
+      },
+      { tasks, projectId, includeSubtasks: false },
+    ),
+  );
+  const rawSubtaskCount =
+    typeof issue?.subtask_count === "number" &&
+    Number.isFinite(issue.subtask_count) &&
+    issue.subtask_count > 0
+      ? Math.trunc(issue.subtask_count)
+      : 0;
+  const subIssuesCount = Math.max(
+    rawSubtaskCount,
+    formattedInlineSubtasks.length,
+  );
 
   return {
     key,
@@ -1783,6 +1818,10 @@ export function formatProjectJiraIssueItem(
     assignee,
     parentKey,
     isSubtask,
+    ...(subIssuesCount > 0 ? { subIssuesCount } : {}),
+    ...(formattedInlineSubtasks.length > 0
+      ? { subtasks: formattedInlineSubtasks }
+      : {}),
     taskId: matchedTask?.id ?? null,
     taskArchived: matchedTask ? isTaskArchived(matchedTask) : false,
     issue: normalizedIssue,
@@ -1829,6 +1868,28 @@ function normalizeGroupingIssueKey(
   if (isJira) return normalizeJiraIssueKey(trimmed);
   const issueNumber = GithubIssue.parseIssueNumber(trimmed);
   return issueNumber !== null ? `#${issueNumber}` : trimmed;
+}
+
+function mergeGroupedSubtasks<T extends { key: string }>(
+  primary: readonly T[],
+  secondary: readonly T[],
+  isJira: boolean,
+): T[] {
+  if (secondary.length === 0) return [...primary];
+  if (primary.length === 0) return [...secondary];
+  const merged: T[] = [];
+  const seen = new Set<string>();
+  for (const list of [primary, secondary]) {
+    for (const sub of list) {
+      const normalizedKey = normalizeGroupingIssueKey(sub?.key, isJira);
+      if (normalizedKey) {
+        if (seen.has(normalizedKey)) continue;
+        seen.add(normalizedKey);
+      }
+      merged.push(sub);
+    }
+  }
+  return merged;
 }
 
 /**
@@ -1905,9 +1966,15 @@ export function groupProjectIssues<
   const grouped: Array<GroupedProjectIssueItem<T>> = [];
   for (let i = 0; i < items.length; i += 1) {
     if (parentIndexByItemIndex[i] != null) continue;
+    const groupedSubtasks = subtasksByParentIndex.get(i) ?? [];
+    const inlineSubtasks = Array.isArray(
+      (items[i] as { subtasks?: T[] }).subtasks,
+    )
+      ? ((items[i] as { subtasks?: T[] }).subtasks as T[])
+      : [];
     grouped.push({
       ...items[i],
-      subtasks: subtasksByParentIndex.get(i) ?? [],
+      subtasks: mergeGroupedSubtasks(groupedSubtasks, inlineSubtasks, isJira),
     });
   }
   return grouped;
@@ -1992,6 +2059,7 @@ export function toCreatedJiraIssueSummary(
   const key =
     typeof createdIssue.key === "string" ? createdIssue.key.trim() : "";
   if (!key) return null;
+  const subtaskTotal = Number(createdIssue.subtaskCount) || 0;
   return {
     key,
     summary:
@@ -2004,6 +2072,7 @@ export function toCreatedJiraIssueSummary(
     assignee: null,
     updated: null,
     url: safeHttpUrl(createdIssue.url),
+    ...(subtaskTotal > 0 ? { subtask_count: subtaskTotal } : {}),
   };
 }
 
@@ -2170,6 +2239,94 @@ export function mergeCachedGithubSubtasks<T extends FormattedProjectIssueItem>(
   });
 }
 
+/**
+ * Builds the JQL query used to fetch all child sub-tasks of a Jira parent issue,
+ * bypassing the project's base JQL filter and search limits.
+ */
+export function buildJiraSubtasksJql(parentKey: string): string {
+  const normalized = normalizeJiraIssueKey(parentKey) || parentKey.trim();
+  const escaped = normalized.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `parent = "${escaped}" ORDER BY created ASC`;
+}
+
+/**
+ * Filters and normalizes raw Jira sub-task summaries returned for a parent issue,
+ * excluding invalid entries and self-references while ensuring `parent_key` and
+ * `is_subtask` are populated.
+ */
+export function normalizeFetchedJiraSubtasks(
+  results: readonly ProjectJiraIssueInput[] | null | undefined,
+  parentKey: string,
+): JiraIssueSummary[] {
+  const normalizedParentKey =
+    normalizeJiraIssueKey(parentKey) || parentKey.trim();
+  if (!Array.isArray(results) || !normalizedParentKey) return [];
+  return results
+    .filter(
+      (sub): sub is ProjectJiraIssueInput =>
+        Boolean(sub) &&
+        typeof sub === "object" &&
+        typeof sub.key === "string" &&
+        Boolean(sub.key.trim()) &&
+        normalizeJiraIssueKey(sub.key) !== normalizedParentKey,
+    )
+    .map((sub) => ({
+      ...(sub as JiraIssueSummary),
+      key: sub.key!.trim(),
+      parent_key: sub.parent_key ?? normalizedParentKey,
+      is_subtask: true,
+    }));
+}
+
+/**
+ * Merges lazily-fetched raw Jira sub-task summaries (cached by parent issue key)
+ * into grouped project issue items.
+ */
+export function mergeCachedJiraSubtasks<T extends FormattedProjectIssueItem>(
+  groupedItems: readonly GroupedProjectIssueItem<T>[] | null | undefined,
+  subtasksByParentKey:
+    Record<string, readonly ProjectJiraIssueInput[]> | null | undefined,
+  {
+    projectId = null,
+    tasks = [],
+  }: {
+    projectId?: number | null;
+    tasks?: TaskMatchList;
+  } = {},
+): Array<GroupedProjectIssueItem<T>> {
+  if (!Array.isArray(groupedItems)) return [];
+  if (!subtasksByParentKey || typeof subtasksByParentKey !== "object") {
+    return [...groupedItems];
+  }
+  return groupedItems.map((item) => {
+    const cachedRaw = subtasksByParentKey[item.key];
+    if (!Array.isArray(cachedRaw)) return item;
+    const formattedCached = normalizeFetchedJiraSubtasks(
+      cachedRaw,
+      item.key,
+    ).map(
+      (sub) =>
+        formatProjectJiraIssueItem(sub, {
+          projectId,
+          tasks,
+        }) as unknown as T,
+    );
+    const mergedSubtasks = mergeGroupedSubtasks(
+      formattedCached,
+      item.subtasks,
+      true,
+    );
+    const currentCount = Number(item.subIssuesCount ?? 0) || 0;
+    return {
+      ...item,
+      subtasks: mergedSubtasks,
+      ...(mergedSubtasks.length > currentCount
+        ? { subIssuesCount: mergedSubtasks.length }
+        : {}),
+    };
+  });
+}
+
 function parseGithubRepoFromIssueUrl(
   rawUrl: string | null | undefined,
 ): GithubOwnerRepo | null {
@@ -2213,18 +2370,28 @@ export type OrchestratorStartPayloadItem = GroupedIssueInput & {
   number?: number | null;
   repo?: string | null;
   url?: string | null;
+  subIssuesCount?: number | null;
   issue?: Record<string, unknown>;
 };
 
 export interface PrepareOrchestratorStartPayloadDeps {
   fetchGithubSubtasks?: typeof getGithubIssueSubtasks;
   detectGithubRepo?: typeof detectProjectGithubRepo;
+  fetchJiraSubtasks?: (parentKey: string) => Promise<JiraIssueSummary[]>;
+}
+
+async function defaultFetchJiraSubtasks(
+  parentKey: string,
+): Promise<JiraIssueSummary[]> {
+  return searchAtlassianIssues(
+    buildJiraSubtasksJql(parentKey),
+    JIRA_PROJECT_ISSUES_MAX_RESULTS,
+  );
 }
 
 /**
- * Prepares the `start_orchestrator` payload for an issue row. For GitHub issues,
- * fetches sub-tasks on demand via `getGithubIssueSubtasks` independently of UI
- * expand or cache state.
+ * Prepares the `start_orchestrator` payload for an issue row. Fetches missing
+ * GitHub or Jira sub-tasks on demand independently of UI expand or cache state.
  */
 export async function prepareOrchestratorStartPayload(
   project:
@@ -2239,6 +2406,7 @@ export async function prepareOrchestratorStartPayload(
   {
     fetchGithubSubtasks = getGithubIssueSubtasks,
     detectGithubRepo = detectProjectGithubRepo,
+    fetchJiraSubtasks = defaultFetchJiraSubtasks,
   }: PrepareOrchestratorStartPayloadDeps = {},
 ): Promise<StartOrchestratorInput> {
   const source = normalizeIssueSource(project?.issue_source);
@@ -2247,7 +2415,47 @@ export async function prepareOrchestratorStartPayload(
     issue_source: source,
   };
   if (!isGithubHosting(source)) {
-    return buildStartOrchestratorInput(projectForBuild, groupedItem);
+    const existingSubtasks = Array.isArray(groupedItem?.subtasks)
+      ? groupedItem.subtasks
+      : [];
+    const expectedCount = Number(groupedItem?.subIssuesCount ?? 0) || 0;
+    const needsJiraFetch =
+      existingSubtasks.length === 0 ||
+      (expectedCount > 0 && existingSubtasks.length < expectedCount);
+    if (!needsJiraFetch) {
+      return buildStartOrchestratorInput(projectForBuild, groupedItem);
+    }
+
+    const rawParentKey =
+      typeof groupedItem?.key === "string" && groupedItem.key.trim()
+        ? groupedItem.key.trim()
+        : typeof groupedItem?.issue?.key === "string"
+          ? groupedItem.issue.key.trim()
+          : "";
+    const normalizedParentKey =
+      normalizeJiraIssueKey(rawParentKey) || rawParentKey;
+    if (!normalizedParentKey) {
+      throw new Error("Could not determine Jira issue key for orchestrator.");
+    }
+
+    const fetchedRaw = await fetchJiraSubtasks(normalizedParentKey);
+    const fetchedSubtasks = normalizeFetchedJiraSubtasks(
+      fetchedRaw,
+      normalizedParentKey,
+    ).map((sub) => formatProjectJiraIssueItem(sub));
+    const mergedSubtasks = mergeGroupedSubtasks<GroupedIssueSubtaskInput>(
+      fetchedSubtasks as unknown as GroupedIssueSubtaskInput[],
+      existingSubtasks,
+      true,
+    );
+    if (mergedSubtasks.length === 0) {
+      throw new Error("Cannot start orchestrator: issue has no subtasks.");
+    }
+
+    return buildStartOrchestratorInput(projectForBuild, {
+      ...groupedItem,
+      subtasks: mergedSubtasks,
+    });
   }
 
   const issueNumber =
