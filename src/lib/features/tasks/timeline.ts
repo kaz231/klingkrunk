@@ -1845,10 +1845,11 @@ function resolveLoopExitStatus(
   const subtitle =
     typeof loopStep?.subtitle === "string" ? loopStep.subtitle.trim() : "";
 
-  if (status === STEP_STATUS.IN_PROGRESS) {
+  if (status === STEP_STATUS.IN_PROGRESS || status === STEP_STATUS.PENDING) {
     return {
       exitStatus: LOOP_EXIT_STATUS.RUNNING,
-      exitLabel: subtitle || "Running",
+      exitLabel:
+        subtitle || (status === STEP_STATUS.PENDING ? "Pending" : "Running"),
     };
   }
   if (status === STEP_STATUS.COMPLETED) {
@@ -1890,6 +1891,43 @@ function resolveLoopExitStatus(
     return { exitStatus: LOOP_EXIT_STATUS.FAILED, exitLabel: "Failed" };
   }
   return { exitStatus: LOOP_EXIT_STATUS.RUNNING, exitLabel: "Running" };
+}
+
+function parseLoopStepAttemptOrder(
+  stepKey: string | null | undefined,
+  groupKey: string,
+): number {
+  const key = typeof stepKey === "string" ? stepKey.trim() : "";
+  if (!key.startsWith(STEP_LOOP_GROUP_PREFIX)) return 0;
+  const rest = key.slice(STEP_LOOP_GROUP_PREFIX.length);
+  if (rest === groupKey) return 1;
+  const prefix = `${groupKey}_`;
+  if (rest.startsWith(prefix)) {
+    const num = Number(rest.slice(prefix.length));
+    if (Number.isInteger(num) && num >= 2) return num;
+  }
+  return 1;
+}
+
+function selectLatestLoopStep(
+  matchingLoopSteps: TimelineStepLike[],
+  groupKey: string,
+): TimelineStepLike | null {
+  if (matchingLoopSteps.length === 0) return null;
+  let latest = matchingLoopSteps[0];
+  let latestOrder = parseLoopStepAttemptOrder(latest.step_key, groupKey);
+  for (let i = 1; i < matchingLoopSteps.length; i += 1) {
+    const candidate = matchingLoopSteps[i];
+    const candidateOrder = parseLoopStepAttemptOrder(
+      candidate.step_key,
+      groupKey,
+    );
+    if (candidateOrder >= latestOrder) {
+      latest = candidate;
+      latestOrder = candidateOrder;
+    }
+  }
+  return latest;
 }
 
 function buildLoopGroupRuns({
@@ -1945,7 +1983,10 @@ function buildLoopGroupRuns({
       continue;
     }
 
-    const primaryLoopStep = matchingLoopSteps[0] ?? null;
+    const primaryLoopStep = selectLatestLoopStep(
+      matchingLoopSteps,
+      group.group_key,
+    );
     const containerId =
       (typeof primaryLoopStep?.step_key === "string" &&
       primaryLoopStep.step_key.trim()
@@ -2684,11 +2725,16 @@ export function deriveTimelineModel({
 
     const hasUnhandledRunFailure = unifiedWorkflow.nodeRuns.some((r) => {
       if (!isRetryableFailureStatus(r.step.status)) return false;
-      if (r.step.status === STEP_STATUS.INTERRUPTED) return true;
       if (r.loopContainerId) {
         const lg = loopGroupById.get(r.loopContainerId);
-        if (lg?.exitStatus === LOOP_EXIT_STATUS.EXITED) return false;
+        if (
+          lg?.exitStatus === LOOP_EXIT_STATUS.EXITED ||
+          lg?.exitStatus === LOOP_EXIT_STATUS.RUNNING
+        ) {
+          return false;
+        }
       }
+      if (r.step.status === STEP_STATUS.INTERRUPTED) return true;
       return !failedTransitionsBySource.has(r.id);
     });
     const hasLoopFailure = unifiedWorkflow.loopGroups.some(
@@ -2754,7 +2800,7 @@ export function deriveTimelineModel({
 }
 
 /**
- * Checks whether a step key belongs to a workflow or PR-event step that can be retried from the timeline.
+ * Checks whether a step key belongs to a workflow, loop-group, or PR-event step that can be retried from the timeline.
  */
 export function isRetryableWorkflowStepKey(
   stepKey: string | null | undefined,
@@ -2762,6 +2808,8 @@ export function isRetryableWorkflowStepKey(
   return Boolean(
     typeof stepKey === "string" &&
     (stepKey.startsWith("workflow_step_") ||
+      (stepKey.startsWith(STEP_LOOP_GROUP_PREFIX) &&
+        stepKey.length > STEP_LOOP_GROUP_PREFIX.length) ||
       REVIEW_STEP_KEY_RE.test(stepKey) ||
       CONFLICT_STEP_KEY_RE.test(stepKey) ||
       MERGED_STEP_KEY_RE.test(stepKey) ||

@@ -1306,4 +1306,201 @@ describe("TaskTimeline", () => {
       styleEl.remove();
     }
   });
+
+  it("shows loop group retry button for failed, limit_expired, and interrupted statuses, disables when rerunning, hides otherwise, and invokes onRetryWorkflow without propagating", async () => {
+    const graphStep = {
+      step_key: "workflow_graph",
+      step_type: "workflow_graph",
+      title: "Workflow Graph",
+      status: "completed",
+      config_json: JSON.stringify({
+        graph: {
+          nodes: [
+            { node_key: "start", node_type: "start" },
+            {
+              node_key: "test",
+              node_type: "script",
+              label: "Cargo test",
+              loop_group_key: "fix_loop",
+            },
+            {
+              node_key: "fix",
+              node_type: "ai_agent",
+              label: "Fix test",
+              loop_group_key: "fix_loop",
+            },
+            { node_key: "end_ok", node_type: "end", label: "Done" },
+          ],
+          edges: [
+            {
+              source_node_key: "start",
+              event: "completed",
+              target_node_key: "test",
+            },
+            {
+              source_node_key: "test",
+              event: "failed",
+              target_node_key: "fix",
+            },
+            {
+              source_node_key: "fix",
+              event: "completed",
+              target_node_key: "test",
+            },
+            {
+              source_node_key: "test",
+              event: "completed",
+              target_node_key: "end_ok",
+            },
+          ],
+          loop_groups: [
+            {
+              group_key: "fix_loop",
+              label: "Fix Loop",
+              iteration_limit: 2,
+              entry_node_key: "test",
+            },
+          ],
+        },
+        node_step_keys: { test: "workflow_step_1" },
+        step_node_keys: { workflow_step_1: "test" },
+      }),
+    };
+
+    const innerStep = {
+      step_key: "workflow_step_1",
+      step_type: "script",
+      title: "Cargo test",
+      status: "failed",
+    };
+
+    const makeStepsForLoop = (loopStep?: Record<string, unknown>) =>
+      loopStep ? [graphStep, loopStep, innerStep] : [graphStep, innerStep];
+
+    const onSelectStep = vi.fn();
+    const onRetryWorkflow = vi.fn();
+
+    const { container, rerender } = render(TaskTimeline, {
+      props: {
+        task: makeTask(),
+        steps: makeStepsForLoop({
+          step_key: "loop_group_fix_loop",
+          step_type: "loop_group",
+          title: "Fix Loop",
+          status: "failed",
+          subtitle: "Failed at iteration 1 of 2",
+        }),
+        rerunningSetup: false,
+        onSelectStep,
+        onRetryWorkflow,
+      },
+    });
+
+    const getRetryBtn = () =>
+      container.querySelector(
+        '[data-testid="loop-group-retry-button"]',
+      ) as HTMLButtonElement | null;
+
+    // Visible and enabled for failed status
+    const failedBtn = getRetryBtn();
+    expect(failedBtn).toBeTruthy();
+    expect(failedBtn?.disabled).toBe(false);
+
+    // Click and keyboard propagation must not bubble to header's onSelectStep
+    await fireEvent.keyDown(failedBtn!, { key: "Enter" });
+    expect(onSelectStep).not.toHaveBeenCalled();
+
+    await fireEvent.click(failedBtn!);
+    expect(onRetryWorkflow).toHaveBeenCalledTimes(1);
+    expect(onRetryWorkflow).toHaveBeenCalledWith("loop_group_fix_loop");
+    expect(onSelectStep).not.toHaveBeenCalled();
+
+    // Disabled while rerunningSetup is true
+    await rerender({
+      task: makeTask(),
+      steps: makeStepsForLoop({
+        step_key: "loop_group_fix_loop",
+        step_type: "loop_group",
+        title: "Fix Loop",
+        status: "failed",
+        subtitle: "Iteration limit (2) expired",
+      }),
+      rerunningSetup: true,
+      onSelectStep,
+      onRetryWorkflow,
+    });
+    expect(getRetryBtn()?.disabled).toBe(true);
+
+    // Visible for interrupted status
+    await rerender({
+      task: makeTask(),
+      steps: makeStepsForLoop({
+        step_key: "loop_group_fix_loop_2",
+        step_type: "loop_group",
+        title: "Fix Loop",
+        status: "interrupted",
+        subtitle: "Interrupted",
+      }),
+      rerunningSetup: false,
+      onSelectStep,
+      onRetryWorkflow,
+    });
+    const interruptedBtn = getRetryBtn();
+    expect(interruptedBtn).toBeTruthy();
+    await fireEvent.click(interruptedBtn!);
+    expect(onRetryWorkflow).toHaveBeenCalledWith("loop_group_fix_loop_2");
+
+    // Hidden when onRetryWorkflow is omitted
+    await rerender({
+      task: makeTask(),
+      steps: makeStepsForLoop({
+        step_key: "loop_group_fix_loop",
+        step_type: "loop_group",
+        title: "Fix Loop",
+        status: "failed",
+      }),
+      onSelectStep,
+      onRetryWorkflow: undefined,
+    });
+    expect(getRetryBtn()).toBeNull();
+
+    // Hidden when exitStatus is running
+    await rerender({
+      task: makeTask(),
+      steps: makeStepsForLoop({
+        step_key: "loop_group_fix_loop",
+        step_type: "loop_group",
+        title: "Fix Loop",
+        status: "in_progress",
+        subtitle: "Iteration 1 of 2",
+      }),
+      onSelectStep,
+      onRetryWorkflow,
+    });
+    expect(getRetryBtn()).toBeNull();
+
+    // Hidden when exitStatus is exited
+    await rerender({
+      task: makeTask(),
+      steps: makeStepsForLoop({
+        step_key: "loop_group_fix_loop",
+        step_type: "loop_group",
+        title: "Fix Loop",
+        status: "completed",
+        subtitle: "Exited at iteration 1 of 2",
+      }),
+      onSelectStep,
+      onRetryWorkflow,
+    });
+    expect(getRetryBtn()).toBeNull();
+
+    // Hidden when loopStep is missing
+    await rerender({
+      task: makeTask(),
+      steps: makeStepsForLoop(undefined),
+      onSelectStep,
+      onRetryWorkflow,
+    });
+    expect(getRetryBtn()).toBeNull();
+  });
 });

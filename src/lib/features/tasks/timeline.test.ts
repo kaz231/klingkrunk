@@ -255,7 +255,9 @@ describe("timeline", () => {
     expect(isRetryableWorkflowStepKey("merged_4_step_1")).toBe(true);
     expect(isRetryableWorkflowStepKey("action_failure_5_step_1")).toBe(true);
     expect(isRetryableWorkflowStepKey("worktree_created")).toBe(false);
-    expect(isRetryableWorkflowStepKey("loop_group_fix_loop")).toBe(false);
+    expect(isRetryableWorkflowStepKey("loop_group_fix_loop")).toBe(true);
+    expect(isRetryableWorkflowStepKey("loop_group_fix_loop_2")).toBe(true);
+    expect(isRetryableWorkflowStepKey("loop_group_")).toBe(false);
     expect(isRetryableWorkflowStepKey(null)).toBe(false);
 
     expect(formatSkillsTooltip([])).toBe("");
@@ -1210,6 +1212,84 @@ describe("timeline", () => {
       LOOP_EXIT_STATUS.LIMIT_EXPIRED,
     );
     expect(expired.unifiedWorkflow?.reachedEndNodes).toEqual([]);
+
+    // Retried loop group (loop_group_fix_loop_2) uses latest status (pending/running -> exited)
+    const retriedInProgress = deriveTimelineModel({
+      steps: [
+        graphStep,
+        {
+          step_key: "loop_group_fix_loop",
+          step_type: STEP_TYPE_LOOP_GROUP,
+          title: "Fix Loop",
+          status: "failed",
+          subtitle: "Iteration limit (2) expired",
+          started_at: "2026-12-20T10:00:00Z",
+          completed_at: "2026-12-20T10:01:00Z",
+        },
+        steps[2],
+        {
+          ...steps[3],
+          status: "failed",
+        },
+        {
+          step_key: "loop_group_fix_loop_2",
+          step_type: STEP_TYPE_LOOP_GROUP,
+          title: "Fix Loop",
+          status: "pending",
+          subtitle: "Iteration 1 of 3",
+        },
+      ],
+    });
+    expect(retriedInProgress.isWorkflowInProgress).toBe(true);
+    expect(retriedInProgress.hasWorkflowFailed).toBe(false);
+    expect(
+      retriedInProgress.unifiedWorkflow?.loopGroups[0].loopStep?.step_key,
+    ).toBe("loop_group_fix_loop_2");
+    expect(retriedInProgress.unifiedWorkflow?.loopGroups[0].exitStatus).toBe(
+      LOOP_EXIT_STATUS.RUNNING,
+    );
+
+    // Out-of-order array still picks the latest attempt suffix and clears failure once exited
+    const retriedCompleted = deriveTimelineModel({
+      steps: [
+        graphStep,
+        {
+          step_key: "loop_group_fix_loop_2",
+          step_type: STEP_TYPE_LOOP_GROUP,
+          title: "Fix Loop",
+          status: "completed",
+          subtitle: "Exited at iteration 1 of 3",
+          started_at: "2026-12-20T10:02:00Z",
+          completed_at: "2026-12-20T10:02:30Z",
+        },
+        {
+          step_key: "loop_group_fix_loop",
+          step_type: STEP_TYPE_LOOP_GROUP,
+          title: "Fix Loop",
+          status: "interrupted",
+          subtitle: "Interrupted",
+          started_at: "2026-12-20T10:00:00Z",
+          completed_at: "2026-12-20T10:01:00Z",
+        },
+        {
+          ...steps[2],
+          status: "interrupted",
+        },
+        steps[4],
+        steps[5],
+      ],
+    });
+    expect(retriedCompleted.isWorkflowInProgress).toBe(false);
+    expect(retriedCompleted.hasWorkflowFailed).toBe(false);
+    expect(
+      retriedCompleted.unifiedWorkflow?.loopGroups[0].loopStep?.step_key,
+    ).toBe("loop_group_fix_loop_2");
+    expect(retriedCompleted.unifiedWorkflow?.loopGroups[0].exitStatus).toBe(
+      LOOP_EXIT_STATUS.EXITED,
+    );
+    expect(
+      retriedCompleted.unifiedWorkflow?.reachedEndNodes.map((e) => e.nodeKey),
+    ).toEqual(["end_ok"]);
   });
 
   it("derives unified PR lifecycle event transitions and multi-branch PR event runs", () => {

@@ -8,7 +8,7 @@ use super::git_step::run_commit_push_step;
 use super::github_step::run_github_mcp_step;
 use super::graph::{
     PersistedWorkflowGraph, PrEventRenderContext, find_task_pr_event_handler,
-    load_persisted_workflow_graph,
+    load_persisted_workflow_graph, prepare_loop_group_retry_step, resolve_loop_group_for_step_key,
 };
 use super::issue_update_step::{
     PreparedIssueUpdateRetry, resolve_standalone_reference_status, run_issue_update_sidekick,
@@ -35,11 +35,11 @@ use super::slack_step::{
 };
 use super::{
     ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_ACTION_FAILURE_PREFIX,
-    STEP_CONFLICT_PREFIX, STEP_FAILURE_PREFIX, STEP_MERGED_PREFIX, STEP_PROJECT_SETUP,
-    STEP_READY_FOR_REVIEW_PREFIX, STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX, TaskStepLogEvent,
-    TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo,
-    action_failure_step_key, conflict_step_key, failure_entry_step_key, failure_sub_step_key,
-    merged_step_key, review_step_key,
+    STEP_CONFLICT_PREFIX, STEP_FAILURE_PREFIX, STEP_LOOP_GROUP_PREFIX, STEP_MERGED_PREFIX,
+    STEP_PROJECT_SETUP, STEP_READY_FOR_REVIEW_PREFIX, STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX,
+    TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge,
+    WorkflowRepo, action_failure_step_key, conflict_step_key, failure_entry_step_key,
+    failure_sub_step_key, merged_step_key, review_step_key,
 };
 use crate::domains::workflows as workflow_spec;
 use crate::domains::{git, projects, tasks, telemetry};
@@ -2512,6 +2512,34 @@ impl WorkflowRunner {
 
         if !is_branch_retry && let Some(persisted) = load_persisted_workflow_graph(&existing_steps)
         {
+            if let Some(ref key) = from_step_key
+                && key.starts_with(STEP_LOOP_GROUP_PREFIX)
+            {
+                let group = resolve_loop_group_for_step_key(&persisted.graph, key)
+                    .ok_or_else(|| format!("Workflow loop group '{key}' not found for retry"))?
+                    .clone();
+                let loop_step =
+                    prepare_loop_group_retry_step(self, task_id, &existing_steps, &group)?;
+                let loop_step_key = loop_step.step_key.clone();
+                let runner = self.clone();
+                let sleep_guard = self.acquire_sleep_guard();
+                std::thread::spawn(move || {
+                    let _sleep_guard = sleep_guard;
+                    let summary = runner.execute_workflow_graph_loop_retry(
+                        task_id,
+                        &worktree_path,
+                        persisted,
+                        &group.group_key,
+                        &group.entry_node_key,
+                        loop_step_key,
+                    );
+                    runner
+                        .events
+                        .on_workflow_sequence_finished(task_id, summary.succeeded);
+                });
+                return Ok(vec![loop_step]);
+            }
+
             let target_step = if let Some(ref key) = from_step_key {
                 existing_steps.iter().find(|s| &s.step_key == key)
             } else {
@@ -8437,5 +8465,164 @@ mod tests {
             )
             .unwrap();
         assert!(!dup);
+    }
+
+    #[test]
+    fn retry_workflow_steps_restarts_failed_loop_group_from_iteration_one_and_continues_downstream()
+    {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let work_dir = tmp.path().join("retry-loop-work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, work_dir.to_str().unwrap()).id
+        };
+
+        let gate_file = work_dir.join("allow_pass.flag");
+        let after_file = work_dir.join("after_loop.txt");
+        let attempts_file = work_dir.join("attempts.txt");
+
+        let mut test_node = workflow_spec::WorkflowNodeInput::script(
+            "test",
+            Some("Run Tests"),
+            format!(
+                "echo try >> '{}'; if [ ! -f '{}' ]; then exit 1; fi",
+                attempts_file.display(),
+                gate_file.display()
+            ),
+        );
+        test_node.loop_group_key = Some("fix_loop".to_string());
+        let mut fix_node =
+            workflow_spec::WorkflowNodeInput::script("fix", Some("Auto Fix"), "echo attempted_fix");
+        fix_node.loop_group_key = Some("fix_loop".to_string());
+
+        let graph = workflow_spec::WorkflowGraphInput {
+            nodes: vec![
+                workflow_spec::WorkflowNodeInput::start("start"),
+                test_node,
+                fix_node,
+                workflow_spec::WorkflowNodeInput::script(
+                    "after_loop",
+                    Some("Deploy"),
+                    format!("echo deployed > '{}'", after_file.display()),
+                ),
+                workflow_spec::WorkflowNodeInput::end("end_ok", Some("Done")),
+            ],
+            edges: vec![
+                workflow_spec::WorkflowEdgeInput::new(
+                    "start",
+                    workflow_spec::WorkflowNodeEvent::Completed,
+                    "test",
+                ),
+                workflow_spec::WorkflowEdgeInput::new(
+                    "test",
+                    workflow_spec::WorkflowNodeEvent::Failed,
+                    "fix",
+                ),
+                workflow_spec::WorkflowEdgeInput::new(
+                    "fix",
+                    workflow_spec::WorkflowNodeEvent::Completed,
+                    "test",
+                ),
+                workflow_spec::WorkflowEdgeInput::new(
+                    "test",
+                    workflow_spec::WorkflowNodeEvent::Completed,
+                    "after_loop",
+                ),
+                workflow_spec::WorkflowEdgeInput::new(
+                    "after_loop",
+                    workflow_spec::WorkflowNodeEvent::Completed,
+                    "end_ok",
+                ),
+            ],
+            loop_groups: vec![workflow_spec::WorkflowLoopGroupInput {
+                group_key: "fix_loop".to_string(),
+                label: Some("Fix Loop".to_string()),
+                iteration_limit: 2,
+                entry_node_key: "test".to_string(),
+            }],
+        };
+
+        let summary = h
+            .runner
+            .execute_workflow_graph(task_id, work_dir.to_str().unwrap(), &graph)
+            .unwrap();
+        assert!(!summary.succeeded);
+        assert!(!after_file.exists());
+        assert_eq!(
+            std::fs::read_to_string(&attempts_file)
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+
+        // Unknown loop group key is rejected.
+        let unknown_err = h
+            .runner
+            .retry_workflow_steps(
+                task_id,
+                work_dir.to_str().unwrap().to_string(),
+                Some("loop_group_unknown".to_string()),
+            )
+            .unwrap_err();
+        assert!(unknown_err.contains("loop_group_unknown"));
+
+        // Fix the underlying issue manually, then retry the failed loop group.
+        std::fs::write(&gate_file, "ok").unwrap();
+        let retried = h
+            .runner
+            .retry_workflow_steps(
+                task_id,
+                work_dir.to_str().unwrap().to_string(),
+                Some("loop_group_fix_loop".to_string()),
+            )
+            .unwrap();
+        assert_eq!(retried.len(), 1);
+        assert_eq!(retried[0].step_key, "loop_group_fix_loop_2");
+        assert_eq!(retried[0].step_type, "loop_group");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let done = {
+                let conn = h.conn.lock().unwrap();
+                let loop_2 = tasks::get_task_step(&conn, task_id, "loop_group_fix_loop_2").unwrap();
+                let after = tasks::get_task_step(&conn, task_id, "workflow_step_6").unwrap();
+                loop_2.as_ref().is_some_and(|s| s.status == "completed")
+                    && after.as_ref().is_some_and(|s| s.status == "completed")
+            };
+            if done {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for retried loop group and downstream step to complete"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        let conn = h.conn.lock().unwrap();
+        let retried_loop = tasks::get_task_step(&conn, task_id, "loop_group_fix_loop_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(retried_loop.status, "completed");
+        assert_eq!(
+            retried_loop.subtitle.as_deref(),
+            Some("Exited at iteration 1 of 2")
+        );
+        assert!(
+            retried_loop
+                .logs
+                .contains("[Iteration 1/2] Entering 'test'")
+        );
+
+        let after_step = tasks::get_task_step(&conn, task_id, "workflow_step_6")
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_step.title, "Deploy");
+        assert_eq!(after_step.status, "completed");
+        assert!(after_file.exists());
     }
 }

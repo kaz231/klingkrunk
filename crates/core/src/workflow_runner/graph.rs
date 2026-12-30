@@ -150,6 +150,85 @@ fn next_step_index_for_prefix(steps: &[tasks::TaskStep], prefix: &str) -> usize 
         + 1
 }
 
+fn format_loop_group_step_key(group_key: &str, count: usize) -> String {
+    if count <= 1 {
+        format!("{STEP_LOOP_GROUP_PREFIX}{group_key}")
+    } else {
+        format!("{STEP_LOOP_GROUP_PREFIX}{group_key}_{count}")
+    }
+}
+
+fn loop_group_label(group: &workflow_spec::WorkflowLoopGroupInput) -> String {
+    group
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&group.group_key)
+        .to_string()
+}
+
+/// Resolves the loop group definition matching a `loop_group_*` step key.
+pub(crate) fn resolve_loop_group_for_step_key<'a>(
+    graph: &'a workflow_spec::WorkflowGraphInput,
+    step_key: &str,
+) -> Option<&'a workflow_spec::WorkflowLoopGroupInput> {
+    let rest = step_key.strip_prefix(STEP_LOOP_GROUP_PREFIX)?;
+    if rest.is_empty() {
+        return None;
+    }
+    if let Some(group) = graph.loop_groups.iter().find(|g| g.group_key == rest) {
+        return Some(group);
+    }
+    if let Some((base, num)) = rest.rsplit_once('_')
+        && num.parse::<usize>().is_ok()
+    {
+        return graph.loop_groups.iter().find(|g| g.group_key == base);
+    }
+    None
+}
+
+/// Allocates and persists the initial `in_progress` (or `pending` if limit is 0) step row
+/// for retrying a loop group from iteration 1.
+pub(crate) fn prepare_loop_group_retry_step(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    existing_steps: &[tasks::TaskStep],
+    group: &workflow_spec::WorkflowLoopGroupInput,
+) -> Result<tasks::TaskStep, String> {
+    let counts = existing_loop_group_counts(existing_steps);
+    let next_count = counts.get(&group.group_key).copied().unwrap_or(0) + 1;
+    let step_key = format_loop_group_step_key(&group.group_key, next_count);
+    let title = loop_group_label(group);
+    let limit = u32::try_from(group.iteration_limit.max(0)).unwrap_or(u32::MAX);
+    let (status, subtitle, started_now) = if limit == 0 {
+        (tasks::STEP_STATUS_PENDING, String::new(), false)
+    } else {
+        (
+            tasks::STEP_STATUS_IN_PROGRESS,
+            format!("Iteration 1 of {limit}"),
+            true,
+        )
+    };
+    let discard = [step_key.clone()];
+    let step = runner.discard_steps(task_id, Some(&discard), || {
+        runner.repo.upsert_task_step_with_config(
+            task_id,
+            &step_key,
+            STEP_TYPE_LOOP_GROUP,
+            &title,
+            status,
+            (!subtitle.is_empty()).then_some(subtitle.as_str()),
+            "",
+            None,
+            started_now,
+            false,
+        )
+    })?;
+    runner.emit_step_updated(task_id, step.clone());
+    Ok(step)
+}
+
 fn existing_loop_group_counts(steps: &[tasks::TaskStep]) -> HashMap<String, usize> {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for step in steps {
@@ -341,6 +420,7 @@ struct GraphRunContext<'a> {
     step_prefix: String,
     next_step_index: usize,
     initial_override_step_key: Option<String>,
+    initial_override_loop_step: Option<(String, String)>,
     loop_counts: HashMap<String, usize>,
     render_ctx: &'a PrEventRenderContext,
     summary: WorkflowGraphRunSummary,
@@ -359,6 +439,7 @@ impl<'a> GraphRunContext<'a> {
         step_prefix: String,
         next_step_index: usize,
         initial_override_step_key: Option<String>,
+        initial_override_loop_step: Option<(String, String)>,
         loop_counts: HashMap<String, usize>,
         render_ctx: &'a PrEventRenderContext,
     ) -> Self {
@@ -393,6 +474,7 @@ impl<'a> GraphRunContext<'a> {
             step_prefix,
             next_step_index,
             initial_override_step_key,
+            initial_override_loop_step,
             loop_counts,
             render_ctx,
             summary: WorkflowGraphRunSummary::default(),
@@ -409,13 +491,15 @@ impl<'a> GraphRunContext<'a> {
     }
 
     fn allocate_loop_step_key(&mut self, group_key: &str) -> String {
+        if let Some((ref override_group, _)) = self.initial_override_loop_step
+            && override_group == group_key
+            && let Some((_, override_step_key)) = self.initial_override_loop_step.take()
+        {
+            return override_step_key;
+        }
         let entry = self.loop_counts.entry(group_key.to_string()).or_insert(0);
         *entry += 1;
-        if *entry == 1 {
-            format!("{STEP_LOOP_GROUP_PREFIX}{group_key}")
-        } else {
-            format!("{STEP_LOOP_GROUP_PREFIX}{group_key}_{}", *entry)
-        }
+        format_loop_group_step_key(group_key, *entry)
     }
 
     fn record_event(
@@ -653,13 +737,7 @@ impl<'a> GraphRunContext<'a> {
         let Some(group) = self.loop_groups_by_key.get(group_key).copied() else {
             return false;
         };
-        let group_label = group
-            .label
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(group_key)
-            .to_string();
+        let group_label = loop_group_label(group);
         let entry_node_key = group.entry_node_key.clone();
         let limit = u32::try_from(group.iteration_limit.max(0)).unwrap_or(u32::MAX);
         let loop_step_key = self.allocate_loop_step_key(group_key);
@@ -917,6 +995,44 @@ impl WorkflowRunner {
         start_node_override: Option<&str>,
         initial_override_step_key: Option<String>,
     ) -> WorkflowGraphRunSummary {
+        self.execute_workflow_graph_with_overrides(
+            task_id,
+            worktree_path,
+            persisted,
+            start_node_override,
+            initial_override_step_key,
+            None,
+        )
+    }
+
+    pub(crate) fn execute_workflow_graph_loop_retry(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        persisted: PersistedWorkflowGraph,
+        group_key: &str,
+        entry_node_key: &str,
+        loop_step_key: String,
+    ) -> WorkflowGraphRunSummary {
+        self.execute_workflow_graph_with_overrides(
+            task_id,
+            worktree_path,
+            persisted,
+            Some(entry_node_key),
+            None,
+            Some((group_key.to_string(), loop_step_key)),
+        )
+    }
+
+    fn execute_workflow_graph_with_overrides(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        persisted: PersistedWorkflowGraph,
+        start_node_override: Option<&str>,
+        initial_override_step_key: Option<String>,
+        initial_override_loop_step: Option<(String, String)>,
+    ) -> WorkflowGraphRunSummary {
         let recorded_base_commit = self
             .repo
             .get_earliest_task_base_commit(task_id)
@@ -943,6 +1059,7 @@ impl WorkflowRunner {
             STEP_WORKFLOW_PREFIX.to_string(),
             next_step_index,
             initial_override_step_key,
+            initial_override_loop_step,
             loop_counts,
             &render_ctx,
         );
@@ -986,6 +1103,7 @@ impl WorkflowRunner {
             false,
             params.step_prefix.to_string(),
             next_step_index,
+            None,
             None,
             loop_counts,
             params.render_ctx,

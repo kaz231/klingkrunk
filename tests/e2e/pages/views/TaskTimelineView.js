@@ -109,6 +109,10 @@ export class TaskTimelineView {
     return this.loopGroup(index).getByTestId("loop-group-exit-status");
   }
 
+  loopGroupRetryButton(index = 0) {
+    return this.loopGroup(index).getByTestId("loop-group-retry-button");
+  }
+
   endNode(nodeKey) {
     return this.main.locator(
       `[data-testid="timeline-end-node"][data-node-key="${nodeKey}"]`,
