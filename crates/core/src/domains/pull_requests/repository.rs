@@ -9,6 +9,7 @@ pub struct PrStatusRecord {
     pub merged: bool,
     pub draft: bool,
     pub mergeable: Option<bool>,
+    pub mergeable_state: Option<String>,
     pub head_sha: Option<String>,
     pub review_status: Option<String>,
     pub ci_status: Option<String>,
@@ -40,7 +41,7 @@ fn map_pr_status_row(
     offset: usize,
 ) -> Result<PrStatusRecord, rusqlite::Error> {
     let mergeable_int: Option<i64> = row.get(offset + 5)?;
-    let reviewers_raw: Option<String> = row.get(offset + 9)?;
+    let reviewers_raw: Option<String> = row.get(offset + 10)?;
     Ok(PrStatusRecord {
         task_id: row.get(offset)?,
         pr_url: row.get(offset + 1)?,
@@ -48,17 +49,18 @@ fn map_pr_status_row(
         merged: row.get::<_, i64>(offset + 3)? != 0,
         draft: row.get::<_, i64>(offset + 4)? != 0,
         mergeable: mergeable_int.map(|v| v != 0),
-        head_sha: row.get(offset + 6)?,
-        review_status: row.get(offset + 7)?,
-        ci_status: row.get(offset + 8)?,
+        mergeable_state: row.get(offset + 6)?,
+        head_sha: row.get(offset + 7)?,
+        review_status: row.get(offset + 8)?,
+        ci_status: row.get(offset + 9)?,
         requested_reviewers: parse_reviewers_json(reviewers_raw),
-        pr_etag: row.get(offset + 10)?,
-        pr_last_modified: row.get(offset + 11)?,
-        checks_etag: row.get(offset + 12)?,
-        github_updated_at: row.get(offset + 13)?,
-        last_checked_at: row.get(offset + 14)?,
-        last_error: row.get(offset + 15)?,
-        updated_at: row.get(offset + 16)?,
+        pr_etag: row.get(offset + 11)?,
+        pr_last_modified: row.get(offset + 12)?,
+        checks_etag: row.get(offset + 13)?,
+        github_updated_at: row.get(offset + 14)?,
+        last_checked_at: row.get(offset + 15)?,
+        last_error: row.get(offset + 16)?,
+        updated_at: row.get(offset + 17)?,
     })
 }
 
@@ -67,7 +69,7 @@ pub fn list_tracked_open_prs(conn: &Connection) -> Result<Vec<TrackedPrTarget>, 
     let mut stmt = conn.prepare(
         "SELECT t.id, t.project_id, t.pr_url,
                 c.task_id, c.pr_url, c.pr_state, c.merged, c.draft, c.mergeable,
-                c.head_sha, c.review_status, c.ci_status, c.requested_reviewers_json,
+                c.mergeable_state, c.head_sha, c.review_status, c.ci_status, c.requested_reviewers_json,
                 c.pr_etag, c.pr_last_modified, c.checks_etag, c.github_updated_at,
                 c.last_checked_at, c.last_error, c.updated_at
          FROM tasks t
@@ -113,15 +115,15 @@ pub fn upsert_pr_status_cache(
 
     conn.execute(
         "INSERT INTO pr_status_cache (
-            task_id, pr_url, pr_state, merged, draft, mergeable, head_sha,
+            task_id, pr_url, pr_state, merged, draft, mergeable, mergeable_state, head_sha,
             review_status, ci_status, requested_reviewers_json,
             pr_etag, pr_last_modified, checks_etag, github_updated_at,
             last_checked_at, last_error, updated_at
          ) VALUES (
-            ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-            ?8, ?9, ?10,
-            ?11, ?12, ?13, ?14,
-            strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?15, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+            ?9, ?10, ?11,
+            ?12, ?13, ?14, ?15,
+            strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?16, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
          )
          ON CONFLICT(task_id) DO UPDATE SET
             pr_url = excluded.pr_url,
@@ -129,6 +131,7 @@ pub fn upsert_pr_status_cache(
             merged = excluded.merged,
             draft = excluded.draft,
             mergeable = excluded.mergeable,
+            mergeable_state = excluded.mergeable_state,
             head_sha = excluded.head_sha,
             review_status = excluded.review_status,
             ci_status = excluded.ci_status,
@@ -147,6 +150,7 @@ pub fn upsert_pr_status_cache(
             if record.merged { 1i64 } else { 0i64 },
             if record.draft { 1i64 } else { 0i64 },
             mergeable_int,
+            record.mergeable_state,
             record.head_sha,
             record.review_status,
             record.ci_status,
@@ -171,7 +175,7 @@ pub fn get_pr_status(
 ) -> Result<Option<PrStatusRecord>, rusqlite::Error> {
     conn.query_row(
         "SELECT task_id, pr_url, pr_state, merged, draft, mergeable,
-                head_sha, review_status, ci_status, requested_reviewers_json,
+                mergeable_state, head_sha, review_status, ci_status, requested_reviewers_json,
                 pr_etag, pr_last_modified, checks_etag, github_updated_at,
                 last_checked_at, last_error, updated_at
          FROM pr_status_cache
@@ -185,7 +189,7 @@ pub fn get_pr_status(
 pub fn list_pr_statuses(conn: &Connection) -> Result<Vec<PrStatusRecord>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT task_id, pr_url, pr_state, merged, draft, mergeable,
-                head_sha, review_status, ci_status, requested_reviewers_json,
+                mergeable_state, head_sha, review_status, ci_status, requested_reviewers_json,
                 pr_etag, pr_last_modified, checks_etag, github_updated_at,
                 last_checked_at, last_error, updated_at
          FROM pr_status_cache
@@ -210,6 +214,7 @@ mod tests {
             merged,
             draft: false,
             mergeable: Some(true),
+            mergeable_state: Some("clean".to_string()),
             head_sha: Some("sha1".to_string()),
             review_status: Some("approved".to_string()),
             ci_status: Some("success".to_string()),
@@ -350,6 +355,7 @@ mod tests {
             &conn,
             &PrStatusRecord {
                 mergeable: Some(false),
+                mergeable_state: Some("dirty".to_string()),
                 requested_reviewers: vec!["alice".to_string()],
                 pr_etag: Some("\"etag-1\"".to_string()),
                 last_error: Some("temp".to_string()),
@@ -367,6 +373,7 @@ mod tests {
             &conn,
             &PrStatusRecord {
                 mergeable: None,
+                mergeable_state: Some("unknown".to_string()),
                 requested_reviewers: vec!["bob".to_string(), "carol".to_string()],
                 pr_etag: Some("\"etag-2\"".to_string()),
                 last_error: None,
@@ -378,6 +385,7 @@ mod tests {
         assert_eq!(updated.pr_state, "merged");
         assert!(updated.merged);
         assert_eq!(updated.mergeable, None);
+        assert_eq!(updated.mergeable_state.as_deref(), Some("unknown"));
         assert_eq!(
             updated.requested_reviewers,
             vec!["bob".to_string(), "carol".to_string()]

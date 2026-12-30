@@ -75,6 +75,8 @@ export interface PrPollerMergePayload extends PrStatePollerPayloadLike {
   task_id?: number;
   pr_url?: string | null;
   pr_number?: number | null;
+  mergeable?: boolean | null;
+  mergeable_state?: string | null;
   review_status?: string | null;
   approvals_count?: number | null;
   changes_requested_count?: number | null;
@@ -85,6 +87,100 @@ export interface PrPollerMergePayload extends PrStatePollerPayloadLike {
   review_threads_count?: number | null;
   last_error?: string | null;
   details?: PullRequestDetails | null;
+}
+
+const PASSING_OR_NONE_CHECK_VALUES = new Set(["success", "passed", "none"]);
+
+function isCheckStatusCompleteAndPassing(
+  value: string | null | undefined,
+): boolean {
+  return (
+    typeof value === "string" &&
+    PASSING_OR_NONE_CHECK_VALUES.has(value.trim().toLowerCase())
+  );
+}
+
+/**
+ * Evaluates whether a PR poller status payload represents a merge-ready pull request.
+ * Requires open non-draft state, no conflicts, `mergeable_state == "clean"`,
+ * complete non-failing checks, and no requested changes.
+ */
+export function isPrReadyForMerge(
+  payload: PrPollerMergePayload | null | undefined,
+  details: PullRequestDetails | null | undefined = null,
+): boolean {
+  if (!payload) return false;
+  if (payload.merged || payload.draft) return false;
+  if (payload.pr_state?.trim().toLowerCase() !== PR_STATE.OPEN) return false;
+  if (payload.mergeable === false) return false;
+  if (payload.mergeable_state?.trim().toLowerCase() !== "clean") return false;
+
+  const effectiveDetails = details ?? payload.details ?? null;
+  if (
+    effectiveDetails &&
+    effectiveDetails.state.trim().toLowerCase() !== PR_STATE.OPEN
+  ) {
+    return false;
+  }
+
+  const checkCandidates = [
+    payload.checks_status,
+    payload.ci_status,
+    effectiveDetails?.checks_status,
+  ].filter((v): v is string => v != null);
+
+  if (
+    checkCandidates.length === 0 ||
+    !checkCandidates.every((v) => isCheckStatusCompleteAndPassing(v))
+  ) {
+    return false;
+  }
+
+  const reviewValues = [
+    payload.review_status,
+    effectiveDetails?.review_status,
+  ].filter((v): v is string => v != null);
+  if (
+    reviewValues.some(
+      (v) => v.trim().toLowerCase() === PR_REVIEW_STATUS.CHANGES_REQUESTED,
+    )
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+export interface MergeReadyTaskCandidate {
+  id: number;
+  pr_url?: string | null;
+  archived_at?: string | null;
+}
+
+/**
+ * Derives the list of active task IDs whose tracked PR status is merge-ready.
+ */
+export function deriveMergeReadyTaskIds(
+  tasks: readonly MergeReadyTaskCandidate[],
+  prStatusesByTask: Readonly<Record<number, PrPollerMergePayload | undefined>>,
+  prDetailsByTask: Readonly<
+    Record<number, PullRequestDetails | undefined>
+  > = {},
+): number[] {
+  const readyIds: number[] = [];
+  for (const task of tasks) {
+    if (task.archived_at) continue;
+    const taskPrUrl = task.pr_url?.trim();
+    if (!taskPrUrl) continue;
+    const status = prStatusesByTask[task.id];
+    if (!status) continue;
+    const statusPrUrl = status.pr_url?.trim();
+    if (statusPrUrl && statusPrUrl !== taskPrUrl) continue;
+    if (isPrReadyForMerge(status, prDetailsByTask[task.id] ?? null)) {
+      readyIds.push(task.id);
+    }
+  }
+  return readyIds;
 }
 
 /**

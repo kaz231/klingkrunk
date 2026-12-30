@@ -67,6 +67,7 @@
       projects={projectsStore.projects}
       orchestrators={orchestratorsStore.activeOrchestrators}
       inProgressTaskIds={tasksStore.inProgressTaskIds}
+      mergeReadyTaskIds={tasksStore.mergeReadyTaskIds}
       issueSpecsCount={issueSpecsStore.specs.length}
       personasCount={personasStore.personas.length}
       selectedTaskId={tasksStore.selectedTaskId}
