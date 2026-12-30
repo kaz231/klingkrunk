@@ -441,6 +441,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "sf-42",
                 worktree_path: "/tmp/wt/sf-42",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -561,6 +562,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "sf-77",
                 worktree_path: "/tmp/wt",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -623,6 +625,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-201",
                 worktree_path: "/tmp/wt",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -712,6 +715,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-202",
                 worktree_path: "/tmp/wt",
+                base_branch: None,
                 additional_context: None,
             },
         )

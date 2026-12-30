@@ -738,6 +738,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "sf-10",
                 worktree_path: "/tmp/wt",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -799,6 +800,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-12",
                 worktree_path: "/tmp/wt",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -874,6 +876,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-13",
                 worktree_path: "/tmp/wt",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -934,6 +937,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-128",
                 worktree_path: "/tmp/wt",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -1284,6 +1288,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-1",
                 worktree_path: "/tmp/wt",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -1365,6 +1370,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-2",
                 worktree_path: "/tmp/wt2",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -1431,6 +1437,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-3",
                 worktree_path: "/tmp/wt3",
+                base_branch: None,
                 additional_context: None,
             },
         )

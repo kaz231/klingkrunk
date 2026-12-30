@@ -19,6 +19,7 @@ pub struct Task {
     pub issue_url: Option<String>,
     pub worktree_name: String,
     pub worktree_path: String,
+    pub base_branch: Option<String>,
     pub additional_context: Option<String>,
     pub pr_url: Option<String>,
     pub archived_at: Option<String>,
@@ -57,6 +58,7 @@ pub struct NewTask<'a> {
     pub issue_url: Option<&'a str>,
     pub worktree_name: &'a str,
     pub worktree_path: &'a str,
+    pub base_branch: Option<&'a str>,
     pub additional_context: Option<&'a str>,
 }
 
@@ -78,20 +80,21 @@ fn row_to_task(row: &rusqlite::Row<'_>) -> Result<Task, rusqlite::Error> {
         issue_url: row.get(13)?,
         worktree_name: row.get(14)?,
         worktree_path: row.get(15)?,
-        additional_context: row.get(16)?,
-        pr_url: row.get(17)?,
-        archived_at: row.get(18)?,
-        updated_at: row.get(19)?,
-        created_at: row.get(20)?,
-        has_in_progress_step: row.get(21)?,
-        latest_execution_at: row.get(22)?,
+        base_branch: row.get(16)?,
+        additional_context: row.get(17)?,
+        pr_url: row.get(18)?,
+        archived_at: row.get(19)?,
+        updated_at: row.get(20)?,
+        created_at: row.get(21)?,
+        has_in_progress_step: row.get(22)?,
+        latest_execution_at: row.get(23)?,
     })
 }
 
 const TASK_SELECT_SQL: &str = "SELECT t.id, t.project_id, p.name, p.path,
             t.issue_provider, t.issue_repo, t.issue_key, t.issue_summary, t.issue_status, t.issue_priority,
             t.issue_type, t.issue_assignee, t.issue_description, t.issue_url,
-            t.worktree_name, t.worktree_path, t.additional_context, t.pr_url, t.archived_at, t.updated_at, t.created_at,
+            t.worktree_name, t.worktree_path, t.base_branch, t.additional_context, t.pr_url, t.archived_at, t.updated_at, t.created_at,
             EXISTS(SELECT 1 FROM task_steps ts WHERE ts.task_id = t.id AND ts.status = 'in_progress'),
             (SELECT MAX(COALESCE(ts.completed_at, ts.started_at, ts.created_at)) FROM task_steps ts WHERE ts.task_id = t.id)
      FROM tasks t
@@ -178,13 +181,14 @@ pub fn get_task(conn: &Connection, id: i64) -> Result<Option<Task>, rusqlite::Er
 
 /// Inserts a new task and returns the hydrated Task record.
 pub fn create_task(conn: &Connection, input: &NewTask<'_>) -> Result<Task, String> {
+    let base_branch = crate::text::trim_non_empty(input.base_branch);
     let additional_context = crate::text::trim_non_empty(input.additional_context);
     conn.execute(
         "INSERT INTO tasks (
             project_id, issue_provider, issue_repo, issue_key, issue_summary, issue_status, issue_priority,
             issue_type, issue_assignee, issue_description, issue_url,
-            worktree_name, worktree_path, additional_context
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            worktree_name, worktree_path, base_branch, additional_context
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             input.project_id,
             input.issue_provider,
@@ -199,6 +203,7 @@ pub fn create_task(conn: &Connection, input: &NewTask<'_>) -> Result<Task, Strin
             input.issue_url,
             input.worktree_name,
             input.worktree_path,
+            base_branch.as_deref(),
             additional_context.as_deref(),
         ],
     )
@@ -361,6 +366,7 @@ mod tests {
                 issue_url: Some("https://acme.atlassian.net/browse/SF-42"),
                 worktree_name: "SF-42-make-app-task-centered",
                 worktree_path: "/tmp/worktrees/my-repo/SF-42-make-app-task-centered",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -455,6 +461,7 @@ mod tests {
                 issue_url: Some("https://example.atlassian.net/browse/SF-99"),
                 worktree_name: "sf-99",
                 worktree_path: "/tmp/wt/sf-99",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -496,6 +503,7 @@ mod tests {
                     issue_url: None,
                     worktree_name: wt,
                     worktree_path: "/tmp/wt",
+                    base_branch: None,
                     additional_context: ctx,
                 },
             )
@@ -565,6 +573,7 @@ mod tests {
                     issue_url,
                     worktree_name: &format!("wt-{key}"),
                     worktree_path: &format!("/tmp/wt/{key}"),
+                    base_branch: None,
                     additional_context: None,
                 },
             )
@@ -699,6 +708,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "feat-sf-50",
                 worktree_path: "/tmp/wt-sf-50",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -718,5 +728,65 @@ mod tests {
             loaded.latest_execution_at.as_deref(),
             Some("2026-11-28T10:05:00Z")
         );
+    }
+
+    #[test]
+    fn test_create_task_persists_and_normalizes_base_branch_and_reads_legacy_null() {
+        let base = crate::test_support::tempdir().unwrap();
+        let proj_dir = base.path().join("repo-base");
+        fs::create_dir_all(&proj_dir).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let project = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+
+        let make_task = |key: &str, wt: &str, base_branch: Option<&str>| {
+            create_task(
+                &conn,
+                &NewTask {
+                    project_id: project.id,
+                    issue_provider: "github",
+                    issue_repo: Some("acme/web"),
+                    issue_key: key,
+                    issue_summary: "Base branch test",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                    worktree_name: wt,
+                    worktree_path: "/tmp/wt",
+                    base_branch,
+                    additional_context: None,
+                },
+            )
+            .unwrap()
+        };
+
+        let with_origin = make_task("#1", "wt-1", Some("  origin/release/v1  "));
+        assert_eq!(
+            with_origin.base_branch.as_deref(),
+            Some("origin/release/v1")
+        );
+        let reloaded = get_task(&conn, with_origin.id).unwrap().unwrap();
+        assert_eq!(reloaded.base_branch.as_deref(), Some("origin/release/v1"));
+
+        let with_blank = make_task("#2", "wt-2", Some("   \t  "));
+        assert!(with_blank.base_branch.is_none());
+
+        let with_none = make_task("#3", "wt-3", None);
+        assert!(with_none.base_branch.is_none());
+
+        // Legacy row inserted without base_branch reads back with None.
+        conn.execute(
+            "INSERT INTO tasks (project_id, issue_provider, issue_key, issue_summary, worktree_name, worktree_path)
+             VALUES (?1, 'jira', 'LEG-99', 'Legacy row', 'wt-leg', '/tmp/wt-leg')",
+            params![project.id],
+        )
+        .unwrap();
+        let legacy_id = conn.last_insert_rowid();
+        let legacy = get_task(&conn, legacy_id).unwrap().unwrap();
+        assert!(legacy.base_branch.is_none());
     }
 }

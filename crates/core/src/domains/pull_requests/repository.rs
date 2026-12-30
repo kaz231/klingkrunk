@@ -248,6 +248,7 @@ mod tests {
                     issue_url: None,
                     worktree_name: key,
                     worktree_path: "/tmp/wt",
+                    base_branch: None,
                     additional_context: None,
                 },
             )
@@ -336,6 +337,7 @@ mod tests {
                     issue_url: None,
                     worktree_name: key,
                     worktree_path: "/tmp/wt",
+                    base_branch: None,
                     additional_context: None,
                 },
             )
@@ -412,6 +414,7 @@ mod tests {
                     issue_url: None,
                     worktree_name: key,
                     worktree_path: "/tmp/wt",
+                    base_branch: None,
                     additional_context: None,
                 },
             )

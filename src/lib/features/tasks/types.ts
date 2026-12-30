@@ -15,6 +15,7 @@ export interface Task {
   issue_url: string | null;
   worktree_name: string;
   worktree_path: string;
+  base_branch?: string | null;
   additional_context: string | null;
   pr_url: string | null;
   archived_at: string | null;

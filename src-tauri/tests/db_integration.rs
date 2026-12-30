@@ -42,6 +42,7 @@ fn make_task_input<'a>(
         issue_url: Some("https://github.com/acme/web/issues/1"),
         worktree_name: wt_name,
         worktree_path: wt_path,
+        base_branch: None,
         additional_context: None,
     }
 }
@@ -1240,6 +1241,7 @@ fn startup_reconciliation_clears_in_progress_and_is_idempotent_on_clean_db() {
             issue_url: None,
             worktree_name: "gh-128",
             worktree_path: proj_dir.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )
@@ -1428,6 +1430,7 @@ fn orchestrator_settings_persistence_ordering_sequential_pause_and_auto_archive(
             issue_url: None,
             worktree_name: "sf-501",
             worktree_path: proj_dir.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )
@@ -1495,6 +1498,7 @@ fn orchestrator_settings_persistence_ordering_sequential_pause_and_auto_archive(
             issue_url: None,
             worktree_name: "sf-502",
             worktree_path: proj_dir.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )
@@ -1672,6 +1676,7 @@ fn transactions_roll_back_atomically_on_mid_flight_errors() {
             issue_url: None,
             worktree_name: "wt-77",
             worktree_path: p_dir.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )

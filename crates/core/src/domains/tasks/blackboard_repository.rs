@@ -121,6 +121,7 @@ mod tests {
                 issue_url: Some("https://acme.atlassian.net/browse/SF-42"),
                 worktree_name: "feat/SF-42",
                 worktree_path: proj_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -219,6 +220,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: &format!("feat/{issue_key}"),
                 worktree_path,
+                base_branch: None,
                 additional_context: None,
             },
         )

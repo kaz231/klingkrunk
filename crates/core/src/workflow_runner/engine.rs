@@ -7338,6 +7338,7 @@ mod tests {
                     issue_url: Some("https://github.com/acme/web/issues/149"),
                     worktree_name: "gh-149",
                     worktree_path: dir.path().to_str().unwrap(),
+                    base_branch: None,
                     additional_context: None,
                 },
             )
@@ -8098,6 +8099,7 @@ mod tests {
                     issue_url: None,
                     worktree_name: "wt-70",
                     worktree_path: wt_str,
+                    base_branch: None,
                     additional_context: None,
                 },
             )

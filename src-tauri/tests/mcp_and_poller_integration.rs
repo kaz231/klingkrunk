@@ -2254,6 +2254,7 @@ async fn pr_poller_full_state_machine_rate_limits_and_squash_merge() {
             issue_url: None,
             worktree_name: "gh-42",
             worktree_path: repo_dir.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )
@@ -2676,6 +2677,7 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
             issue_url: None,
             worktree_name: "rev-77",
             worktree_path: repo_dir.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )
@@ -2901,6 +2903,7 @@ async fn github_mcp_and_poller_emit_credentials_expired_on_refresh_and_401_witho
             issue_url: None,
             worktree_name: "wt-1",
             worktree_path: repo_dir.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )
@@ -3281,6 +3284,7 @@ async fn pr_poller_memory_cache_serves_get_task_pr_details_falls_back_on_refresh
             issue_url: None,
             worktree_name: "gh-88",
             worktree_path: repo_dir.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )
@@ -3479,6 +3483,7 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
             issue_url: None,
             worktree_name: "feat/conflict-int",
             worktree_path: work.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )
@@ -3889,6 +3894,7 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
             issue_url: Some("https://github.com/org/repo/issues/149"),
             worktree_name: "feat/merged-int",
             worktree_path: work.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )
@@ -4489,6 +4495,7 @@ async fn poller_routes_pr_lifecycle_events_into_workflow_graph_edges() {
             issue_url: None,
             worktree_name: "feat/gh-304-pr",
             worktree_path: work.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )

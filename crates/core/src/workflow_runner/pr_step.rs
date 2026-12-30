@@ -222,6 +222,53 @@ where
     )
 }
 
+const DEFAULT_PR_BASE_BRANCH: &str = "main";
+
+/// Normalized GitHub PR target branch name (trimmed, non-empty, with remote/ref prefixes stripped).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PrBaseBranch(String);
+
+impl PrBaseBranch {
+    /// Strips remote/ref prefixes (e.g. `origin/`, `refs/remotes/<remote>/`, `remotes/<remote>/`,
+    /// `refs/heads/`) and returns `None` when empty after trimming.
+    fn parse(raw: Option<&str>) -> Option<Self> {
+        let mut candidate = raw?.trim();
+        if let Some(rest) = candidate
+            .strip_prefix("refs/remotes/")
+            .or_else(|| candidate.strip_prefix("remotes/"))
+        {
+            candidate = rest
+                .split_once('/')
+                .filter(|(remote, _)| !remote.trim().is_empty())
+                .map(|(_, branch)| branch)
+                .unwrap_or("");
+        } else if let Some(rest) = candidate.strip_prefix("refs/heads/") {
+            candidate = rest;
+        } else if let Some(rest) = candidate.strip_prefix("origin/") {
+            candidate = rest;
+        }
+        let trimmed = candidate.trim();
+        (!trimmed.is_empty()).then(|| Self(trimmed.to_string()))
+    }
+
+    /// Resolves the PR target branch in precedence order:
+    /// orchestrator stacked branch -> task `base_branch` -> step `cfg.base_branch` -> `"main"`.
+    fn resolve(
+        stacked_base: Option<&str>,
+        task_base: Option<&str>,
+        step_base: Option<&str>,
+    ) -> Self {
+        [stacked_base, task_base, step_base]
+            .into_iter()
+            .find_map(Self::parse)
+            .unwrap_or_else(|| Self(DEFAULT_PR_BASE_BRANCH.to_string()))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_create_pr_step_inner<F>(
     runner: &WorkflowRunner,
@@ -279,29 +326,25 @@ where
         }
     };
 
-    let stacked_base = runner
-        .repo
-        .get_orchestrator_pr_base_branch(task_id)
-        .ok()
-        .flatten()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let configured_base = cfg
-        .base_branch
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("main");
-    let base = stacked_base.as_deref().unwrap_or(configured_base);
-
     let task = match runner.repo.get_task(task_id) {
         Ok(Some(t)) => t,
         Ok(None) => return fail(&format!("Task {task_id} not found.")),
         Err(err) => return fail(&format!("Failed to load task {task_id}: {err}")),
     };
 
+    let stacked_base = runner
+        .repo
+        .get_orchestrator_pr_base_branch(task_id)
+        .ok()
+        .flatten();
+    let base = PrBaseBranch::resolve(
+        stacked_base.as_deref(),
+        task.base_branch.as_deref(),
+        cfg.base_branch.as_deref(),
+    );
+
     let (base, commit_log) =
-        match git::get_commit_log_since_base(worktree_path, base, MAX_COMMIT_DIFF_CHARS) {
+        match git::get_commit_log_since_base(worktree_path, base.as_str(), MAX_COMMIT_DIFF_CHARS) {
             Ok(pair) => pair,
             Err(err) => return fail(&err),
         };
@@ -1994,6 +2037,7 @@ printf '%s\n' '{{"type":"turn.completed"}}'
                     issue_url: None,
                     worktree_name: "feat--subtask-b",
                     worktree_path: work.to_str().unwrap(),
+                    base_branch: Some("origin/main"),
                     additional_context: None,
                 },
             )
@@ -2116,5 +2160,263 @@ printf '%s\n' '{{"type":"turn.completed"}}'
         assert_eq!(pr_branch_calls.len(), 1);
         assert_eq!(pr_branch_calls[0].0, "feat/subtask-b");
         assert_eq!(pr_branch_calls[0].1, "feat/subtask-a");
+    }
+
+    #[test]
+    fn pr_base_branch_resolve_respects_precedence_and_normalizes_remote_prefixes() {
+        assert_eq!(
+            super::PrBaseBranch::resolve(
+                Some("  origin/feat/stacked  "),
+                Some("origin/develop"),
+                Some("release/v1"),
+            )
+            .as_str(),
+            "feat/stacked"
+        );
+        assert_eq!(
+            super::PrBaseBranch::resolve(None, Some("  origin/release/v2  "), Some("develop"),)
+                .as_str(),
+            "release/v2"
+        );
+        assert_eq!(
+            super::PrBaseBranch::resolve(
+                Some("   "),
+                Some("refs/remotes/origin/staging"),
+                Some("main"),
+            )
+            .as_str(),
+            "staging"
+        );
+        assert_eq!(
+            super::PrBaseBranch::resolve(None, Some("remotes/upstream/release/v4"), Some("main"),)
+                .as_str(),
+            "release/v4"
+        );
+        assert_eq!(
+            super::PrBaseBranch::resolve(None, Some("refs/heads/release/v3"), Some("main"),)
+                .as_str(),
+            "release/v3"
+        );
+        assert_eq!(
+            super::PrBaseBranch::resolve(None, None, Some("  origin/develop  ")).as_str(),
+            "develop"
+        );
+        assert_eq!(
+            super::PrBaseBranch::resolve(None, Some("   "), Some("staging")).as_str(),
+            "staging"
+        );
+        assert_eq!(
+            super::PrBaseBranch::resolve(None, Some("origin/"), Some("staging")).as_str(),
+            "staging"
+        );
+        assert_eq!(
+            super::PrBaseBranch::resolve(None, Some("refs/remotes//bad"), Some("staging")).as_str(),
+            "staging"
+        );
+        assert_eq!(
+            super::PrBaseBranch::resolve(None, None, None).as_str(),
+            "main"
+        );
+        assert_eq!(
+            super::PrBaseBranch::resolve(None, Some(""), Some("   ")).as_str(),
+            "main"
+        );
+    }
+
+    #[test]
+    fn create_pr_step_uses_task_base_branch_with_origin_normalization_and_commit_log_and_falls_back_on_none()
+     {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let bare = tmp.path().join("origin.git");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+
+        run_git(&bare, &["init", "--bare"]);
+        run_git(&work, &["init", "-b", "main"]);
+        run_git(&work, &["config", "user.email", "test@example.com"]);
+        run_git(&work, &["config", "user.name", "Test User"]);
+        let bare_url = format!("file://{}", bare.display());
+        run_git(&work, &["remote", "add", "origin", &bare_url]);
+
+        std::fs::write(work.join("README.md"), "# Init\n").unwrap();
+        run_git(&work, &["add", "README.md"]);
+        run_git(&work, &["commit", "-m", "main: init"]);
+        run_git(&work, &["push", "-u", "origin", "main"]);
+
+        // Create remote-only release branch ahead of main
+        run_git(&work, &["checkout", "-b", "release/v2"]);
+        std::fs::write(work.join("release.txt"), "release base\n").unwrap();
+        run_git(&work, &["add", "release.txt"]);
+        run_git(&work, &["commit", "-m", "release: base commit"]);
+        run_git(&work, &["push", "-u", "origin", "release/v2"]);
+
+        // Feature branch off release/v2
+        run_git(&work, &["checkout", "-b", "feat/from-release"]);
+        std::fs::write(work.join("feat.txt"), "feature change\n").unwrap();
+        run_git(&work, &["add", "feat.txt"]);
+        run_git(&work, &["commit", "-m", "feat: only on feature"]);
+        run_git(&work, &["push", "-u", "origin", "feat/from-release"]);
+
+        // Remove local release/v2 ref so origin/release/v2 is remote-only (like CreateTaskDialog)
+        run_git(&work, &["branch", "-D", "release/v2"]);
+
+        let h = build_test_runner_harness();
+        let (task_with_base_id, task_without_base_id) = {
+            let conn = h.conn.lock().unwrap();
+            let proj =
+                crate::domains::projects::add_project(&conn, work.to_str().unwrap()).unwrap();
+            let task_with_base = db::create_task(
+                &conn,
+                &db::NewTask {
+                    project_id: proj.id,
+                    issue_provider: "github",
+                    issue_repo: Some("acme/web"),
+                    issue_key: "#363",
+                    issue_summary: "Use task base branch",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                    worktree_name: "feat-from-release",
+                    worktree_path: work.to_str().unwrap(),
+                    base_branch: Some("origin/release/v2"),
+                    additional_context: None,
+                },
+            )
+            .unwrap();
+            db::upsert_task_step(
+                &conn,
+                task_with_base.id,
+                "workflow_step_1",
+                "Create PR",
+                "in_progress",
+                Some("create_pull_request"),
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+
+            let task_without_base = db::create_task(
+                &conn,
+                &db::NewTask {
+                    project_id: proj.id,
+                    issue_provider: "github",
+                    issue_repo: Some("acme/web"),
+                    issue_key: "#364",
+                    issue_summary: "Fallback when base_branch is None",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                    worktree_name: "feat-fallback",
+                    worktree_path: work.to_str().unwrap(),
+                    base_branch: None,
+                    additional_context: None,
+                },
+            )
+            .unwrap();
+            db::upsert_task_step(
+                &conn,
+                task_without_base.id,
+                "workflow_step_1",
+                "Create PR",
+                "in_progress",
+                Some("create_pull_request"),
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+
+            (task_with_base.id, task_without_base.id)
+        };
+
+        // 1. Task with `origin/release/v2` overrides cfg.base_branch = Some("main"),
+        // normalizes to `release/v2`, and collects commits only since `release/v2`.
+        let (cfg_with_main, item) = make_create_pr_step_config(None);
+        let mut imported_diff = None;
+        let ok = run_create_pr_step_with_repo_detector(
+            &h.runner,
+            task_with_base_id,
+            &item,
+            work.to_str().unwrap(),
+            &cfg_with_main,
+            &mut imported_diff,
+            |_| Some(("acme".to_string(), "web".to_string())),
+        );
+        assert!(ok);
+
+        {
+            let pr_branch_calls = h.mcp.create_pr_branch_calls.lock().unwrap();
+            assert_eq!(pr_branch_calls.len(), 1);
+            assert_eq!(pr_branch_calls[0].0, "feat/from-release");
+            assert_eq!(pr_branch_calls[0].1, "release/v2");
+
+            let recorded = h.llm.recorded_raw_requests.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert!(recorded[0].1.contains("Commits (release/v2..HEAD):"));
+            assert!(recorded[0].1.contains("feat: only on feature"));
+            assert!(!recorded[0].1.contains("release: base commit"));
+        }
+
+        // 2. Task with `base_branch: None` falls back to `cfg.base_branch`, then `"main"` when None.
+        h.mcp.create_pr_branch_calls.lock().unwrap().clear();
+        h.llm.recorded_raw_requests.lock().unwrap().clear();
+        let mut cfg_release_base = cfg_with_main.clone();
+        cfg_release_base.base_branch = Some("origin/release/v2".to_string());
+        let mut item_release_base = item.clone();
+        item_release_base.create_pr_config = Some(cfg_release_base.clone());
+
+        let ok_cfg_fallback = run_create_pr_step_with_repo_detector(
+            &h.runner,
+            task_without_base_id,
+            &item_release_base,
+            work.to_str().unwrap(),
+            &cfg_release_base,
+            &mut imported_diff,
+            |_| Some(("acme".to_string(), "web".to_string())),
+        );
+        assert!(ok_cfg_fallback);
+        {
+            let pr_branch_calls = h.mcp.create_pr_branch_calls.lock().unwrap();
+            assert_eq!(pr_branch_calls.len(), 1);
+            assert_eq!(pr_branch_calls[0].1, "release/v2");
+            let recorded = h.llm.recorded_raw_requests.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert!(recorded[0].1.contains("Commits (release/v2..HEAD):"));
+        }
+
+        h.mcp.create_pr_branch_calls.lock().unwrap().clear();
+        h.llm.recorded_raw_requests.lock().unwrap().clear();
+        let mut cfg_no_base = cfg_with_main.clone();
+        cfg_no_base.base_branch = None;
+        let mut item_no_base = item.clone();
+        item_no_base.create_pr_config = Some(cfg_no_base.clone());
+
+        let ok_fallback = run_create_pr_step_with_repo_detector(
+            &h.runner,
+            task_without_base_id,
+            &item_no_base,
+            work.to_str().unwrap(),
+            &cfg_no_base,
+            &mut imported_diff,
+            |_| Some(("acme".to_string(), "web".to_string())),
+        );
+        assert!(ok_fallback);
+
+        let pr_branch_calls = h.mcp.create_pr_branch_calls.lock().unwrap();
+        assert_eq!(pr_branch_calls.len(), 1);
+        assert_eq!(pr_branch_calls[0].1, "main");
+        let recorded = h.llm.recorded_raw_requests.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0].1.contains("Commits (main..HEAD):"));
+        assert!(recorded[0].1.contains("release: base commit"));
+        assert!(recorded[0].1.contains("feat: only on feature"));
     }
 }

@@ -405,6 +405,7 @@ where
                     issue_url: fetched_details.url.as_deref(),
                     worktree_name: &wt_info.name,
                     worktree_path: &wt_info.path,
+                    base_branch: None,
                     additional_context: None,
                 },
                 wt_info,
@@ -1045,6 +1046,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "201",
                 worktree_path: "",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -2237,6 +2239,7 @@ mod tests {
                     issue_url: None,
                     worktree_name: "gh-201-parent",
                     worktree_path: "",
+                    base_branch: None,
                     additional_context: None,
                 },
             )
