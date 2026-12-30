@@ -215,6 +215,7 @@ export interface PrUpdatedEvent {
   merged: boolean;
   draft: boolean;
   mergeable: boolean | null;
+  mergeable_state?: string | null;
   head_sha: string | null;
   review_status: string | null;
   approvals_count?: number | null;

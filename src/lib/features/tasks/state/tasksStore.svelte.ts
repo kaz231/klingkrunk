@@ -20,6 +20,7 @@ import {
 import { PR_STATE } from "../prCodeReview.js";
 import {
   PR_POLL_STATUS,
+  deriveMergeReadyTaskIds,
   mergePrDetailsWithPollerPayload,
   type PrPollerMergePayload,
 } from "../prStatus.js";
@@ -95,6 +96,7 @@ export interface TasksStore {
   readonly selectedTask: Task | null;
   readonly selectedTaskSteps: TaskStep[];
   readonly inProgressTaskIds: SvelteSet<number>;
+  readonly mergeReadyTaskIds: SvelteSet<number>;
   readonly selectedTaskTelemetryByStep: Record<string, StepTelemetry>;
   readonly selectedTaskBlackboard: TaskBlackboard | null;
   readonly selectedTaskPrDetails: PullRequestDetails | null;
@@ -170,6 +172,7 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
     {},
   );
   let blackboardByTask = $state<Record<number, TaskBlackboard | null>>({});
+  let prStatusByTask = $state<Record<number, PrPollerMergePayload>>({});
   let prDetailsByTask = $state<Record<number, PullRequestDetails>>({});
   let prLoadingByTask = $state<Record<number, boolean>>({});
   let prErrorByTask = $state<Record<number, string | null>>({});
@@ -334,6 +337,12 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
             : Boolean(t.has_in_progress_step);
         })
         .map((t) => t.id),
+    ),
+  );
+
+  const mergeReadyTaskIds = $derived(
+    new SvelteSet(
+      deriveMergeReadyTaskIds(tasks, prStatusByTask, prDetailsByTask),
     ),
   );
 
@@ -746,6 +755,13 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
       return;
     }
 
+    if (
+      !(payload.last_error && !payload.details && taskId in prStatusByTask) &&
+      !(isStartupHydration && taskId in prStatusByTask)
+    ) {
+      prStatusByTask = { ...prStatusByTask, [taskId]: payload };
+    }
+
     if (isStartupHydration && taskId in prDetailsByTask) {
       return;
     }
@@ -893,6 +909,7 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
     stepsByTask = omitKey(stepsByTask, taskId);
     telemetryByTask = omitKey(telemetryByTask, taskId);
     blackboardByTask = omitKey(blackboardByTask, taskId);
+    prStatusByTask = omitKey(prStatusByTask, taskId);
     prDetailsByTask = omitKey(prDetailsByTask, taskId);
     prLoadingByTask = omitKey(prLoadingByTask, taskId);
     prErrorByTask = omitKey(prErrorByTask, taskId);
@@ -1122,6 +1139,7 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
         );
         if (urlChanged) {
           delete fullPrDetailsByTask[taskId];
+          prStatusByTask = omitKey(prStatusByTask, taskId);
           prDetailsByTask = omitKey(prDetailsByTask, taskId);
           prErrorByTask = omitKey(prErrorByTask, taskId);
         }
@@ -1242,6 +1260,9 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
     },
     get inProgressTaskIds() {
       return inProgressTaskIds;
+    },
+    get mergeReadyTaskIds() {
+      return mergeReadyTaskIds;
     },
     get selectedTaskTelemetryByStep() {
       return selectedTaskTelemetryByStep;

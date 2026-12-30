@@ -46,12 +46,17 @@ export class SidebarComponent {
       exact: true,
     });
     this.archivedToggle = this.root.getByRole("button", { name: /^Archived/ });
+    this.taskMergeReadyTooltip = page.getByTestId("task-merge-ready-tooltip");
   }
 
   taskItem(issueKey) {
     return this.root.locator(
       `[data-testid='task-item'][data-issue-key='${issueKey}']`,
     );
+  }
+
+  taskMergeReadyIcon(issueKey) {
+    return this.taskItem(issueKey).getByTestId("task-merge-ready-icon");
   }
 
   projectItem(name) {

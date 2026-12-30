@@ -8,6 +8,8 @@
     BUTTON_VARIANT,
     ChevronRightIcon,
     GitIcon,
+    MergeIcon,
+    Tooltip,
   } from "$lib/ui";
   import {
     ORCHESTRATOR_STATUS,
@@ -49,6 +51,7 @@
     projects?: readonly SidebarProjectItem[];
     orchestrators?: readonly SidebarOrchestratorItem[];
     inProgressTaskIds?: ReadonlySet<number>;
+    mergeReadyTaskIds?: ReadonlySet<number>;
     issueSpecsCount?: number;
     personasCount?: number;
     selectedTaskId?: number | null;
@@ -84,6 +87,7 @@
     projects = [],
     orchestrators = [],
     inProgressTaskIds = new Set<number>(),
+    mergeReadyTaskIds = new Set<number>(),
     issueSpecsCount = 0,
     personasCount = 0,
     selectedTaskId = null,
@@ -160,6 +164,7 @@
         {@const isSelected =
           activeView === APP_VIEW.TASK && task.id === selectedTaskId}
         {@const isInProgress = inProgressTaskIds.has(task.id)}
+        {@const isMergeReady = mergeReadyTaskIds.has(task.id)}
         <button
           type="button"
           onclick={() => onSelectTask?.(task.id)}
@@ -180,10 +185,32 @@
                 : 'bg-text-subtle group-hover:bg-text-muted'}"
           ></span>
           <span class="min-w-0 flex-1">
-            <span
-              class="block truncate font-ui-mono text-ui-xs font-semibold text-accent-hover"
-            >
-              {task.issue_key}
+            <span class="flex min-w-0 items-center gap-ui-1-5">
+              <span
+                class="min-w-0 truncate font-ui-mono text-ui-xs font-semibold text-accent-hover"
+              >
+                {task.issue_key}
+              </span>
+              {#if isMergeReady}
+                <Tooltip
+                  text="Pull request ready for the merge"
+                  floating
+                  tooltipTestId="task-merge-ready-tooltip"
+                  class="shrink-0"
+                >
+                  {#snippet children({ tooltipId })}
+                    <span
+                      role="img"
+                      aria-label="Pull request ready for the merge"
+                      aria-describedby={tooltipId}
+                      data-testid="task-merge-ready-icon"
+                      class="inline-flex shrink-0 items-center"
+                    >
+                      <MergeIcon class="size-3.5 text-status-success" />
+                    </span>
+                  {/snippet}
+                </Tooltip>
+              {/if}
             </span>
             <span class="mt-0.5 block truncate text-ui-sm font-medium">
               {task.issue_summary}

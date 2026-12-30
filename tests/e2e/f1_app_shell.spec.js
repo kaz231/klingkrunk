@@ -901,4 +901,141 @@ test.describe("Tier 2 — F1 App Shell Boundary & Error Cases", () => {
     await expect(app.footer.text("GitHub: Idle")).toBeVisible();
     await expect(app.footer.text("· 2 PRs")).toBeVisible();
   });
+
+  test("T2.8 Sidebar shows green merge-ready icon with tooltip for mergeable PRs and updates reactively", async ({
+    app,
+  }) => {
+    const readyTask = createTask({
+      id: 1,
+      issue_key: "SF-401",
+      issue_summary: "Ready without required approvals",
+      pr_url: "https://github.com/acme/demo/pull/401",
+    });
+    const blockedTask = createTask({
+      id: 2,
+      issue_key: "SF-402",
+      issue_summary: "Blocked by repository ruleset",
+      pr_url: "https://github.com/acme/demo/pull/402",
+    });
+    const draftTask = createTask({
+      id: 3,
+      issue_key: "SF-403",
+      issue_summary: "Draft PR",
+      pr_url: "https://github.com/acme/demo/pull/403",
+    });
+    const noPrTask = createTask({
+      id: 4,
+      issue_key: "SF-404",
+      issue_summary: "Task without PR",
+      pr_url: null,
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        tasks: [readyTask, blockedTask, draftTask, noPrTask],
+        stepsByTask: {
+          1: createTaskSteps(1),
+          2: createTaskSteps(2),
+          3: createTaskSteps(3),
+          4: createTaskSteps(4),
+        },
+        trackedPrStatuses: [
+          {
+            task_id: 1,
+            pr_url: readyTask.pr_url,
+            pr_number: 401,
+            pr_state: "open",
+            merged: false,
+            draft: false,
+            mergeable: true,
+            mergeable_state: "clean",
+            ci_status: "success",
+            checks_status: "passed",
+            review_status: "none",
+            requested_reviewers: [],
+            last_error: null,
+          },
+          {
+            task_id: 2,
+            pr_url: blockedTask.pr_url,
+            pr_number: 402,
+            pr_state: "open",
+            merged: false,
+            draft: false,
+            mergeable: true,
+            mergeable_state: "blocked",
+            ci_status: "success",
+            checks_status: "passed",
+            review_status: "none",
+            requested_reviewers: [],
+            last_error: null,
+          },
+          {
+            task_id: 3,
+            pr_url: draftTask.pr_url,
+            pr_number: 403,
+            pr_state: "open",
+            merged: false,
+            draft: true,
+            mergeable: true,
+            mergeable_state: "clean",
+            ci_status: "success",
+            checks_status: "passed",
+            review_status: "approved",
+            requested_reviewers: [],
+            last_error: null,
+          },
+        ],
+      }),
+    );
+
+    await expect(app.sidebar.taskMergeReadyIcon("SF-401")).toBeVisible();
+    await expect(app.sidebar.taskMergeReadyIcon("SF-402")).toHaveCount(0);
+    await expect(app.sidebar.taskMergeReadyIcon("SF-403")).toHaveCount(0);
+    await expect(app.sidebar.taskMergeReadyIcon("SF-404")).toHaveCount(0);
+
+    await app.sidebar.taskMergeReadyIcon("SF-401").hover();
+    await expect(app.sidebar.taskMergeReadyTooltip).toBeVisible();
+    await expect(app.sidebar.taskMergeReadyTooltip).toHaveText(
+      "Pull request ready for the merge",
+    );
+
+    // Move mouse away and verify pr-updated flips readiness reactively
+    await app.sidebar.taskItem("SF-402").hover();
+    await expect(app.sidebar.taskMergeReadyTooltip).toHaveCount(0);
+
+    await app.emitEvent("pr-updated", {
+      task_id: 2,
+      pr_url: blockedTask.pr_url,
+      pr_number: 402,
+      pr_state: "open",
+      merged: false,
+      draft: false,
+      mergeable: true,
+      mergeable_state: "clean",
+      ci_status: "success",
+      checks_status: "passed",
+      review_status: "approved",
+      requested_reviewers: [],
+      last_error: null,
+    });
+    await expect(app.sidebar.taskMergeReadyIcon("SF-402")).toBeVisible();
+
+    await app.emitEvent("pr-updated", {
+      task_id: 1,
+      pr_url: readyTask.pr_url,
+      pr_number: 401,
+      pr_state: "merged",
+      merged: true,
+      draft: false,
+      mergeable: null,
+      mergeable_state: "unknown",
+      ci_status: "success",
+      checks_status: "passed",
+      review_status: "none",
+      requested_reviewers: [],
+      last_error: null,
+    });
+    await expect(app.sidebar.taskMergeReadyIcon("SF-401")).toHaveCount(0);
+  });
 });
