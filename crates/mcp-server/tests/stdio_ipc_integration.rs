@@ -10,7 +10,7 @@ use klingkrunk_core::local_ipc::{
 };
 use klingkrunk_mcp_server::config::DataDirPath;
 use klingkrunk_mcp_server::ipc_client::LocalIpcClient;
-use klingkrunk_mcp_server::protocol::{JsonRpcResponse, MCP_PROTOCOL_VERSION};
+use klingkrunk_mcp_server::protocol::{JsonRpcResponse, ListToolsResult, MCP_PROTOCOL_VERSION};
 use klingkrunk_mcp_server::server::McpServer;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -174,9 +174,12 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
         }),
     );
     let tools_list = list_tools_resp.result.unwrap();
-    let tool_names: Vec<&str> = tools_list["tools"]
-        .as_array()
-        .unwrap()
+    let parsed_tools_list: ListToolsResult = serde_json::from_value(tools_list.clone())
+        .expect("tools/list response should deserialize into ListToolsResult");
+    assert_eq!(parsed_tools_list.tools.len(), 6);
+
+    let tools_array = tools_list["tools"].as_array().unwrap();
+    let tool_names: Vec<&str> = tools_array
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
@@ -191,6 +194,66 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
             "workflows_update",
         ]
     );
+
+    let find_tool = |name: &str| -> &Value {
+        tools_array
+            .iter()
+            .find(|tool| tool["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("missing tool {name} in tools/list"))
+    };
+
+    let read_only_annotations = json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+    });
+    for name in [
+        "projects_list",
+        "projects_get",
+        "workflows_list",
+        "workflows_get",
+    ] {
+        assert_eq!(find_tool(name)["annotations"], read_only_annotations);
+    }
+    assert_eq!(
+        find_tool("workflows_create")["annotations"],
+        json!({
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        })
+    );
+    assert_eq!(
+        find_tool("workflows_update")["annotations"],
+        json!({
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        })
+    );
+
+    for tool in tools_array {
+        let output_schema = &tool["outputSchema"];
+        assert_eq!(output_schema["type"], "object");
+        assert_eq!(output_schema["additionalProperties"], false);
+        assert!(
+            output_schema["properties"]
+                .as_object()
+                .is_some_and(|p| !p.is_empty()),
+            "tool {} outputSchema must declare properties",
+            tool["name"]
+        );
+        assert!(
+            output_schema["required"]
+                .as_array()
+                .is_some_and(|r| !r.is_empty()),
+            "tool {} outputSchema must declare required keys",
+            tool["name"]
+        );
+    }
 
     let list_projects_resp = send_stdio_json(
         &mut child_stdin,
@@ -230,8 +293,9 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
             "params": { "name": "projects_get", "arguments": { "project_id": project_id } }
         }),
     );
+    let got_project = get_project_resp.result.unwrap();
     assert_eq!(
-        get_project_resp.result.unwrap()["structuredContent"]["project"]["id"],
+        got_project["structuredContent"]["project"]["id"],
         project_id
     );
 
@@ -392,6 +456,33 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
             .len(),
         3
     );
+
+    let assert_matches_output_schema = |tool_name: &str, structured: &Value| {
+        let schema = &find_tool(tool_name)["outputSchema"];
+        let obj = structured
+            .as_object()
+            .unwrap_or_else(|| panic!("{tool_name} structuredContent must be an object"));
+        let props = schema["properties"].as_object().unwrap();
+        for req in schema["required"].as_array().unwrap() {
+            let key = req.as_str().unwrap();
+            assert!(
+                obj.contains_key(key),
+                "{tool_name} structuredContent missing required key `{key}`"
+            );
+        }
+        for key in obj.keys() {
+            assert!(
+                props.contains_key(key),
+                "{tool_name} structuredContent contains unexpected key `{key}`"
+            );
+        }
+    };
+    assert_matches_output_schema("projects_list", &projects_res["structuredContent"]);
+    assert_matches_output_schema("projects_get", &got_project["structuredContent"]);
+    assert_matches_output_schema("workflows_create", &created["structuredContent"]);
+    assert_matches_output_schema("workflows_update", &updated["structuredContent"]);
+    assert_matches_output_schema("workflows_list", &listed["structuredContent"]);
+    assert_matches_output_schema("workflows_get", &got_wf["structuredContent"]);
 
     // Missing workflow returns isError: true with actionable guidance.
     let missing_wf_resp = send_stdio_json(
