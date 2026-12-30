@@ -110,6 +110,15 @@ fn map_jira_write_error(err: String) -> String {
     }
 }
 
+fn build_jql_search_args(cloud_id: &str, jql: &str, limit: u32) -> serde_json::Value {
+    json!({
+        "cloudId": cloud_id,
+        "jql": jql,
+        "maxResults": limit,
+        "fields": JIRA_SEARCH_SUMMARY_FIELDS
+    })
+}
+
 pub async fn search_atlassian_issues_with_endpoints(
     http: &reqwest::Client,
     conn_mutex: &Mutex<rusqlite::Connection>,
@@ -134,12 +143,7 @@ pub async fn search_atlassian_issues_with_endpoints(
         let payload = mcp
             .call_tool(
                 TOOL_SEARCH_JIRA_ISSUES_USING_JQL,
-                json!({
-                    "cloudId": cloud_id,
-                    "jql": jql,
-                    "maxResults": limit,
-                    "fields": JIRA_SEARCH_SUMMARY_FIELDS
-                }),
+                build_jql_search_args(&cloud_id, &jql, limit),
             )
             .await?;
 
@@ -174,12 +178,7 @@ pub async fn search_atlassian_issues_with_endpoints(
             if let Ok(alt_payload) = mcp
                 .call_tool(
                     TOOL_SEARCH_JIRA_ISSUES_USING_JQL,
-                    json!({
-                        "cloudId": site.id,
-                        "jql": jql,
-                        "maxResults": limit,
-                        "fields": JIRA_SEARCH_SUMMARY_FIELDS
-                    }),
+                    build_jql_search_args(&site.id, &jql, limit),
                 )
                 .await
             {
@@ -1540,5 +1539,156 @@ mod tests {
         assert!(fields.iter().any(|f| f == "issuetype"));
         assert!(fields.iter().any(|f| f == "summary"));
         assert!(fields.iter().any(|f| f == "status"));
+    }
+
+    #[test]
+    fn test_search_atlassian_issues_preserves_parent_issues_with_missing_or_unexpected_subtasks() {
+        use crate::db::init_schema;
+        use crate::domains::connectors::{ConnectorRecord, upsert_connector};
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let rec = ConnectorRecord {
+            id: CONNECTOR_ID.to_string(),
+            provider: "atlassian".to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("Alice".to_string()),
+            account_email: Some("alice@example.com".to_string()),
+            account_id: Some("acct-123".to_string()),
+            scope: Some(REQUESTED_SCOPES.to_string()),
+            tenant_id: Some("cloud-1".to_string()),
+            tenant_name: Some("Acme".to_string()),
+            tenant_url: Some("https://acme.atlassian.net".to_string()),
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("tok-valid".to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&conn, &rec).unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let search_calls: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(Vec::new()));
+        let search_calls_ref = search_calls.clone();
+
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let search_calls_ref = search_calls_ref.clone();
+            Box::pin(async move {
+                if *req.method() != reqwest::Method::POST {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: Vec::new(),
+                    });
+                }
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+                let rpc_method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                let resp_body = match rpc_method {
+                    "initialize" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                    }),
+                    "tools/list" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{ "name": TOOL_SEARCH_JIRA_ISSUES_USING_JQL }]
+                        }
+                    }),
+                    "tools/call" => {
+                        let params = rpc.get("params").cloned().unwrap_or(json!({}));
+                        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                        search_calls_ref.lock().unwrap().push(args);
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{
+                                    "type": "text",
+                                    "text": json!({
+                                        "issues": [
+                                            {
+                                                "key": "SF-360",
+                                                "fields": {
+                                                    "summary": "Parent story with wrapped subtasks",
+                                                    "status": { "name": "In Progress" },
+                                                    "parent": { "key": "EPIC-1" },
+                                                    "subtasks": {
+                                                        "nodes": [
+                                                            {
+                                                                "key": "SF-361",
+                                                                "fields": {
+                                                                    "summary": "Sub-task 1",
+                                                                    "status": { "name": "To Do" }
+                                                                }
+                                                            }
+                                                        ]
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "key": "SF-362",
+                                                "fields": {
+                                                    "summary": "Parent story with unexpected subtasks field",
+                                                    "status": { "name": "To Do" },
+                                                    "subtasks": "unexpected"
+                                                }
+                                            }
+                                        ]
+                                    }).to_string()
+                                }]
+                            }
+                        })
+                    }
+                    _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+                Ok(HttpResponseData {
+                    status: reqwest::StatusCode::OK,
+                    headers: Default::default(),
+                    body: resp_body.to_string().into_bytes(),
+                })
+            })
+        }));
+
+        let endpoints = AtlassianEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let issues = rt
+            .block_on(search_atlassian_issues_with_endpoints(
+                &http,
+                &conn_mutex,
+                "ORDER BY updated DESC",
+                Some(50),
+                &endpoints,
+            ))
+            .unwrap();
+
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0].key, "SF-360");
+        assert_eq!(issues[0].parent_key.as_deref(), Some("EPIC-1"));
+        assert!(!issues[0].is_subtask);
+        assert_eq!(issues[0].subtask_count, 1);
+        assert_eq!(issues[0].subtasks[0].key, "SF-361");
+        assert_eq!(issues[1].key, "SF-362");
+        assert_eq!(issues[1].subtask_count, 0);
+        assert!(issues[1].subtasks.is_empty());
+
+        let recorded = search_calls.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0]["jql"], "ORDER BY updated DESC");
+        assert_eq!(recorded[0]["fields"], json!(JIRA_SEARCH_SUMMARY_FIELDS));
     }
 }

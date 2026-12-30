@@ -1726,6 +1726,37 @@ export interface FormattedProjectJiraIssueItem {
   issue: JiraIssue | JiraIssueInput;
 }
 
+function collectInlineJiraSubtasks(
+  rawSubtasks: unknown,
+  parentKey: string,
+): JiraIssueSummary[] {
+  if (!Array.isArray(rawSubtasks)) return [];
+  const normalizedSelfKey = normalizeJiraIssueKey(parentKey);
+  const seenInlineKeys = new Set<string>();
+  return rawSubtasks.filter((sub): sub is JiraIssueSummary => {
+    if (
+      !sub ||
+      typeof sub !== "object" ||
+      typeof sub.key !== "string" ||
+      !sub.key.trim()
+    ) {
+      return false;
+    }
+    const normalizedSubKey = normalizeJiraIssueKey(sub.key);
+    if (
+      normalizedSubKey &&
+      (normalizedSubKey === normalizedSelfKey ||
+        seenInlineKeys.has(normalizedSubKey))
+    ) {
+      return false;
+    }
+    if (normalizedSubKey) {
+      seenInlineKeys.add(normalizedSubKey);
+    }
+    return true;
+  });
+}
+
 /**
  * Normalizes a Jira issue summary for display in the Project Issues tab.
  */
@@ -1777,17 +1808,9 @@ export function formatProjectJiraIssueItem(
   };
 
   const parentKey = normalizeJiraIssueKey(issue?.parent_key) || null;
-  const isSubtask = Boolean(issue?.is_subtask);
-  const rawInlineSubtasks =
-    includeSubtasks && Array.isArray(issue?.subtasks)
-      ? issue.subtasks.filter(
-          (sub): sub is JiraIssueSummary =>
-            Boolean(sub) &&
-            typeof sub === "object" &&
-            typeof sub.key === "string" &&
-            Boolean(sub.key.trim()),
-        )
-      : [];
+  const rawInlineSubtasks = includeSubtasks
+    ? collectInlineJiraSubtasks(issue?.subtasks, rawKey)
+    : [];
   const formattedInlineSubtasks = rawInlineSubtasks.map((sub) =>
     formatProjectJiraIssueItem(
       {
@@ -1808,6 +1831,8 @@ export function formatProjectJiraIssueItem(
     rawSubtaskCount,
     formattedInlineSubtasks.length,
   );
+  const isSubtask =
+    includeSubtasks && subIssuesCount > 0 ? false : Boolean(issue?.is_subtask);
 
   return {
     key,
@@ -1892,12 +1917,27 @@ function mergeGroupedSubtasks<T extends { key: string }>(
   return merged;
 }
 
+function hasItemSubtasks<
+  T extends { subtasks?: unknown; subIssuesCount?: number | null },
+>(item: T | null | undefined): boolean {
+  if (!item) return false;
+  if (Array.isArray(item.subtasks) && item.subtasks.length > 0) return true;
+  const count = Number(item.subIssuesCount ?? 0);
+  return Number.isFinite(count) && count > 0;
+}
+
 /**
  * Groups sub-tasks under their matching parent issues while keeping orphan
  * sub-tasks and non-subtask issues at the top level.
  */
 export function groupProjectIssues<
-  T extends { key: string; parentKey?: string | null; isSubtask?: boolean },
+  T extends {
+    key: string;
+    parentKey?: string | null;
+    isSubtask?: boolean;
+    subtasks?: T[];
+    subIssuesCount?: number | null;
+  },
 >(
   items: readonly T[] | null | undefined,
   { isJira = false }: { isJira?: boolean } = {},
@@ -1919,6 +1959,8 @@ export function groupProjectIssues<
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     if (!item?.isSubtask) continue;
+    // Jira parent issues that themselves have sub-tasks must remain top-level rows.
+    if (isJira && hasItemSubtasks(item)) continue;
     const directParentKey = normalizeGroupingIssueKey(item.parentKey, isJira);
     if (!directParentKey) continue;
     const directParentIdx = indexByKey.get(directParentKey);
@@ -1930,6 +1972,9 @@ export function groupProjectIssues<
     const visited = new Set<number>([i, rootIdx]);
     let hasCycle = false;
     while (items[rootIdx]?.isSubtask) {
+      if (isJira && hasItemSubtasks(items[rootIdx])) {
+        break;
+      }
       const nextParentKey = normalizeGroupingIssueKey(
         items[rootIdx].parentKey,
         isJira,
@@ -2278,6 +2323,26 @@ export function normalizeFetchedJiraSubtasks(
     }));
 }
 
+function findCachedJiraSubtasks(
+  subtasksByParentKey: Record<string, readonly ProjectJiraIssueInput[]>,
+  parentKey: string,
+): readonly ProjectJiraIssueInput[] | undefined {
+  if (Object.hasOwn(subtasksByParentKey, parentKey)) {
+    return subtasksByParentKey[parentKey];
+  }
+  const normalizedTarget = normalizeJiraIssueKey(parentKey);
+  if (!normalizedTarget) return undefined;
+  if (Object.hasOwn(subtasksByParentKey, normalizedTarget)) {
+    return subtasksByParentKey[normalizedTarget];
+  }
+  for (const [key, value] of Object.entries(subtasksByParentKey)) {
+    if (normalizeJiraIssueKey(key) === normalizedTarget) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Merges lazily-fetched raw Jira sub-task summaries (cached by parent issue key)
  * into grouped project issue items.
@@ -2299,7 +2364,7 @@ export function mergeCachedJiraSubtasks<T extends FormattedProjectIssueItem>(
     return [...groupedItems];
   }
   return groupedItems.map((item) => {
-    const cachedRaw = subtasksByParentKey[item.key];
+    const cachedRaw = findCachedJiraSubtasks(subtasksByParentKey, item.key);
     if (!Array.isArray(cachedRaw)) return item;
     const formattedCached = normalizeFetchedJiraSubtasks(
       cachedRaw,

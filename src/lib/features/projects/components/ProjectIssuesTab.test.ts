@@ -2291,4 +2291,92 @@ describe("ProjectIssuesTab.svelte", () => {
       ),
     ).toEqual(["SF-401", "SF-402"]);
   });
+
+  it("keeps parent Jira issues with sub-tasks visible with expand and Run Orchestrator even when parent_key or sub-task fields are unexpected", async () => {
+    const onRunOrchestrator = vi.fn();
+    const loadJiraIssues = vi.fn(async (): Promise<JiraIssueSummary[]> => [
+      makeJiraIssue({
+        key: "EPIC-1",
+        summary: "Epic parent",
+        status: "In Progress",
+        issue_type: "Epic",
+      }),
+      makeJiraIssue({
+        key: "SF-360",
+        summary: "Story under Epic with inline sub-tasks",
+        status: "In Progress",
+        issue_type: "Story",
+        parent_key: "EPIC-1",
+        is_subtask: true,
+        subtask_count: 1,
+        subtasks: [
+          makeJiraIssue({
+            key: "SF-361",
+            summary: "Inline sub-task",
+            status: "To Do",
+            issue_type: "Sub-task",
+            parent_key: "SF-360",
+            is_subtask: true,
+          }),
+        ],
+      }),
+      makeJiraIssue({
+        key: "SF-362",
+        summary: "Story with missing/null sub-task fields",
+        status: "To Do",
+        issue_type: "Story",
+        subtask_count: undefined,
+        subtasks: null as unknown as JiraIssueSummary[],
+      }),
+    ]);
+
+    render(ProjectIssuesTab, {
+      props: {
+        project: {
+          ...sampleProject,
+          issue_source: "jira",
+          jira_jql: "",
+        },
+        connectorStatus: { status: "connected", tenant_id: "cloud-1" },
+        loadJiraIssues,
+        onRunOrchestrator,
+      },
+    });
+
+    const rows = await screen.findAllByTestId("project-issue-item");
+    expect(rows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "EPIC-1",
+      "SF-360",
+      "SF-362",
+    ]);
+    expect(loadJiraIssues).toHaveBeenCalledWith("ORDER BY updated DESC", 50);
+
+    const storyRow = rows[1];
+    expect(
+      within(storyRow)
+        .getByTestId("project-issue-subtask-count")
+        .textContent?.trim(),
+    ).toBe("1");
+    const orchBtn = within(storyRow).getByTestId(
+      "project-issue-run-orchestrator",
+    );
+    expect(orchBtn.getAttribute("aria-label")).toBe("Run Orchestrator");
+
+    await fireEvent.click(within(storyRow).getByTestId("project-issue-expand"));
+    const subtasksList = await screen.findByTestId("project-issue-subtasks");
+    expect(
+      within(subtasksList)
+        .getAllByTestId("project-issue-item")
+        .map((r) => r.getAttribute("data-issue-key")),
+    ).toEqual(["SF-361"]);
+
+    await fireEvent.click(orchBtn);
+    expect(onRunOrchestrator).toHaveBeenCalledTimes(1);
+    expect(onRunOrchestrator.mock.calls[0][0].key).toBe("SF-360");
+    expect(
+      onRunOrchestrator.mock.calls[0][0].subtasks.map(
+        (s: { key: string }) => s.key,
+      ),
+    ).toEqual(["SF-361"]);
+  });
 });
