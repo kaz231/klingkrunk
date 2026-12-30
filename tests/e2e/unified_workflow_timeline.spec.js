@@ -281,6 +281,7 @@ test.describe("Unified Workflow Graph & Loop Iterations Timeline", () => {
       "2 / 3 iterations",
     );
     await expect(app.timeline.loopGroupExitStatus(0)).toHaveText("Exited");
+    await expect(app.timeline.loopGroupRetryButton(0)).toHaveCount(0);
     await expect(app.timeline.loopGroup(0)).toContainText("$0.18");
 
     // Per-attempt step cards sit inside the loop group with attempt badges
@@ -562,10 +563,210 @@ test.describe("Unified Workflow Graph & Loop Iterations Timeline", () => {
     await expect(app.timeline.loopGroupExitStatus(0)).toHaveText(
       "Limit expired",
     );
+    await expect(app.timeline.loopGroupRetryButton(0)).toBeVisible();
+    await expect(app.timeline.retryFromHereButton).toHaveCount(0);
     await expect(app.timeline.endNodes).toHaveCount(0);
     await expect(
       app.timeline.workflowDurationPill.filter({
         hasText: /Duration\s+1m\s+·\s+Failed/,
+      }),
+    ).toBeVisible();
+  });
+
+  test("retries a failed loop group from the timeline header and updates to exited when completed", async ({
+    app,
+  }) => {
+    const steps = [
+      {
+        id: 10,
+        task_id: 1,
+        step_key: "worktree_created",
+        step_type: "worktree",
+        title: "Worktree created",
+        status: "completed",
+        subtitle: "feat/retry-loop",
+        logs: "",
+        config_json: null,
+        started_at: "2026-12-20T10:00:00Z",
+        completed_at: "2026-12-20T10:00:01Z",
+        created_at: "2026-12-20T10:00:00Z",
+      },
+      {
+        id: 11,
+        task_id: 1,
+        step_key: "workflow_graph",
+        step_type: "workflow_graph",
+        title: "Workflow Graph",
+        status: "completed",
+        subtitle: null,
+        logs: "",
+        config_json: JSON.stringify({
+          graph: {
+            nodes: [
+              { node_key: "start", node_type: "start" },
+              {
+                node_key: "test",
+                node_type: "script",
+                label: "Run Suite",
+                loop_group_key: "ci_loop",
+              },
+              {
+                node_key: "fix",
+                node_type: "ai_agent",
+                label: "Patch Code",
+                loop_group_key: "ci_loop",
+              },
+              { node_key: "end_ok", node_type: "end", label: "Done" },
+            ],
+            edges: [
+              {
+                source_node_key: "start",
+                event: "completed",
+                target_node_key: "test",
+              },
+              {
+                source_node_key: "test",
+                event: "failed",
+                target_node_key: "fix",
+              },
+              {
+                source_node_key: "fix",
+                event: "completed",
+                target_node_key: "test",
+              },
+              {
+                source_node_key: "test",
+                event: "completed",
+                target_node_key: "end_ok",
+              },
+            ],
+            loop_groups: [
+              {
+                group_key: "ci_loop",
+                label: "CI Retry Loop",
+                iteration_limit: 2,
+                entry_node_key: "test",
+              },
+            ],
+          },
+          node_step_keys: {},
+          step_node_keys: {
+            workflow_step_1: "test",
+            workflow_step_2: "fix",
+          },
+        }),
+        started_at: "2026-12-20T10:00:01Z",
+        completed_at: "2026-12-20T10:00:01Z",
+        created_at: "2026-12-20T10:00:01Z",
+      },
+      {
+        id: 12,
+        task_id: 1,
+        step_key: "loop_group_ci_loop",
+        step_type: "loop_group",
+        title: "CI Retry Loop",
+        status: "failed",
+        subtitle: "Failed at iteration 1 of 2",
+        logs: "[Iteration 1/2] Inner node failed without matching handler.\n",
+        config_json: null,
+        started_at: "2026-12-20T10:00:02Z",
+        completed_at: "2026-12-20T10:00:30Z",
+        created_at: "2026-12-20T10:00:02Z",
+      },
+      {
+        id: 13,
+        task_id: 1,
+        step_key: "workflow_step_1",
+        step_type: "script",
+        title: "Run Suite",
+        status: "failed",
+        logs: "Test failed\n",
+        started_at: "2026-12-20T10:00:03Z",
+        completed_at: "2026-12-20T10:00:15Z",
+        created_at: "2026-12-20T10:00:03Z",
+      },
+      {
+        id: 14,
+        task_id: 1,
+        step_key: "workflow_step_2",
+        step_type: "ai_agent",
+        title: "Patch Code",
+        status: "failed",
+        logs: "Fix interrupted\n",
+        started_at: "2026-12-20T10:00:16Z",
+        completed_at: "2026-12-20T10:00:30Z",
+        created_at: "2026-12-20T10:00:16Z",
+      },
+    ];
+
+    await app.boot(
+      createPopulatedSeed({
+        tasks: [createTask({ id: 1, pr_url: null })],
+        stepsByTask: { 1: steps },
+        telemetryByTask: { 1: [] },
+        prDetailsByTask: {},
+        prDetailsByUrl: {},
+      }),
+    );
+
+    await expect(app.timeline.loopGroupExitStatus(0)).toHaveText("Failed");
+    await expect(app.timeline.loopGroupRetryButton(0)).toBeVisible();
+
+    await app.timeline.loopGroupRetryButton(0).click();
+
+    await expect
+      .poll(async () => (await app.getCalls("retry_task_workflow")).length)
+      .toBe(1);
+    expect((await app.getCalls("retry_task_workflow"))[0].args).toEqual({
+      taskId: 1,
+      stepKey: "loop_group_ci_loop",
+    });
+
+    await expect(app.timeline.loopGroupExitStatus(0)).toHaveText("Running");
+    await expect(app.timeline.loopGroupRetryButton(0)).toHaveCount(0);
+
+    // Emit completion of the retried loop attempt from iteration 1
+    await app.emitEvent("task-step-updated", {
+      task_id: 1,
+      step: {
+        id: 15,
+        task_id: 1,
+        step_key: "workflow_step_3",
+        step_type: "script",
+        title: "Run Suite",
+        status: "completed",
+        subtitle: "pnpm test",
+        logs: "All tests passed.\n",
+        config_json: null,
+        started_at: "2026-12-20T10:01:01Z",
+        completed_at: "2026-12-20T10:01:15Z",
+        created_at: "2026-12-20T10:01:01Z",
+      },
+    });
+    await app.emitEvent("task-step-updated", {
+      task_id: 1,
+      step: {
+        id: 16,
+        task_id: 1,
+        step_key: "loop_group_ci_loop_2",
+        step_type: "loop_group",
+        title: "CI Retry Loop",
+        status: "completed",
+        subtitle: "Exited at iteration 1 of 2",
+        logs: "[Iteration 1/2] Entering 'test'\n[Iteration 1/2] Exit edge fired; loop group completed.\n",
+        config_json: null,
+        started_at: "2026-12-20T10:01:00Z",
+        completed_at: "2026-12-20T10:01:15Z",
+        created_at: "2026-12-20T10:01:00Z",
+      },
+    });
+
+    await expect(app.timeline.loopGroupExitStatus(0)).toHaveText("Exited");
+    await expect(app.timeline.loopGroupRetryButton(0)).toHaveCount(0);
+    await expect(app.timeline.endNode("end_ok")).toBeVisible();
+    await expect(
+      app.timeline.workflowDurationPill.filter({
+        hasText: /·\s+Completed/,
       }),
     ).toBeVisible();
   });

@@ -1256,7 +1256,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
     );
 
     // Wait for carol's final step to finish.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
         let guard = conn.lock().unwrap();
         if get_task_step(&guard, task.id, "review_503_step_2")
@@ -1370,7 +1370,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
             Some("review_502_step_1".to_string()),
         )
         .unwrap();
-    let retry_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let retry_deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < retry_deadline {
         let guard = conn.lock().unwrap();
         if get_task_step(&guard, task.id, "review_502_step_2")

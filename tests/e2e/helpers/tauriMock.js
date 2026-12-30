@@ -1911,6 +1911,68 @@ function tauriMockInitScript(initialSeed) {
         state.stepsByTask[taskId] = [];
       }
       const steps = state.stepsByTask[taskId];
+
+      if (typeof stepKey === "string" && stepKey.startsWith("loop_group_")) {
+        const graphStep = steps.find(
+          (s) =>
+            s.step_key === "workflow_graph" || s.step_type === "workflow_graph",
+        );
+        let loopGroups = [];
+        if (graphStep?.config_json) {
+          try {
+            const parsed = JSON.parse(graphStep.config_json);
+            if (Array.isArray(parsed?.graph?.loop_groups)) {
+              loopGroups = parsed.graph.loop_groups;
+            }
+          } catch {
+            loopGroups = [];
+          }
+        }
+        const rest = stepKey.slice("loop_group_".length);
+        let matchedGroup = loopGroups.find((g) => g.group_key === rest) ?? null;
+        if (!matchedGroup) {
+          const suffixMatch = /^(.+)_(\d+)$/.exec(rest);
+          if (suffixMatch) {
+            matchedGroup =
+              loopGroups.find((g) => g.group_key === suffixMatch[1]) ?? null;
+          }
+        }
+        if (!matchedGroup) {
+          throw new Error(
+            `Workflow loop group '${stepKey}' not found for retry`,
+          );
+        }
+        const existingCount = steps.filter((s) => {
+          if (s.step_type !== "loop_group") return false;
+          const sRest = String(s.step_key || "").replace(/^loop_group_/, "");
+          if (sRest === matchedGroup.group_key) return true;
+          const m = /^(.+)_(\d+)$/.exec(sRest);
+          return Boolean(m && m[1] === matchedGroup.group_key);
+        }).length;
+        const nextCount = existingCount + 1;
+        const nextKey =
+          nextCount <= 1
+            ? `loop_group_${matchedGroup.group_key}`
+            : `loop_group_${matchedGroup.group_key}_${nextCount}`;
+        const limit = Math.max(0, Number(matchedGroup.iteration_limit) || 0);
+        const nextStep = {
+          id: state.nextIds.step++,
+          task_id: taskId,
+          step_key: nextKey,
+          step_type: "loop_group",
+          title: matchedGroup.label?.trim() || matchedGroup.group_key,
+          status: limit === 0 ? "pending" : "in_progress",
+          subtitle: limit === 0 ? null : `Iteration 1 of ${limit}`,
+          logs: "",
+          config_json: null,
+          started_at: limit === 0 ? null : nowIso(),
+          completed_at: null,
+          created_at: nowIso(),
+        };
+        steps.push(nextStep);
+        return [clone(nextStep)];
+      }
+
       const wfIndices = [];
       steps.forEach((s, idx) => {
         if (
