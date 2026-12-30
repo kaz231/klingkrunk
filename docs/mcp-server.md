@@ -148,19 +148,19 @@ If you run a development instance with a custom `KLINGKRUNK_DATA_DIR` (see [Para
 
 ## Available Tools
 
-| Tool              | Description                                                                    | Required Arguments                                                                        |
-| ----------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| `list_projects`   | List projects registered in the running KlingKrunk desktop app                 | None                                                                                      |
-| `get_project`     | Fetch metadata for a single project                                            | `project_id` (integer >= 1)                                                               |
-| `list_workflows`  | List workflows configured for a project                                        | `project_id` (integer >= 1)                                                               |
-| `create_workflow` | Create a new workflow on a project (subject to host scope and approval policy) | `project_id`, `name`, `branch_template` (optional: `is_default`, `base_branch`, `steps`)  |
-| `update_workflow` | Update an existing workflow (subject to host scope and approval policy)        | `workflow_id`, `name`, `branch_template` (optional: `is_default`, `base_branch`, `steps`) |
+| Tool               | Description                                                                                          | Required Arguments                                                                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `projects_list`    | Enumerate all registered repositories and workspaces across the running KlingKrunk desktop app       | None                                                                                                              |
+| `projects_get`     | Fetch full configuration metadata for one repository by `project_id`                                 | `project_id` (integer >= 1)                                                                                       |
+| `workflows_list`   | Inspect every automation pipeline configured under one `project_id`                                  | `project_id` (integer >= 1)                                                                                       |
+| `workflows_create` | Add a brand-new workflow onto a target project (subject to host scope and approval policy)           | `project_id`, `name`, `branch_template` (optional: `is_default`, `base_branch`, `nodes`, `edges`, `loop_groups`)  |
+| `workflows_update` | Replace an existing workflow definition by `workflow_id` (subject to host scope and approval policy) | `workflow_id`, `name`, `branch_template` (optional: `is_default`, `base_branch`, `nodes`, `edges`, `loop_groups`) |
 
 ## Security & Host Approval Policy
 
 - **Local Isolation**: The IPC directory (`0700`), Unix socket (`0600`), and session metadata file (`0600`) are restricted to the current OS user, with peer UID verification and a per-session bearer token handshake (`authenticate`). Symlinked IPC paths are rejected.
-- **Read-Only & Standard Writes**: `list_projects`, `get_project`, and `list_workflows` are read-only and execute directly. `create_workflow` is classified as a standard write when `is_default` is `false` and its steps do not include privileged step types.
-- **Fail-Closed Privileged Guard**: `update_workflow`, `create_workflow` with `is_default: true`, and workflows containing shell/build steps (`script`, `js_script`, `js_install`, `makefile`), external git/provider mutations (`commit_push`, `create_pull_request`, `update_pr_description`, `github_mcp`, `issue_update`, `slack_notification`), or non-sandboxed/non-`plan` `ai_agent` steps require secondary host approval and currently fail closed with `ApprovalRequired`.
+- **Read-Only & Standard Writes**: `projects_list`, `projects_get`, and `workflows_list` are read-only and execute directly. `workflows_create` is classified as a standard write when `is_default` is `false` and its nodes do not include privileged node types.
+- **Fail-Closed Privileged Guard**: `workflows_update`, `workflows_create` with `is_default: true`, and workflows containing shell/build nodes (`script`, `js_script`, `js_install`, `makefile`), external git/provider mutations (`commit_push`, `create_pull_request`, `update_pr_description`, `github_mcp`, `issue_update`, `slack_notification`), or non-sandboxed/non-`plan` `ai_agent` nodes require secondary host approval and currently fail closed with `ApprovalRequired`.
 
 ## Verification & Troubleshooting
 
@@ -183,6 +183,6 @@ printf '%s\n' \
 - **`KlingKrunk local IPC session not found at .../ipc/mcp-session.json`**:
   Ensure the KlingKrunk desktop app is running, and confirm that `--data-dir` / `KLINGKRUNK_DATA_DIR` matches the running instance (`~/Library/Application Support/com.klingkrunk.app` for standard desktop launches).
 - **`ApprovalRequired: Secondary host approval denied ...`**:
-  The requested `create_workflow` or `update_workflow` payload includes privileged or destructive actions blocked by the desktop host's fail-closed approval policy. Create or edit those workflows directly in the KlingKrunk UI.
+  The requested `workflows_create` or `workflows_update` payload includes privileged or destructive actions blocked by the desktop host's fail-closed approval policy. Create or edit those workflows directly in the KlingKrunk UI.
 - **`No such file or directory` launching `klingkrunk-mcp`**:
   Confirm `KlingKrunk.app` is installed in `/Applications/` (or update the command path to `~/Applications/KlingKrunk.app/Contents/MacOS/klingkrunk-mcp` or your local `target/release/klingkrunk-mcp` build).
