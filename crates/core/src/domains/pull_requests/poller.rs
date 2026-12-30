@@ -2162,6 +2162,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-42",
                 worktree_path: "/tmp/gh-42",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -2390,6 +2391,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-42",
                 worktree_path: "/tmp/gh-42",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -3189,6 +3191,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-77",
                 worktree_path: dir.path().to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -3474,6 +3477,7 @@ mod tests {
                     issue_url: None,
                     worktree_name: key,
                     worktree_path: tmp.path().to_str().unwrap(),
+                    base_branch: None,
                     additional_context: None,
                 },
             )
@@ -3862,6 +3866,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "feat/conflict",
                 worktree_path: dir.path().to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -4260,6 +4265,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-173",
                 worktree_path: dir.path().to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -4641,6 +4647,7 @@ mod tests {
                     issue_url: None,
                     worktree_name: "gh-43",
                     worktree_path: "/tmp/gh-43",
+                    base_branch: None,
                     additional_context: None,
                 },
             )
@@ -4856,6 +4863,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "GH-185B",
                 worktree_path: dir.path().to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )

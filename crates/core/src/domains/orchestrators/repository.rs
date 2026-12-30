@@ -1659,6 +1659,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: &format!("wt-{key}"),
                 worktree_path: &format!("/tmp/wt-{key}"),
+                base_branch: None,
                 additional_context: None,
             },
         )

@@ -877,6 +877,7 @@ pub(crate) mod test_fixtures {
             issue_url: Some("https://acme.atlassian.net/browse/SF-42".to_string()),
             worktree_name: "feat/SF-42-fix-login".to_string(),
             worktree_path: "/tmp/worktrees/SF-42".to_string(),
+            base_branch: None,
             additional_context: None,
             pr_url: Some("https://github.com/acme/web/pull/99".to_string()),
             archived_at: None,
@@ -934,6 +935,7 @@ pub(crate) mod test_fixtures {
                 issue_url: None,
                 worktree_name: "wt-101",
                 worktree_path: path,
+                base_branch: None,
                 additional_context: None,
             },
         )

@@ -168,6 +168,7 @@ pub async fn create_task(
 
     let worktrees_root = app::paths::app_dir(&app, "worktrees")?;
 
+    let task_base_branch = base_branch.clone();
     let task = create_task_core(
         worktrees_root,
         project_path,
@@ -191,6 +192,7 @@ pub async fn create_task(
                     issue_url: issue_url.as_deref(),
                     worktree_name: &wt_info.name,
                     worktree_path: &wt_info.path,
+                    base_branch: task_base_branch.as_deref(),
                     additional_context: additional_context.as_deref(),
                 },
                 wt_info,
@@ -649,6 +651,7 @@ mod tests {
                             issue_url: None,
                             worktree_name: &wt_info.name,
                             worktree_path: &wt_info.path,
+                            base_branch: None,
                             additional_context: None,
                         },
                         wt_info,
@@ -724,6 +727,7 @@ mod tests {
                             issue_url: None,
                             worktree_name: &wt_info.name,
                             worktree_path: &wt_info.path,
+                            base_branch: None,
                             additional_context: None,
                         },
                         wt_info,
@@ -740,6 +744,68 @@ mod tests {
         assert_eq!(steps[0].step_key, workflow_runner::STEP_WORKTREE_CREATED);
         assert_eq!(steps[0].status, "completed");
         assert_eq!(steps[0].subtitle.as_deref(), Some("feat/SF-100-ok"));
+    }
+
+    #[test]
+    fn create_task_core_persists_selected_base_branch() {
+        let tmp = test_support::tempdir().unwrap();
+        let repo_dir = tmp.path().join("demo-repo");
+        let worktrees_root = tmp.path().join("worktrees");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&worktrees_root).unwrap();
+        init_real_git_repo(&repo_dir);
+
+        let release_branch = git::git_command(Some(&repo_dir))
+            .args(["branch", "release/v2"])
+            .output()
+            .unwrap();
+        assert!(release_branch.status.success());
+
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let proj = projects::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+
+        let selected_base = Some("release/v2".to_string());
+        let task_base_branch = selected_base.clone();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let created = rt
+            .block_on(create_task_core(
+                worktrees_root,
+                proj.path.clone(),
+                "feat/SF-102-base".to_string(),
+                selected_base,
+                |wt_info| {
+                    persist_created_task_tx(
+                        &mut conn,
+                        &NewTask {
+                            project_id: proj.id,
+                            issue_provider: "github",
+                            issue_repo: Some("acme/web"),
+                            issue_key: "#102",
+                            issue_summary: "Persist selected base branch",
+                            issue_status: None,
+                            issue_priority: None,
+                            issue_type: None,
+                            issue_assignee: None,
+                            issue_description: "",
+                            issue_url: None,
+                            worktree_name: &wt_info.name,
+                            worktree_path: &wt_info.path,
+                            base_branch: task_base_branch.as_deref(),
+                            additional_context: None,
+                        },
+                        wt_info,
+                    )
+                },
+            ))
+            .unwrap();
+
+        assert_eq!(created.base_branch.as_deref(), Some("release/v2"));
+        let reloaded = tasks::get_task(&conn, created.id).unwrap().unwrap();
+        assert_eq!(reloaded.base_branch.as_deref(), Some("release/v2"));
     }
 
     #[test]
@@ -840,6 +906,7 @@ mod tests {
             issue_url: None,
             worktree_name: "feat-1".to_string(),
             worktree_path: worktree_dir.to_string_lossy().into_owned(),
+            base_branch: None,
             additional_context: None,
             pr_url: Some("https://github.com/acme/demo/pull/1".to_string()),
             archived_at: None,
@@ -997,6 +1064,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: &wt_info.name,
                 worktree_path: &wt_info.path,
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -1018,6 +1086,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: &wt_info.name,
                 worktree_path: &wt_info.path,
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -1163,6 +1232,7 @@ mod tests {
                 issue_url: Some("https://github.com/acme/web/issues/222"),
                 worktree_name: "feat/gh-222",
                 worktree_path: proj_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: Some("Check drawer"),
             },
         )

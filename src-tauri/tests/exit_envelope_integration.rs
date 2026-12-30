@@ -223,6 +223,7 @@ fn build_harness(step_label: &str) -> IntegrationHarness {
             issue_url: None,
             worktree_name: "gh-106",
             worktree_path: wt_path,
+            base_branch: None,
             additional_context: None,
         },
     )

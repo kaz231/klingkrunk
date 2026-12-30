@@ -60,6 +60,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             issue_url TEXT,
             worktree_name TEXT NOT NULL,
             worktree_path TEXT NOT NULL,
+            base_branch TEXT,
             additional_context TEXT,
             archived_at TEXT,
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
@@ -181,6 +182,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     )?;
     ensure_column_exists(conn, "tasks", "archived_at", "TEXT")?;
     ensure_column_exists(conn, "tasks", "pr_url", "TEXT")?;
+    ensure_column_exists(conn, "tasks", "base_branch", "TEXT")?;
     ensure_column_exists(conn, "tasks", "additional_context", "TEXT")?;
 
     conn.execute_batch(
@@ -841,7 +843,74 @@ mod tests {
             task.issue_url.as_deref(),
             Some("https://jira.example/LEG-1")
         );
+        assert!(task.base_branch.is_none());
         assert!(task.additional_context.is_none());
+    }
+
+    #[test]
+    fn init_schema_adds_nullable_base_branch_to_existing_tasks_idempotently() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                path TEXT NOT NULL UNIQUE,
+                issue_source TEXT NOT NULL DEFAULT 'jira',
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            );
+            CREATE TABLE tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER NOT NULL,
+                issue_provider TEXT NOT NULL DEFAULT 'jira',
+                issue_repo TEXT,
+                issue_key TEXT NOT NULL,
+                issue_summary TEXT NOT NULL,
+                issue_status TEXT,
+                issue_priority TEXT,
+                issue_type TEXT,
+                issue_assignee TEXT,
+                issue_description TEXT NOT NULL DEFAULT '',
+                issue_url TEXT,
+                worktree_name TEXT NOT NULL,
+                worktree_path TEXT NOT NULL,
+                additional_context TEXT,
+                pr_url TEXT,
+                archived_at TEXT,
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            );
+            INSERT INTO projects (id, name, path) VALUES (1, 'legacy', '/tmp/legacy-base');
+            INSERT INTO tasks (
+                id, project_id, issue_key, issue_summary, worktree_name, worktree_path
+            ) VALUES (
+                11, 1, 'SF-11', 'Existing row without base_branch', 'sf-11', '/tmp/wt/sf-11'
+            );",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let mut stmt = conn.prepare("PRAGMA table_info(tasks)").unwrap();
+        let cols: Vec<(String, String, i64)> = stmt
+            .query_map([], |r| Ok((r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let base_col = cols
+            .iter()
+            .find(|(name, _, _)| name == "base_branch")
+            .expect("tasks.base_branch column must exist after migration");
+        assert_eq!(base_col.1, "TEXT");
+        assert_eq!(base_col.2, 0, "tasks.base_branch must be nullable");
+
+        let existing_base: Option<String> = conn
+            .query_row("SELECT base_branch FROM tasks WHERE id = 11", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(existing_base, None);
     }
 
     #[test]
@@ -923,6 +992,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "wt-1",
                 worktree_path: proj_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )

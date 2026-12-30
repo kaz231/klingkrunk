@@ -1406,6 +1406,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: issue_key,
                 worktree_path: dir.path().to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -1925,6 +1926,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-304",
                 worktree_path: dir.path().to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )

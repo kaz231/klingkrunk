@@ -1648,6 +1648,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "sf-1",
                 worktree_path: "/tmp/sf-1",
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -1703,6 +1704,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "sf-2",
                 worktree_path: "/tmp/sf-2",
+                base_branch: None,
                 additional_context: None,
             },
         )

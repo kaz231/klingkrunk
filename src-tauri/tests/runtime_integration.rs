@@ -316,6 +316,7 @@ fn workflow_multi_step_fail_fast_retry_and_slack_sidekick() {
                 issue_url: None,
                 worktree_name: "sf-10",
                 worktree_path: repo_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -646,6 +647,7 @@ fn telemetry_http_hooks_otlp_chunked_and_transcript_tailing() {
                 issue_url: None,
                 worktree_name: "sf-20",
                 worktree_path: proj_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -1118,6 +1120,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
                 issue_url: None,
                 worktree_name: "rev-10",
                 worktree_path: wt_str,
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -1498,6 +1501,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
                 issue_url: Some("https://github.com/acme/web/issues/20"),
                 worktree_name: "feat/rev-20",
                 worktree_path: wt_str,
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -1935,6 +1939,7 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
             issue_url: None,
             worktree_name: "gh-128",
             worktree_path: repo_dir.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )
@@ -2314,6 +2319,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
                 issue_url: None,
                 worktree_name: "feat/gh-138",
                 worktree_path: repo_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -2500,6 +2506,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
                 issue_url: None,
                 worktree_name: "feat/gh-139",
                 worktree_path: repo_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -2603,6 +2610,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
                 issue_url: None,
                 worktree_name: "feat/gh-140",
                 worktree_path: repo_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -2741,6 +2749,7 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
             issue_url: None,
             worktree_name: "wt-137",
             worktree_path: repo_dir.to_str().unwrap(),
+            base_branch: None,
             additional_context: None,
         },
     )
@@ -3015,6 +3024,7 @@ fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() 
                 issue_url: Some("https://acme.atlassian.net/browse/SF-42"),
                 worktree_name: "feat/SF-42",
                 worktree_path: repo_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: Some("Check auth middleware"),
             },
         )
@@ -3392,6 +3402,7 @@ fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_arc
                 issue_url: None,
                 worktree_name: "sub-1",
                 worktree_path: repo_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -3486,6 +3497,7 @@ fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_arc
                 issue_url: None,
                 worktree_name: "sub-2",
                 worktree_path: repo_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -3568,6 +3580,7 @@ fn nested_failure_sub_workflow_does_not_fire_workflow_sequence_finished_prematur
                 issue_url: None,
                 worktree_name: "sub-nested",
                 worktree_path: repo_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -3951,6 +3964,7 @@ fn orchestrator_parallel_stacked_prs_5_limit_pr_advancement_and_failure_isolatio
                 issue_url: None,
                 worktree_name: &branch,
                 worktree_path: work.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -3997,6 +4011,7 @@ fn orchestrator_parallel_stacked_prs_5_limit_pr_advancement_and_failure_isolatio
                 issue_url: None,
                 worktree_name: "feat/sub-g",
                 worktree_path: work.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -4107,6 +4122,7 @@ fn orchestrator_parallel_stacked_prs_5_limit_pr_advancement_and_failure_isolatio
                 issue_url: None,
                 worktree_name: "feat/sub-b",
                 worktree_path: work.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -4373,6 +4389,7 @@ fn runtime_workflow_graph_execution_covers_events_fan_out_loop_groups_and_multip
                 issue_url: None,
                 worktree_name: "wt-304-a",
                 worktree_path: repo_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
@@ -4393,6 +4410,7 @@ fn runtime_workflow_graph_execution_covers_events_fan_out_loop_groups_and_multip
                 issue_url: None,
                 worktree_name: "wt-304-b",
                 worktree_path: repo_dir.to_str().unwrap(),
+                base_branch: None,
                 additional_context: None,
             },
         )
