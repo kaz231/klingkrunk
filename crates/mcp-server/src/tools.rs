@@ -75,7 +75,7 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_WORKFLOWS_GET.to_string(),
-            description: "Loads the complete graph definition for one workflow_id including all nodes, edges, loop_groups, and step configs. Prefer workflows_list for browsing summaries first, or workflows_update after reading to submit graph revisions."
+            description: "Loads the complete graph definition for one workflow_id including all nodes, edges, loop_groups, and node configs. Prefer workflows_list for browsing summaries first, or workflows_update after reading to submit graph revisions."
                 .to_string(),
             input_schema: workflow_id_input_schema(),
             output_schema: workflow_output_schema.clone(),

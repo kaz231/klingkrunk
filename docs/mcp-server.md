@@ -148,14 +148,26 @@ If you run a development instance with a custom `KLINGKRUNK_DATA_DIR` (see [Para
 
 ## Available Tools
 
-| Tool               | Description                                                                                          | Required Arguments                                                                                                |
-| ------------------ | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `projects_list`    | Enumerate registered repositories with concise summary fields (default cap 20, max 100)              | None (optional: `limit`, `query`, `issue_source`)                                                                 |
-| `projects_get`     | Fetch full configuration metadata for one repository by `project_id`                                 | `project_id` (integer >= 1)                                                                                       |
-| `workflows_list`   | List concise workflow summaries under one `project_id` (default cap 20, max 100, omits graph arrays) | `project_id` (integer >= 1; optional: `limit`, `query`, `is_default`)                                             |
-| `workflows_get`    | Fetch the complete workflow graph (`nodes`, `edges`, `loop_groups`) for one `workflow_id`            | `workflow_id` (integer >= 1)                                                                                      |
-| `workflows_create` | Add a brand-new workflow onto a target project (subject to host scope and approval policy)           | `project_id`, `name`, `branch_template` (optional: `is_default`, `base_branch`, `nodes`, `edges`, `loop_groups`)  |
-| `workflows_update` | Replace an existing workflow definition by `workflow_id` (subject to host scope and approval policy) | `workflow_id`, `name`, `branch_template` (optional: `is_default`, `base_branch`, `nodes`, `edges`, `loop_groups`) |
+`tools/list` returns six tools in deterministic order, each with explicit MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), strict `inputSchema` (`additionalProperties: false`, explicit `required` arrays, property descriptions), and `outputSchema`.
+
+| Tool               | Description                                                                                           | Annotations                                                              | Arguments                                                                                                                  | Output (`structuredContent`)                                                              |
+| ------------------ | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `projects_list`    | Lists registered repositories with concise summary fields (default cap 20, max 100)                   | `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`   | Optional: `limit` (1–100), `query`, `issue_source` (`github` \| `jira`)                                                    | `{ projects, total_count, returned_count, truncated }`                                    |
+| `projects_get`     | Fetches full configuration metadata for one repository by `project_id`                                | `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`   | Required: `project_id` (integer >= 1)                                                                                      | `{ project }`                                                                             |
+| `workflows_list`   | Enumerates automation pipelines under one `project_id` as concise summaries (default cap 20, max 100) | `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`   | Required: `project_id` (integer >= 1); Optional: `limit` (1–100), `query`, `is_default`                                    | `{ workflows, total_count, returned_count, truncated }` (counts only, omits graph arrays) |
+| `workflows_get`    | Loads the complete graph definition (`nodes`, `edges`, `loop_groups`, node configs) for one workflow  | `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`   | Required: `workflow_id` (integer >= 1)                                                                                     | `{ workflow }`                                                                            |
+| `workflows_create` | Adds a brand-new workflow onto a target `project_id` (subject to host scope and approval policy)      | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false` | Required: `project_id`, `name`, `branch_template`; Optional: `is_default`, `base_branch`, `nodes`, `edges`, `loop_groups`  | `{ workflow }`                                                                            |
+| `workflows_update` | Replaces an existing workflow definition by `workflow_id` (subject to host scope and approval policy) | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`   | Required: `workflow_id`, `name`, `branch_template`; Optional: `is_default`, `base_branch`, `nodes`, `edges`, `loop_groups` | `{ workflow }`                                                                            |
+
+All six tools set `openWorldHint: false` because operations target only the local KlingKrunk desktop app over authenticated IPC.
+
+### Workflow Graph Model (`nodes`, `edges`, `loop_groups`)
+
+Workflows use a directed graph model (`nodes`, `edges`, and `loop_groups`) rather than a linear `steps` list:
+
+- **`nodes`**: Array of node objects requiring `node_key` (and defaulting `node_type` to `script`). Supported `node_type` values: `start`, `end`, `script`, `ai_agent`, `github_mcp`, `commit_push`, `create_pull_request`, `update_pr_description`, `js_script`, `js_install`, `makefile`, `issue_update`, `slack_notification`. Optional fields include `label`, `command`, `loop_group_key`, `retry_limit`, and typed node config objects (`start_config`, `end_config`, `config`, `github_config`, `commit_push_config`, `create_pr_config`, `update_pr_description_config`, `js_script_config`, `js_install_config`, `makefile_config`, `slack_notification`, `issue_update`).
+- **`edges`**: Array of `{ source_node_key, event, target_node_key }` transitions, where `event` is one of `completed`, `failed`, `code_modified`, `not_modified`, `code_review_assigned`, `merged`, `pr_conflict`, or `pr_action_failed`.
+- **`loop_groups`**: Array of bounded cycle definitions with `{ group_key, iteration_limit, entry_node_key }` and optional `label`.
 
 ## Security & Host Approval Policy
 
@@ -164,6 +176,23 @@ If you run a development instance with a custom `KLINGKRUNK_DATA_DIR` (see [Para
 - **Fail-Closed Privileged Guard**: `workflows_update`, `workflows_create` with `is_default: true`, and workflows containing shell/build nodes (`script`, `js_script`, `js_install`, `makefile`), external git/provider mutations (`commit_push`, `create_pull_request`, `update_pr_description`, `github_mcp`, `issue_update`, `slack_notification`), or non-sandboxed/non-`plan` `ai_agent` nodes require secondary host approval and currently fail closed with `ApprovalRequired`.
 
 ## Verification & Troubleshooting
+
+### MCP Audit Tests
+
+Run the unit, static lint, and task-selection audit suites for `klingkrunk-mcp-server`:
+
+```zsh
+# Run unit tests, static tool lint, and task-selection fixture audits (no live IPC socket required)
+cargo test -p klingkrunk-mcp-server --no-default-features --lib --test tool_lint --test tool_selection
+
+# Run the full klingkrunk-mcp-server test suite (includes live stdio-to-IPC integration tests)
+cargo test -p klingkrunk-mcp-server --no-default-features
+```
+
+The audit tests cover:
+
+- **`crates/mcp-server/tests/tool_lint.rs`**: Verifies unique `snake_case` tool names (1–128 characters), deterministic `tools/list` ordering across calls, description length (>= 8 words) and pairwise word overlap (< 50%), explicit `annotations`, valid `outputSchema`, `additionalProperties: false`, explicit `required` arrays, property descriptions, and absence of bare `object` schemas.
+- **`crates/mcp-server/tests/tool_selection.rs` + `crates/mcp-server/tests/fixtures/tool_selection_tasks.json`**: Verifies positive user-phrased task prompts for every tool, negative out-of-scope prompts, and key user term coverage and disambiguation against tool names and descriptions.
 
 ### Smoke-Test the Bundled Binary
 
