@@ -1,34 +1,49 @@
-use crate::ipc_client::{IpcClient, IpcClientError};
+use crate::ipc_client::IpcClient;
 use crate::protocol::{CallToolParams, CallToolResult, ToolDefinition};
+use crate::tool_errors::{invalid_arguments_result, map_ipc_error, not_found_result};
+use crate::tool_views::{
+    DEFAULT_LIST_LIMIT, ListLimit, MAX_LIST_LIMIT, PositiveId, ProjectsFilter, SearchQuery,
+    WorkflowsFilter, build_projects_list_result, build_workflows_list_result,
+};
 use klingkrunk_core::domains::agents::{
     AGENT_ID_LOCAL, CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ACCEPT_EDITS_CLI,
     PERMISSION_MODE_BYPASS, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_PLAN,
     PERMISSION_MODE_SKIP_PERMISSIONS_CLI,
 };
 use klingkrunk_core::domains::connectors::github::ALLOWED_TOOLS as ALLOWED_GITHUB_MCP_TOOLS;
+use klingkrunk_core::domains::issues::{ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting};
 use klingkrunk_core::domains::projects::PackageManager;
 use klingkrunk_core::domains::workflows::{
     STEP_TYPE_SCRIPT, VALID_ISSUE_UPDATE_CONDITIONS, WorkflowNodeEvent, WorkflowNodeType,
 };
 use klingkrunk_core::local_ipc::{
-    CreateWorkflowRequest, GetProjectRequest, IpcRequestPayload, IpcResponseData,
-    ListProjectsRequest, ListWorkflowsRequest, UpdateWorkflowRequest,
+    CreateWorkflowRequest, GetProjectRequest, GetWorkflowRequest, IpcRequestPayload,
+    IpcResponseData, ListProjectsRequest, ListWorkflowsRequest, UpdateWorkflowRequest,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const TOOL_PROJECTS_LIST: &str = "projects_list";
 pub const TOOL_PROJECTS_GET: &str = "projects_get";
 pub const TOOL_WORKFLOWS_LIST: &str = "workflows_list";
+pub const TOOL_WORKFLOWS_GET: &str = "workflows_get";
 pub const TOOL_WORKFLOWS_CREATE: &str = "workflows_create";
 pub const TOOL_WORKFLOWS_UPDATE: &str = "workflows_update";
+
+pub const ALL_TOOL_NAMES: &[&str] = &[
+    TOOL_PROJECTS_LIST,
+    TOOL_PROJECTS_GET,
+    TOOL_WORKFLOWS_LIST,
+    TOOL_WORKFLOWS_GET,
+    TOOL_WORKFLOWS_CREATE,
+    TOOL_WORKFLOWS_UPDATE,
+];
 
 /// Errors raised before executing a tool against the local IPC host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolDispatchError {
     UnknownTool(String),
-    InvalidArguments(String),
 }
 
 fn coding_agent_ids() -> Vec<&'static str> {
@@ -544,6 +559,77 @@ fn project_id_input_schema() -> Value {
     })
 }
 
+fn projects_list_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_LIST_LIMIT,
+                "default": DEFAULT_LIST_LIMIT,
+                "description": "Maximum number of project summaries to return, between 1 and 100; defaults to 20 (for example: 20)."
+            },
+            "query": {
+                "type": "string",
+                "description": "Optional case-insensitive substring filter matched against project name or path (for example: \"klingkrunk\")."
+            },
+            "issue_source": {
+                "type": "string",
+                "enum": [ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA],
+                "description": "Optional issue tracker provider filter restricting results to one source (for example: \"github\")."
+            }
+        },
+        "required": [],
+        "additionalProperties": false
+    })
+}
+
+fn workflows_list_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "project_id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Numeric project identifier owning the workflows (for example: 1)."
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_LIST_LIMIT,
+                "default": DEFAULT_LIST_LIMIT,
+                "description": "Maximum number of workflow summaries to return, between 1 and 100; defaults to 20 (for example: 20)."
+            },
+            "query": {
+                "type": "string",
+                "description": "Optional case-insensitive substring filter matched against workflow name or branch_template (for example: \"ci\")."
+            },
+            "is_default": {
+                "type": "boolean",
+                "description": "Optional filter matching only default or non-default pipelines (for example: true)."
+            }
+        },
+        "required": ["project_id"],
+        "additionalProperties": false
+    })
+}
+
+fn workflow_id_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "workflow_id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Numeric workflow identifier (for example: 42)."
+            }
+        },
+        "required": ["workflow_id"],
+        "additionalProperties": false
+    })
+}
+
 fn workflow_mutation_input_schema(
     id_field: &str,
     id_description: &str,
@@ -633,26 +719,27 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: TOOL_PROJECTS_LIST.to_string(),
-            description: "Enumerates all registered repositories and workspaces across the running desktop app. Returns a projects array containing id, name, path, issue_source, and orchestrator_model for each codebase. Pick projects_get if you already know a numeric project_id."
+            description: "Lists registered repositories with optional query or issue_source filters, returning concise summary fields (id, name, path, issue_source, orchestrator_model) capped at 20 results by default (max 100) alongside total_count and truncated flags. Call projects_get for full repository configuration."
                 .to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {},
-                "required": [],
-                "additionalProperties": false
-            }),
+            input_schema: projects_list_input_schema(),
         },
         ToolDefinition {
             name: TOOL_PROJECTS_GET.to_string(),
-            description: "Fetches full configuration metadata for one repository looked up by project_id. Returns a project record (or null when absent) with jira_jql, github_connector_id, slack_connector_id, orchestrator_agent_id, and orchestrator_workflow_id. Call projects_list to discover available IDs, or workflows_list for pipelines."
+            description: "Fetches full configuration metadata for one repository looked up by project_id, including jira_jql, github_connector_id, slack_connector_id, orchestrator_agent_id, and orchestrator_workflow_id. Returns an actionable error when absent; call projects_list first to discover valid repository IDs."
                 .to_string(),
             input_schema: project_id_input_schema(),
         },
         ToolDefinition {
             name: TOOL_WORKFLOWS_LIST.to_string(),
-            description: "Inspects every automation pipeline configured under one project_id. Returns workflows entries holding id, name, is_default, branch_template, base_branch, nodes, edges, and loop_groups. Use projects_get for repo settings, or workflows_create / workflows_update to author graph edits."
+            description: "Enumerates automation pipelines under one project_id with optional query and is_default filters, returning concise summaries (node_count, edge_count, loop_group_count without graph arrays) capped at 20 entries by default (max 100). Call workflows_get with a workflow_id to inspect full graph details."
                 .to_string(),
-            input_schema: project_id_input_schema(),
+            input_schema: workflows_list_input_schema(),
+        },
+        ToolDefinition {
+            name: TOOL_WORKFLOWS_GET.to_string(),
+            description: "Loads the complete graph definition for one workflow_id including all nodes, edges, loop_groups, and step configs. Prefer workflows_list for browsing summaries first, or workflows_update after reading to submit graph revisions."
+                .to_string(),
+            input_schema: workflow_id_input_schema(),
         },
         ToolDefinition {
             name: TOOL_WORKFLOWS_CREATE.to_string(),
@@ -668,7 +755,7 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_WORKFLOWS_UPDATE.to_string(),
-            description: "Replaces the name, branch_template, base_branch, nodes, edges, or loop_groups of an existing pipeline by workflow_id (requires host confirmation). Yields the saved record including updated_at. Choose workflows_create to insert a fresh automation, or workflows_list to inspect current definitions first."
+            description: "Replaces the name, branch_template, base_branch, nodes, edges, or loop_groups of an existing pipeline by workflow_id (requires host confirmation). Yields the saved record including updated_at. Choose workflows_create to insert a fresh automation, or workflows_get to inspect current definitions first."
                 .to_string(),
             input_schema: workflow_mutation_input_schema(
                 "workflow_id",
@@ -681,81 +768,180 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
     ]
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectsListArgs {
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    issue_source: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectsGetArgs {
+    project_id: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowsListArgs {
+    project_id: i64,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    is_default: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowsGetArgs {
+    workflow_id: i64,
+}
+
+enum ToolView {
+    ProjectsList(ProjectsFilter),
+    ProjectsGet { project_id: i64 },
+    WorkflowsList(WorkflowsFilter),
+    WorkflowsGet { workflow_id: i64 },
+    Passthrough,
+}
+
+struct PreparedToolCall {
+    payload: IpcRequestPayload,
+    view: ToolView,
+}
+
 /// Validates tool arguments and executes the corresponding local IPC call.
 pub async fn dispatch_tool_call(
     ipc_client: &dyn IpcClient,
     params: CallToolParams,
 ) -> Result<CallToolResult, ToolDispatchError> {
-    let payload = build_ipc_payload(&params.name, params.arguments)?;
+    if !is_known_tool(&params.name) {
+        return Err(ToolDispatchError::UnknownTool(params.name));
+    }
 
-    match ipc_client.call(payload).await {
-        Ok(data) => Ok(map_ipc_success(data)),
-        Err(err) => Ok(map_ipc_error(err)),
+    let prepared = match prepare_tool_call(&params.name, params.arguments) {
+        Ok(prepared) => prepared,
+        Err(detail) => return Ok(invalid_arguments_result(&params.name, &detail)),
+    };
+
+    match ipc_client.call(prepared.payload).await {
+        Ok(data) => Ok(map_ipc_success(data, prepared.view)),
+        Err(err) => Ok(map_ipc_error(&params.name, err)),
     }
 }
 
-fn build_ipc_payload(
-    name: &str,
-    arguments: Option<Value>,
-) -> Result<IpcRequestPayload, ToolDispatchError> {
+fn is_known_tool(name: &str) -> bool {
+    ALL_TOOL_NAMES.contains(&name)
+}
+
+#[cfg(test)]
+fn build_ipc_payload(name: &str, arguments: Option<Value>) -> Result<IpcRequestPayload, String> {
+    if !is_known_tool(name) {
+        return Err(format!("Unknown tool: {name}"));
+    }
+    prepare_tool_call(name, arguments).map(|prepared| prepared.payload)
+}
+
+fn prepare_tool_call(name: &str, arguments: Option<Value>) -> Result<PreparedToolCall, String> {
     let args_value = normalize_tool_arguments(arguments)?;
 
     match name {
         TOOL_PROJECTS_LIST => {
-            ensure_empty_object(&args_value)?;
-            Ok(IpcRequestPayload::ListProjects(ListProjectsRequest {}))
+            let args: ProjectsListArgs = parse_args(args_value)?;
+            let filter = ProjectsFilter {
+                limit: ListLimit::parse(args.limit)?,
+                query: SearchQuery::from_optional(args.query),
+                issue_source: args
+                    .issue_source
+                    .as_deref()
+                    .map(IssueHosting::parse)
+                    .transpose()?,
+            };
+            Ok(PreparedToolCall {
+                payload: IpcRequestPayload::ListProjects(ListProjectsRequest {}),
+                view: ToolView::ProjectsList(filter),
+            })
         }
         TOOL_PROJECTS_GET => {
-            let req: GetProjectRequest = parse_args(args_value)?;
-            Ok(IpcRequestPayload::GetProject(req))
+            let args: ProjectsGetArgs = parse_args(args_value)?;
+            let project_id = PositiveId::parse("project_id", args.project_id)?.get();
+            Ok(PreparedToolCall {
+                payload: IpcRequestPayload::GetProject(GetProjectRequest { project_id }),
+                view: ToolView::ProjectsGet { project_id },
+            })
         }
         TOOL_WORKFLOWS_LIST => {
-            let req: ListWorkflowsRequest = parse_args(args_value)?;
-            Ok(IpcRequestPayload::ListWorkflows(req))
+            let args: WorkflowsListArgs = parse_args(args_value)?;
+            let project_id = PositiveId::parse("project_id", args.project_id)?.get();
+            let filter = WorkflowsFilter {
+                limit: ListLimit::parse(args.limit)?,
+                query: SearchQuery::from_optional(args.query),
+                is_default: args.is_default,
+            };
+            Ok(PreparedToolCall {
+                payload: IpcRequestPayload::ListWorkflows(ListWorkflowsRequest { project_id }),
+                view: ToolView::WorkflowsList(filter),
+            })
+        }
+        TOOL_WORKFLOWS_GET => {
+            let args: WorkflowsGetArgs = parse_args(args_value)?;
+            let workflow_id = PositiveId::parse("workflow_id", args.workflow_id)?.get();
+            Ok(PreparedToolCall {
+                payload: IpcRequestPayload::GetWorkflow(GetWorkflowRequest { workflow_id }),
+                view: ToolView::WorkflowsGet { workflow_id },
+            })
         }
         TOOL_WORKFLOWS_CREATE => {
             let mut normalized = args_value;
             normalize_workflow_graph_fields(&mut normalized);
             let req: CreateWorkflowRequest = parse_args(normalized)?;
-            Ok(IpcRequestPayload::CreateWorkflow(req))
+            PositiveId::parse("project_id", req.project_id)?;
+            validate_non_empty_field("name", &req.name)?;
+            validate_non_empty_field("branch_template", &req.branch_template)?;
+            Ok(PreparedToolCall {
+                payload: IpcRequestPayload::CreateWorkflow(req),
+                view: ToolView::Passthrough,
+            })
         }
         TOOL_WORKFLOWS_UPDATE => {
             let mut normalized = args_value;
             normalize_workflow_graph_fields(&mut normalized);
             let req: UpdateWorkflowRequest = parse_args(normalized)?;
-            Ok(IpcRequestPayload::UpdateWorkflow(req))
+            PositiveId::parse("workflow_id", req.workflow_id)?;
+            validate_non_empty_field("name", &req.name)?;
+            validate_non_empty_field("branch_template", &req.branch_template)?;
+            Ok(PreparedToolCall {
+                payload: IpcRequestPayload::UpdateWorkflow(req),
+                view: ToolView::Passthrough,
+            })
         }
-        other => Err(ToolDispatchError::UnknownTool(other.to_string())),
+        other => Err(format!("Unknown tool: {other}")),
     }
 }
 
-fn normalize_tool_arguments(arguments: Option<Value>) -> Result<Value, ToolDispatchError> {
+fn normalize_tool_arguments(arguments: Option<Value>) -> Result<Value, String> {
     match arguments {
         None | Some(Value::Null) => Ok(Value::Object(Default::default())),
         Some(val @ Value::Object(_)) => Ok(val),
-        Some(_) => Err(ToolDispatchError::InvalidArguments(
-            "Tool `arguments` must be a JSON object".to_string(),
-        )),
+        Some(_) => Err("Tool `arguments` must be a JSON object".to_string()),
     }
 }
 
-fn ensure_empty_object(value: &Value) -> Result<(), ToolDispatchError> {
-    let Some(map) = value.as_object() else {
-        return Err(ToolDispatchError::InvalidArguments(
-            "Tool `arguments` must be a JSON object".to_string(),
-        ));
-    };
-    if let Some(unexpected) = map.keys().next() {
-        return Err(ToolDispatchError::InvalidArguments(format!(
-            "Unexpected argument `{unexpected}`"
-        )));
+fn validate_non_empty_field(field: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("`{field}` must be a non-empty string"));
     }
     Ok(())
 }
 
-fn parse_args<T: DeserializeOwned>(value: Value) -> Result<T, ToolDispatchError> {
-    serde_json::from_value(value)
-        .map_err(|err| ToolDispatchError::InvalidArguments(format!("Invalid arguments: {err}")))
+fn parse_args<T: DeserializeOwned>(value: Value) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|err| err.to_string())
 }
 
 /// Ensures optional `label` fields on `WorkflowNodeInput` and `WorkflowLoopGroupInput`
@@ -780,14 +966,33 @@ fn normalize_workflow_graph_fields(args: &mut Value) {
     }
 }
 
-fn map_ipc_success(data: IpcResponseData) -> CallToolResult {
-    match data {
-        IpcResponseData::ListProjects(resp) => to_tool_result(&resp),
-        IpcResponseData::GetProject(resp) => to_tool_result(&resp),
-        IpcResponseData::ListWorkflows(resp) => to_tool_result(&resp),
-        IpcResponseData::CreateWorkflow(resp) => to_tool_result(&resp),
-        IpcResponseData::UpdateWorkflow(resp) => to_tool_result(&resp),
-        IpcResponseData::Authenticate(resp) => to_tool_result(&resp),
+fn map_ipc_success(data: IpcResponseData, view: ToolView) -> CallToolResult {
+    match (data, view) {
+        (IpcResponseData::ListProjects(resp), ToolView::ProjectsList(filter)) => {
+            to_tool_result(&build_projects_list_result(resp.projects, &filter))
+        }
+        (IpcResponseData::GetProject(resp), ToolView::ProjectsGet { project_id }) => {
+            match resp.project {
+                Some(project) => to_tool_result(&json!({ "project": project })),
+                None => not_found_result(TOOL_PROJECTS_GET, project_id),
+            }
+        }
+        (IpcResponseData::ListWorkflows(resp), ToolView::WorkflowsList(filter)) => {
+            to_tool_result(&build_workflows_list_result(resp.workflows, &filter))
+        }
+        (IpcResponseData::GetWorkflow(resp), ToolView::WorkflowsGet { workflow_id }) => {
+            match resp.workflow {
+                Some(workflow) => to_tool_result(&json!({ "workflow": workflow })),
+                None => not_found_result(TOOL_WORKFLOWS_GET, workflow_id),
+            }
+        }
+        (IpcResponseData::ListProjects(resp), _) => to_tool_result(&resp),
+        (IpcResponseData::GetProject(resp), _) => to_tool_result(&resp),
+        (IpcResponseData::ListWorkflows(resp), _) => to_tool_result(&resp),
+        (IpcResponseData::GetWorkflow(resp), _) => to_tool_result(&resp),
+        (IpcResponseData::CreateWorkflow(resp), _) => to_tool_result(&resp),
+        (IpcResponseData::UpdateWorkflow(resp), _) => to_tool_result(&resp),
+        (IpcResponseData::Authenticate(resp), _) => to_tool_result(&resp),
     }
 }
 
@@ -800,15 +1005,17 @@ fn to_tool_result<T: Serialize>(value: &T) -> CallToolResult {
     }
 }
 
-fn map_ipc_error(err: IpcClientError) -> CallToolResult {
-    CallToolResult::error_text(err.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ipc_client::IpcClientError;
     use crate::protocol::ToolContent;
-    use klingkrunk_core::local_ipc::{IpcError, IpcErrorCode, ListProjectsResponse};
+    use klingkrunk_core::domains::projects::Project;
+    use klingkrunk_core::domains::workflows::Workflow;
+    use klingkrunk_core::local_ipc::{
+        GetProjectResponse, GetWorkflowResponse, IpcError, IpcErrorCode, ListProjectsResponse,
+        ListWorkflowsResponse,
+    };
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::Mutex;
@@ -851,6 +1058,7 @@ mod tests {
                 "projects_list",
                 "projects_get",
                 "workflows_list",
+                "workflows_get",
                 "workflows_create",
                 "workflows_update",
             ]
@@ -901,7 +1109,10 @@ mod tests {
     #[test]
     fn maps_object_first_tool_names_to_ipc_payloads_and_rejects_legacy_names() {
         assert!(matches!(
-            build_ipc_payload(TOOL_PROJECTS_LIST, None),
+            build_ipc_payload(
+                TOOL_PROJECTS_LIST,
+                Some(json!({ "limit": 5, "query": "demo", "issue_source": "github" }))
+            ),
             Ok(IpcRequestPayload::ListProjects(_))
         ));
         assert!(matches!(
@@ -911,9 +1122,18 @@ mod tests {
             }))
         ));
         assert!(matches!(
-            build_ipc_payload(TOOL_WORKFLOWS_LIST, Some(json!({ "project_id": 7 }))),
+            build_ipc_payload(
+                TOOL_WORKFLOWS_LIST,
+                Some(json!({ "project_id": 7, "limit": 10, "is_default": true }))
+            ),
             Ok(IpcRequestPayload::ListWorkflows(ListWorkflowsRequest {
                 project_id: 7
+            }))
+        ));
+        assert!(matches!(
+            build_ipc_payload(TOOL_WORKFLOWS_GET, Some(json!({ "workflow_id": 9 }))),
+            Ok(IpcRequestPayload::GetWorkflow(GetWorkflowRequest {
+                workflow_id: 9
             }))
         ));
         assert!(matches!(
@@ -943,18 +1163,19 @@ mod tests {
             "list_projects",
             "get_project",
             "list_workflows",
+            "get_workflow",
             "create_workflow",
             "update_workflow",
         ] {
             assert_eq!(
                 build_ipc_payload(legacy, None).unwrap_err(),
-                ToolDispatchError::UnknownTool(legacy.to_string())
+                format!("Unknown tool: {legacy}")
             );
         }
     }
 
     #[tokio::test]
-    async fn rejects_unknown_tools_and_invalid_arguments() {
+    async fn rejects_unknown_tools_and_returns_actionable_is_error_for_invalid_arguments() {
         let client =
             FakeIpcClient::returning(Ok(IpcResponseData::ListProjects(ListProjectsResponse {
                 projects: Vec::new(),
@@ -974,31 +1195,352 @@ mod tests {
             ToolDispatchError::UnknownTool("delete_everything".to_string())
         );
 
-        let extra_arg = dispatch_tool_call(
-            &client,
+        let invalid_cases = vec![
+            (
+                TOOL_PROJECTS_LIST,
+                Some(json!({"unexpected": 1})),
+                "Example:",
+            ),
+            (TOOL_PROJECTS_LIST, Some(json!({"limit": 0})), "1 and 100"),
+            (TOOL_PROJECTS_LIST, Some(json!({"limit": 101})), "1 and 100"),
+            (
+                TOOL_PROJECTS_LIST,
+                Some(json!({"issue_source": "linear"})),
+                "github",
+            ),
+            (TOOL_PROJECTS_GET, Some(json!({})), "projects_list"),
+            (
+                TOOL_PROJECTS_GET,
+                Some(json!({"project_id": 0})),
+                "Example:",
+            ),
+            (
+                TOOL_WORKFLOWS_LIST,
+                Some(json!({"project_id": -1})),
+                "Example:",
+            ),
+            (
+                TOOL_WORKFLOWS_GET,
+                Some(json!({"workflow_id": 0})),
+                "workflows_list",
+            ),
+            (
+                TOOL_WORKFLOWS_CREATE,
+                Some(json!({"project_id": 1, "name": "   ", "branch_template": "feat/{key}"})),
+                "Example:",
+            ),
+            (TOOL_PROJECTS_GET, Some(json!(["bad"])), "JSON object"),
+        ];
+
+        for (tool_name, args, expected_snippet) in invalid_cases {
+            let res = dispatch_tool_call(
+                &client,
+                CallToolParams {
+                    name: tool_name.to_string(),
+                    arguments: args,
+                },
+            )
+            .await
+            .expect("validation error should return CallToolResult with isError: true");
+            assert!(res.is_error, "expected is_error for {tool_name}");
+            let ToolContent::Text { text } = &res.content[0];
+            assert!(
+                text.contains(expected_snippet),
+                "expected `{expected_snippet}` in `{text}`"
+            );
+            assert!(text.contains("Example:"), "expected example in `{text}`");
+        }
+        assert!(client.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn returns_actionable_is_error_when_project_or_workflow_not_found() {
+        let missing_project_client =
+            FakeIpcClient::returning(Ok(IpcResponseData::GetProject(GetProjectResponse {
+                project: None,
+            })));
+        let proj_res = dispatch_tool_call(
+            &missing_project_client,
             CallToolParams {
-                name: TOOL_PROJECTS_LIST.to_string(),
-                arguments: Some(json!({"unexpected": 1})),
+                name: TOOL_PROJECTS_GET.to_string(),
+                arguments: Some(json!({ "project_id": 404 })),
             },
         )
         .await
-        .unwrap_err();
-        assert!(matches!(extra_arg, ToolDispatchError::InvalidArguments(_)));
+        .unwrap();
+        assert!(proj_res.is_error);
+        let ToolContent::Text { text: proj_text } = &proj_res.content[0];
+        assert!(proj_text.contains("404"));
+        assert!(proj_text.contains("projects_list"));
+        assert!(proj_text.contains("project_id"));
 
-        let missing_project_id = dispatch_tool_call(
+        let missing_wf_client =
+            FakeIpcClient::returning(Ok(IpcResponseData::GetWorkflow(GetWorkflowResponse {
+                workflow: None,
+            })));
+        let wf_res = dispatch_tool_call(
+            &missing_wf_client,
+            CallToolParams {
+                name: TOOL_WORKFLOWS_GET.to_string(),
+                arguments: Some(json!({ "workflow_id": 999 })),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(wf_res.is_error);
+        let ToolContent::Text { text: wf_text } = &wf_res.content[0];
+        assert!(wf_text.contains("999"));
+        assert!(wf_text.contains("workflows_list"));
+    }
+
+    #[tokio::test]
+    async fn maps_all_ipc_client_error_variants_to_actionable_messages() {
+        let cases = vec![
+            (
+                TOOL_PROJECTS_LIST,
+                IpcClientError::HostUnavailable("socket missing".to_string()),
+                "Start the KlingKrunk desktop app",
+            ),
+            (
+                TOOL_PROJECTS_LIST,
+                IpcClientError::SessionInvalid("bad perms".to_string()),
+                "mcp-session.json",
+            ),
+            (
+                TOOL_WORKFLOWS_LIST,
+                IpcClientError::Transport("timeout".to_string()),
+                "limit",
+            ),
+            (
+                TOOL_WORKFLOWS_LIST,
+                IpcClientError::HostError(IpcError::new(
+                    IpcErrorCode::NotFound,
+                    "Project 77 not found",
+                )),
+                "projects_list",
+            ),
+            (
+                TOOL_WORKFLOWS_UPDATE,
+                IpcClientError::HostError(IpcError::new(
+                    IpcErrorCode::NotFound,
+                    "Workflow 88 not found",
+                )),
+                "workflows_list",
+            ),
+            (
+                TOOL_WORKFLOWS_CREATE,
+                IpcClientError::HostError(IpcError::new(
+                    IpcErrorCode::ApprovalRequired,
+                    "Secondary host approval denied",
+                )),
+                "Avoid privileged",
+            ),
+            (
+                TOOL_PROJECTS_GET,
+                IpcClientError::HostError(IpcError::new(
+                    IpcErrorCode::Forbidden,
+                    "Outside allowed root",
+                )),
+                "projects_list",
+            ),
+            (
+                TOOL_WORKFLOWS_CREATE,
+                IpcClientError::HostError(IpcError::new(
+                    IpcErrorCode::InvalidInput,
+                    "Missing end node",
+                )),
+                "Example:",
+            ),
+            (
+                TOOL_PROJECTS_LIST,
+                IpcClientError::HostError(IpcError::new(
+                    IpcErrorCode::RateLimited,
+                    "Too many requests",
+                )),
+                "Wait briefly",
+            ),
+            (
+                TOOL_PROJECTS_LIST,
+                IpcClientError::HostError(IpcError::new(IpcErrorCode::Unauthorized, "Bad token")),
+                "reconnects",
+            ),
+            (
+                TOOL_PROJECTS_LIST,
+                IpcClientError::HostError(IpcError::new(
+                    IpcErrorCode::ProtocolVersionMismatch,
+                    "Version 99",
+                )),
+                "matching builds",
+            ),
+            (
+                TOOL_WORKFLOWS_CREATE,
+                IpcClientError::HostError(IpcError::new(IpcErrorCode::FrameTooLarge, "Too big")),
+                "Reduce the request payload size",
+            ),
+            (
+                TOOL_PROJECTS_GET,
+                IpcClientError::HostError(IpcError::new(IpcErrorCode::InternalError, "DB busy")),
+                "KlingKrunk desktop app",
+            ),
+        ];
+
+        for (tool_name, err, expected_guidance) in cases {
+            let client = FakeIpcClient::returning(Err(err));
+            let args = match tool_name {
+                TOOL_PROJECTS_LIST => Some(json!({})),
+                TOOL_PROJECTS_GET | TOOL_WORKFLOWS_LIST => Some(json!({ "project_id": 1 })),
+                TOOL_WORKFLOWS_CREATE => Some(json!({
+                    "project_id": 1,
+                    "name": "CI",
+                    "branch_template": "feat/{key}"
+                })),
+                TOOL_WORKFLOWS_UPDATE => Some(json!({
+                    "workflow_id": 1,
+                    "name": "CI",
+                    "branch_template": "feat/{key}"
+                })),
+                _ => unreachable!(),
+            };
+            let res = dispatch_tool_call(
+                &client,
+                CallToolParams {
+                    name: tool_name.to_string(),
+                    arguments: args,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(res.is_error);
+            let ToolContent::Text { text } = &res.content[0];
+            assert!(
+                text.to_lowercase()
+                    .contains(&expected_guidance.to_lowercase()),
+                "expected `{expected_guidance}` in `{text}`"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn workflows_list_caps_and_summarizes_while_workflows_get_returns_full_graph() {
+        let workflows: Vec<Workflow> = (1..=25)
+            .map(|id| Workflow {
+                id,
+                project_id: 1,
+                name: format!("Workflow {id}"),
+                is_default: id == 1,
+                branch_template: "feat/{key}".to_string(),
+                base_branch: Some("main".to_string()),
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                loop_groups: Vec::new(),
+                updated_at: "2026-12-29T00:00:00Z".to_string(),
+                created_at: "2026-12-29T00:00:00Z".to_string(),
+            })
+            .collect();
+
+        let list_client =
+            FakeIpcClient::returning(Ok(IpcResponseData::ListWorkflows(ListWorkflowsResponse {
+                workflows: workflows.clone(),
+            })));
+        let list_res = dispatch_tool_call(
+            &list_client,
+            CallToolParams {
+                name: TOOL_WORKFLOWS_LIST.to_string(),
+                arguments: Some(json!({ "project_id": 1 })),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!list_res.is_error);
+        let structured = list_res.structured_content.unwrap();
+        assert_eq!(structured["total_count"], 25);
+        assert_eq!(structured["returned_count"], 20);
+        assert_eq!(structured["truncated"], true);
+        assert!(structured["workflows"][0].get("nodes").is_none());
+        assert_eq!(structured["workflows"][0]["node_count"], 0);
+
+        let get_client =
+            FakeIpcClient::returning(Ok(IpcResponseData::GetWorkflow(GetWorkflowResponse {
+                workflow: Some(workflows[0].clone()),
+            })));
+        let get_res = dispatch_tool_call(
+            &get_client,
+            CallToolParams {
+                name: TOOL_WORKFLOWS_GET.to_string(),
+                arguments: Some(json!({ "workflow_id": 1 })),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!get_res.is_error);
+        let wf = &get_res.structured_content.unwrap()["workflow"];
+        assert!(wf.get("nodes").is_some());
+        assert!(wf.get("edges").is_some());
+        assert!(wf.get("loop_groups").is_some());
+    }
+
+    #[tokio::test]
+    async fn projects_list_caps_filters_and_returns_concise_summaries() {
+        let projects: Vec<Project> = (1..=25)
+            .map(|id| Project {
+                id,
+                name: format!("Repo {id:02}"),
+                path: format!("/tmp/repo-{id:02}"),
+                issue_source: if id % 2 == 0 {
+                    ISSUE_HOSTING_JIRA.to_string()
+                } else {
+                    ISSUE_HOSTING_GITHUB.to_string()
+                },
+                jira_jql: Some("project = KK".to_string()),
+                github_connector_id: Some("gh-1".to_string()),
+                slack_connector_id: Some("sl-1".to_string()),
+                orchestrator_agent_id: "claude".to_string(),
+                orchestrator_model: "sonnet".to_string(),
+                orchestrator_workflow_id: Some(1),
+                updated_at: "2026-12-29T00:00:00Z".to_string(),
+                created_at: "2026-12-29T00:00:00Z".to_string(),
+            })
+            .collect();
+
+        let client =
+            FakeIpcClient::returning(Ok(IpcResponseData::ListProjects(ListProjectsResponse {
+                projects,
+            })));
+
+        let default_res = dispatch_tool_call(
             &client,
             CallToolParams {
-                name: TOOL_PROJECTS_GET.to_string(),
+                name: TOOL_PROJECTS_LIST.to_string(),
                 arguments: Some(json!({})),
             },
         )
         .await
-        .unwrap_err();
-        assert!(matches!(
-            missing_project_id,
-            ToolDispatchError::InvalidArguments(_)
-        ));
-        assert!(client.calls.lock().unwrap().is_empty());
+        .unwrap();
+        assert!(!default_res.is_error);
+        let structured = default_res.structured_content.unwrap();
+        assert_eq!(structured["total_count"], 25);
+        assert_eq!(structured["returned_count"], DEFAULT_LIST_LIMIT);
+        assert_eq!(structured["truncated"], true);
+        assert!(structured["projects"][0].get("jira_jql").is_none());
+
+        let filtered_res = dispatch_tool_call(
+            &client,
+            CallToolParams {
+                name: TOOL_PROJECTS_LIST.to_string(),
+                arguments: Some(json!({
+                    "issue_source": ISSUE_HOSTING_JIRA,
+                    "query": "repo 0",
+                    "limit": 2
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!filtered_res.is_error);
+        let filtered = filtered_res.structured_content.unwrap();
+        assert_eq!(filtered["total_count"], 4);
+        assert_eq!(filtered["returned_count"], 2);
+        assert_eq!(filtered["truncated"], true);
     }
 
     #[tokio::test]

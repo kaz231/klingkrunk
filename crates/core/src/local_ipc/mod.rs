@@ -38,11 +38,12 @@ pub use policy::{
 };
 pub use protocol::{
     AuthenticateRequest, AuthenticateResponse, CreateWorkflowRequest, CreateWorkflowResponse,
-    GetProjectRequest, GetProjectResponse, IpcError, IpcErrorCode, IpcRequest, IpcRequestPayload,
-    IpcResponse, IpcResponseData, IpcResult, ListProjectsRequest, ListProjectsResponse,
-    ListWorkflowsRequest, ListWorkflowsResponse, METHOD_AUTHENTICATE, METHOD_CREATE_WORKFLOW,
-    METHOD_GET_PROJECT, METHOD_LIST_PROJECTS, METHOD_LIST_WORKFLOWS, METHOD_UPDATE_WORKFLOW,
-    UpdateWorkflowRequest, UpdateWorkflowResponse,
+    GetProjectRequest, GetProjectResponse, GetWorkflowRequest, GetWorkflowResponse, IpcError,
+    IpcErrorCode, IpcRequest, IpcRequestPayload, IpcResponse, IpcResponseData, IpcResult,
+    ListProjectsRequest, ListProjectsResponse, ListWorkflowsRequest, ListWorkflowsResponse,
+    METHOD_AUTHENTICATE, METHOD_CREATE_WORKFLOW, METHOD_GET_PROJECT, METHOD_GET_WORKFLOW,
+    METHOD_LIST_PROJECTS, METHOD_LIST_WORKFLOWS, METHOD_UPDATE_WORKFLOW, UpdateWorkflowRequest,
+    UpdateWorkflowResponse,
 };
 pub use server::{
     DEFAULT_AUTH_HANDSHAKE_TIMEOUT_SECS, DEFAULT_MAX_CONCURRENT_IPC_CONNECTIONS, LocalIpcConfig,

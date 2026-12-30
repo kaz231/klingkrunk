@@ -6,7 +6,7 @@ use crate::protocol::{
     ServerCapabilities, ServerInfo, ToolsCapability, error_code, negotiate_protocol_version,
     parse_incoming_jsonrpc,
 };
-use crate::tools::{ToolDispatchError, dispatch_tool_call, list_tool_definitions};
+use crate::tools::{ALL_TOOL_NAMES, ToolDispatchError, dispatch_tool_call, list_tool_definitions};
 use crate::transport::{
     MAX_STDIO_FRAME_BYTES, StdioTransportError, read_stdio_frame, write_stdio_response,
 };
@@ -268,11 +268,11 @@ impl McpServer {
             Err(ToolDispatchError::UnknownTool(name)) => JsonRpcResponse::error(
                 Some(id),
                 error_code::INVALID_PARAMS,
-                format!("Unknown tool: {name}"),
+                format!(
+                    "Unknown tool: {name}. Available tools: {}",
+                    ALL_TOOL_NAMES.join(", ")
+                ),
             ),
-            Err(ToolDispatchError::InvalidArguments(msg)) => {
-                JsonRpcResponse::error(Some(id), error_code::INVALID_PARAMS, msg)
-            }
         }
     }
 }
@@ -401,7 +401,7 @@ mod tests {
             serde_json::from_str(&resp_reader.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(
             list_resp.result.unwrap()["tools"].as_array().unwrap().len(),
-            5
+            6
         );
 
         client_write
@@ -416,6 +416,31 @@ mod tests {
         let call_res = call_resp.result.unwrap();
         assert_eq!(call_res["isError"], false);
         assert_eq!(call_res["structuredContent"]["projects"][0]["name"], "Demo");
+        assert_eq!(call_res["structuredContent"]["total_count"], 1);
+        assert_eq!(call_res["structuredContent"]["returned_count"], 1);
+        assert_eq!(call_res["structuredContent"]["truncated"], false);
+        assert!(
+            call_res["structuredContent"]["projects"][0]
+                .get("jira_jql")
+                .is_none()
+        );
+
+        // Invalid tool arguments return CallToolResult with isError: true rather than JSON-RPC -32602.
+        client_write
+            .write_all(
+                br#"{"jsonrpc":"2.0","id":55,"method":"tools/call","params":{"name":"projects_get","arguments":{}}}"#,
+            )
+            .await
+            .unwrap();
+        client_write.write_all(b"\n").await.unwrap();
+        let bad_args_resp: JsonRpcResponse =
+            serde_json::from_str(&resp_reader.next_line().await.unwrap().unwrap()).unwrap();
+        assert!(bad_args_resp.error.is_none());
+        let bad_args_res = bad_args_resp.result.unwrap();
+        assert_eq!(bad_args_res["isError"], true);
+        let bad_args_text = bad_args_res["content"][0]["text"].as_str().unwrap();
+        assert!(bad_args_text.contains("project_id"));
+        assert!(bad_args_text.contains("Example:"));
 
         // 6. Unknown method returns -32601.
         client_write

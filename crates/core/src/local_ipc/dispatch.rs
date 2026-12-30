@@ -1,9 +1,10 @@
 use super::auth::AuthenticatedPeer;
 use super::policy::HostPolicyEngine;
 use super::protocol::{
-    CreateWorkflowRequest, CreateWorkflowResponse, GetProjectRequest, GetProjectResponse, IpcError,
-    IpcErrorCode, IpcRequest, IpcRequestPayload, IpcResponse, IpcResponseData,
-    ListWorkflowsRequest, ListWorkflowsResponse, UpdateWorkflowRequest, UpdateWorkflowResponse,
+    CreateWorkflowRequest, CreateWorkflowResponse, GetProjectRequest, GetProjectResponse,
+    GetWorkflowRequest, GetWorkflowResponse, IpcError, IpcErrorCode, IpcRequest, IpcRequestPayload,
+    IpcResponse, IpcResponseData, ListWorkflowsRequest, ListWorkflowsResponse,
+    UpdateWorkflowRequest, UpdateWorkflowResponse,
 };
 use crate::db::DbState;
 use crate::domains::projects::{self, Project};
@@ -73,6 +74,9 @@ fn dispatch_inner(
         IpcRequestPayload::ListWorkflows(req) => {
             handle_list_workflows(store, policy, peer, request, req)
         }
+        IpcRequestPayload::GetWorkflow(req) => {
+            handle_get_workflow(store, policy, peer, request, req)
+        }
         IpcRequestPayload::CreateWorkflow(req) => {
             handle_create_workflow(store, policy, peer, request, req)
         }
@@ -136,6 +140,37 @@ fn handle_list_workflows(
     })?;
     Ok(IpcResponseData::ListWorkflows(ListWorkflowsResponse {
         workflows,
+    }))
+}
+
+fn handle_get_workflow(
+    store: &dyn LocalIpcStore,
+    policy: &HostPolicyEngine,
+    peer: &AuthenticatedPeer,
+    request: &IpcRequest,
+    req: &GetWorkflowRequest,
+) -> Result<IpcResponseData, IpcError> {
+    let (workflow, target_project) = if req.workflow_id > 0 {
+        with_store(store, |conn| {
+            let Some(workflow) =
+                workflows::get_workflow(conn, req.workflow_id).map_err(|e| e.to_string())?
+            else {
+                return Ok((None, None));
+            };
+            let Some(project) =
+                projects::get_project(conn, workflow.project_id).map_err(|e| e.to_string())?
+            else {
+                return Ok((None, None));
+            };
+            Ok((Some(workflow), Some(project)))
+        })?
+    } else {
+        (None, None)
+    };
+
+    policy.authorize_request(peer, request, target_project.as_ref())?;
+    Ok(IpcResponseData::GetWorkflow(GetWorkflowResponse {
+        workflow,
     }))
 }
 
@@ -497,6 +532,90 @@ mod tests {
             },
             IpcResult::Error { error } => panic!("unexpected error: {error:?}"),
         }
+
+        // GetWorkflow fetches the workflow when in scope and returns None when missing.
+        let wf_get_resp = dispatch_authenticated_request(
+            &store,
+            &policy,
+            &auth_peer,
+            IpcRequest::new(
+                Some("r4b".to_string()),
+                IpcRequestPayload::GetWorkflow(GetWorkflowRequest { workflow_id }),
+            ),
+        );
+        match wf_get_resp.result {
+            IpcResult::Ok { data } => match *data {
+                IpcResponseData::GetWorkflow(res) => {
+                    let wf = res.workflow.expect("workflow should exist");
+                    assert_eq!(wf.id, workflow_id);
+                    assert_eq!(wf.name, "Plan Workflow");
+                }
+                other => panic!("unexpected data: {other:?}"),
+            },
+            IpcResult::Error { error } => panic!("unexpected error: {error:?}"),
+        }
+
+        let wf_missing_resp = dispatch_authenticated_request(
+            &store,
+            &policy,
+            &auth_peer,
+            IpcRequest::new(
+                Some("r4c".to_string()),
+                IpcRequestPayload::GetWorkflow(GetWorkflowRequest { workflow_id: 9999 }),
+            ),
+        );
+        match wf_missing_resp.result {
+            IpcResult::Ok { data } => match *data {
+                IpcResponseData::GetWorkflow(res) => assert!(res.workflow.is_none()),
+                other => panic!("unexpected data: {other:?}"),
+            },
+            IpcResult::Error { error } => panic!("unexpected error: {error:?}"),
+        }
+
+        // GetWorkflow on a workflow belonging to a project outside allowed root fails closed with Forbidden.
+        let mut outside_workflow_id = 0;
+        store
+            .with_connection(&mut |conn| {
+                let all_projects = projects::list_projects(conn).map_err(|e| e.to_string())?;
+                let outside_proj = all_projects
+                    .into_iter()
+                    .find(|p| p.id != project_id)
+                    .expect("repo-b exists");
+                let g = plan_graph();
+                let wf = workflows::create_workflow_structured(
+                    conn,
+                    outside_proj.id,
+                    "Outside WF",
+                    false,
+                    "feat/{key}",
+                    None,
+                    &g,
+                )
+                .map_err(|e| e.into_message())?;
+                outside_workflow_id = wf.id;
+                Ok(())
+            })
+            .unwrap();
+        let forbidden_wf = dispatch_authenticated_request(
+            &store,
+            &policy,
+            &auth_peer,
+            IpcRequest::new(
+                Some("r4d".to_string()),
+                IpcRequestPayload::GetWorkflow(GetWorkflowRequest {
+                    workflow_id: outside_workflow_id,
+                }),
+            ),
+        );
+        assert!(matches!(
+            forbidden_wf.result,
+            IpcResult::Error {
+                error: IpcError {
+                    code: IpcErrorCode::Forbidden,
+                    ..
+                }
+            }
+        ));
 
         // UpdateWorkflow triggers secondary approval gate and updates when allowed.
         let update_resp = dispatch_authenticated_request(

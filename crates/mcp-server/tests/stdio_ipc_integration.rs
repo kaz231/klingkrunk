@@ -186,6 +186,7 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
             "projects_list",
             "projects_get",
             "workflows_list",
+            "workflows_get",
             "workflows_create",
             "workflows_update",
         ]
@@ -210,6 +211,14 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
         projects_res["structuredContent"]["projects"][0]["id"],
         project_id
     );
+    assert_eq!(projects_res["structuredContent"]["total_count"], 1);
+    assert_eq!(projects_res["structuredContent"]["returned_count"], 1);
+    assert_eq!(projects_res["structuredContent"]["truncated"], false);
+    assert!(
+        projects_res["structuredContent"]["projects"][0]
+            .get("jira_jql")
+            .is_none()
+    );
 
     let get_project_resp = send_stdio_json(
         &mut child_stdin,
@@ -225,6 +234,39 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
         get_project_resp.result.unwrap()["structuredContent"]["project"]["id"],
         project_id
     );
+
+    // Missing project returns isError: true with actionable guidance.
+    let missing_project_resp = send_stdio_json(
+        &mut child_stdin,
+        &mut child_stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 401,
+            "method": "tools/call",
+            "params": { "name": "projects_get", "arguments": { "project_id": 99999 } }
+        }),
+    );
+    let missing_project_res = missing_project_resp.result.unwrap();
+    assert_eq!(missing_project_res["isError"], true);
+    let missing_project_text = missing_project_res["content"][0]["text"].as_str().unwrap();
+    assert!(missing_project_text.contains("projects_list"));
+
+    // Invalid arguments return isError: true with example instead of JSON-RPC -32602.
+    let invalid_args_resp = send_stdio_json(
+        &mut child_stdin,
+        &mut child_stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 402,
+            "method": "tools/call",
+            "params": { "name": "projects_list", "arguments": { "limit": 0 } }
+        }),
+    );
+    assert!(invalid_args_resp.error.is_none());
+    let invalid_args_res = invalid_args_resp.result.unwrap();
+    assert_eq!(invalid_args_res["isError"], true);
+    let invalid_args_text = invalid_args_res["content"][0]["text"].as_str().unwrap();
+    assert!(invalid_args_text.contains("Example:"));
 
     let create_wf_resp = send_stdio_json(
         &mut child_stdin,
@@ -320,6 +362,56 @@ fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
         listed["structuredContent"]["workflows"][0]["name"],
         "MCP CI v2"
     );
+    assert!(
+        listed["structuredContent"]["workflows"][0]
+            .get("nodes")
+            .is_none()
+    );
+    assert_eq!(listed["structuredContent"]["workflows"][0]["node_count"], 3);
+    assert_eq!(listed["structuredContent"]["workflows"][0]["edge_count"], 2);
+    assert_eq!(listed["structuredContent"]["total_count"], 1);
+    assert_eq!(listed["structuredContent"]["truncated"], false);
+
+    // workflows_get fetches the full workflow graph on demand.
+    let get_wf_resp = send_stdio_json(
+        &mut child_stdin,
+        &mut child_stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": { "name": "workflows_get", "arguments": { "workflow_id": workflow_id } }
+        }),
+    );
+    let got_wf = get_wf_resp.result.unwrap();
+    assert_eq!(got_wf["isError"], false);
+    assert_eq!(
+        got_wf["structuredContent"]["workflow"]["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // Missing workflow returns isError: true with actionable guidance.
+    let missing_wf_resp = send_stdio_json(
+        &mut child_stdin,
+        &mut child_stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": { "name": "workflows_get", "arguments": { "workflow_id": 99999 } }
+        }),
+    );
+    let missing_wf = missing_wf_resp.result.unwrap();
+    assert_eq!(missing_wf["isError"], true);
+    assert!(
+        missing_wf["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("workflows_list")
+    );
 
     // Closing stdin ends the MCP stdio server cleanly.
     drop(child_stdin);
@@ -395,12 +487,14 @@ fn mcp_server_propagates_fail_closed_denial_and_recovers_after_host_restart() {
             serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         let denied_res = denied.result.unwrap();
         assert_eq!(denied_res["isError"], true, "denied_res={denied_res}");
+        let denied_text = denied_res["content"][0]["text"].as_str().unwrap();
         assert!(
-            denied_res["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("ApprovalRequired"),
+            denied_text.contains("ApprovalRequired"),
             "denied_res={denied_res}"
+        );
+        assert!(
+            denied_text.to_lowercase().contains("avoid privileged"),
+            "expected recovery guidance in denied_text={denied_text}"
         );
     });
 
@@ -435,4 +529,154 @@ fn mcp_server_propagates_fail_closed_denial_and_recovers_after_host_restart() {
     });
 
     server_v2.shutdown();
+}
+
+#[test]
+fn list_tools_enforce_default_cap_and_filters_against_live_ipc_server() {
+    use klingkrunk_core::domains::workflows::{WorkflowGraphInput, create_workflow_structured};
+
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let workspace_root = dir.path().join("workspace");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&workspace_root).unwrap();
+
+    let conn = Connection::open(data_dir.join("klingkrunk.db")).unwrap();
+    configure_connection(&conn).unwrap();
+    init_schema(&conn).unwrap();
+
+    let mut first_project_id = 0;
+    for i in 1..=23 {
+        let proj_dir = workspace_root.join(format!("repo-{i:02}"));
+        fs::create_dir_all(&proj_dir).unwrap();
+        let p = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        if i == 1 {
+            first_project_id = p.id;
+        }
+    }
+    for i in 1..=22 {
+        let graph = WorkflowGraphInput::minimal();
+        create_workflow_structured(
+            &conn,
+            first_project_id,
+            &format!("Pipeline {i:02}"),
+            i == 2,
+            "feat/{key}",
+            None,
+            &graph,
+        )
+        .unwrap();
+    }
+
+    let store: Arc<dyn LocalIpcStore> =
+        Arc::new(SqliteLocalIpcStore::new(Arc::new(DbState::new(conn))));
+    let server = LocalIpcServer::start(
+        LocalIpcConfig::new(data_dir.clone()).with_scope_policy(
+            HostScopePolicy::default().with_allowed_project_roots([workspace_root]),
+        ),
+        store,
+        Arc::new(DefaultHostApprovalPolicy::default()),
+        Arc::new(DenyAllApprovalGate),
+    )
+    .unwrap();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let validated_data_dir = DataDirPath::try_from_path_buf(data_dir).unwrap();
+    let mut mcp = McpServer::new(Arc::new(LocalIpcClient::new(validated_data_dir)));
+
+    let (mut client_write, server_read) = tokio::io::duplex(65536);
+    let (server_write, client_read) = tokio::io::duplex(65536);
+    let task = rt.spawn(async move {
+        let mut reader = TokioBufReader::new(server_read);
+        let mut writer = server_write;
+        mcp.serve_stdio(&mut reader, &mut writer).await.unwrap();
+    });
+    let mut lines = TokioBufReader::new(client_read).lines();
+
+    rt.block_on(async {
+        client_write
+            .write_all(
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"{MCP_PROTOCOL_VERSION}\",\"capabilities\":{{}}}}}}\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let _init: JsonRpcResponse =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+
+        // Default projects_list caps at 20.
+        client_write
+            .write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"projects_list\",\"arguments\":{}}}\n",
+            )
+            .await
+            .unwrap();
+        let proj_list: JsonRpcResponse =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let proj_res = proj_list.result.unwrap();
+        assert_eq!(proj_res["structuredContent"]["total_count"], 23);
+        assert_eq!(proj_res["structuredContent"]["returned_count"], 20);
+        assert_eq!(proj_res["structuredContent"]["truncated"], true);
+
+        // Filtered projects_list narrows results.
+        client_write
+            .write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"projects_list\",\"arguments\":{\"query\":\"repo-2\",\"limit\":2}}}\n",
+            )
+            .await
+            .unwrap();
+        let proj_filt: JsonRpcResponse =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let proj_filt_res = proj_filt.result.unwrap();
+        assert_eq!(proj_filt_res["structuredContent"]["total_count"], 4);
+        assert_eq!(proj_filt_res["structuredContent"]["returned_count"], 2);
+        assert_eq!(proj_filt_res["structuredContent"]["truncated"], true);
+
+        // Default workflows_list caps at 20 and omits graph arrays.
+        client_write
+            .write_all(
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"workflows_list\",\"arguments\":{{\"project_id\":{first_project_id}}}}}}}\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let wf_list: JsonRpcResponse =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let wf_res = wf_list.result.unwrap();
+        assert_eq!(wf_res["structuredContent"]["total_count"], 22);
+        assert_eq!(wf_res["structuredContent"]["returned_count"], 20);
+        assert_eq!(wf_res["structuredContent"]["truncated"], true);
+        assert!(wf_res["structuredContent"]["workflows"][0].get("nodes").is_none());
+
+        // Filtered workflows_list by is_default returns only the default workflow.
+        client_write
+            .write_all(
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"workflows_list\",\"arguments\":{{\"project_id\":{first_project_id},\"is_default\":true}}}}}}\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let wf_default: JsonRpcResponse =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let wf_def_res = wf_default.result.unwrap();
+        assert_eq!(wf_def_res["structuredContent"]["total_count"], 1);
+        assert_eq!(
+            wf_def_res["structuredContent"]["workflows"][0]["name"],
+            "Pipeline 02"
+        );
+
+        drop(client_write);
+        task.await.unwrap();
+    });
+
+    server.shutdown();
 }
