@@ -68,6 +68,7 @@ pub fn run() {
         .setup(|app| {
             let data_dir = paths::resolve_data_dir(app)?;
             std::fs::create_dir_all(&data_dir)?;
+            klingkrunk_core::logging::init_file_logger(&data_dir).map_err(std::io::Error::other)?;
             let db_path = resolve_and_migrate_db_path(&data_dir)?;
             let mut conn = Connection::open(db_path)?;
             db::configure_connection(&conn)?;
@@ -289,7 +290,8 @@ pub fn run() {
             commands::settings::get_prevent_system_sleep_enabled,
             commands::settings::set_prevent_system_sleep_enabled,
             commands::settings::get_prevent_display_sleep_enabled,
-            commands::settings::set_prevent_display_sleep_enabled
+            commands::settings::set_prevent_display_sleep_enabled,
+            commands::logging::write_frontend_log
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

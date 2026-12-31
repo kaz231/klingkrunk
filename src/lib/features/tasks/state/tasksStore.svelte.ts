@@ -1,5 +1,6 @@
 import { untrack } from "svelte";
 import { SvelteDate, SvelteMap, SvelteSet } from "svelte/reactivity";
+import { logger } from "$lib/transport/index.js";
 import { ProjectName, type Project } from "$lib/features/projects";
 import {
   archiveTask,
@@ -526,7 +527,12 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
       ) {
         return;
       }
-      console.warn(`Failed to load blackboard for task ${taskId}:`, err);
+      logger.warn(
+        "features.tasks",
+        "Failed to load task blackboard",
+        { task_id: taskId },
+        err,
+      );
     }
   }
 
@@ -588,7 +594,12 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
         return;
       }
       delete activeStepLoadsByTask[taskId];
-      console.warn(`Failed to load steps/telemetry for task ${taskId}:`, err);
+      logger.warn(
+        "features.tasks",
+        "Failed to load task steps and telemetry",
+        { task_id: taskId },
+        err,
+      );
     }
   }
 
@@ -800,7 +811,12 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
         listTasks(),
         deps.onLoadProjects ? deps.onLoadProjects() : Promise.resolve([]),
         getTrackedPrStatuses().catch((err) => {
-          console.warn("Failed to load tracked PR statuses:", err);
+          logger.warn(
+            "features.tasks",
+            "Failed to load tracked PR statuses",
+            undefined,
+            err,
+          );
           return [];
         }),
       ]);
@@ -968,7 +984,12 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
       await refreshTrackedPrsApi();
     } catch (err) {
       if (disposed) return;
-      console.warn("Failed to refresh tracked PRs:", err);
+      logger.warn(
+        "features.tasks",
+        "Failed to refresh tracked PRs",
+        undefined,
+        err,
+      );
     }
   }
 
@@ -1022,7 +1043,12 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
       })
       .catch((err) => {
         if (disposed || initEpoch !== epoch) return;
-        console.warn("Failed to load PR poll status:", err);
+        logger.warn(
+          "features.tasks",
+          "Failed to load PR poll status",
+          undefined,
+          err,
+        );
       });
 
     stopEffectRoot = $effect.root(() => {

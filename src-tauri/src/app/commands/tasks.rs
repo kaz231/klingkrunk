@@ -99,15 +99,23 @@ where
             match rollback_res {
                 Ok(Ok(())) => {}
                 Ok(Err(rb_err)) => {
-                    eprintln!(
-                        "[create_task] failed to roll back worktree '{}' after DB error: {rb_err}",
-                        wt_info.name
+                    klingkrunk_core::logging::warn(
+                        "app.commands.tasks",
+                        "Failed to roll back worktree after DB error",
+                        serde_json::json!({
+                            "worktree_name": wt_info.name,
+                            "origin_error": rb_err,
+                        }),
                     );
                 }
                 Err(join_err) => {
-                    eprintln!(
-                        "[create_task] rollback task panicked for worktree '{}': {join_err}",
-                        wt_info.name
+                    klingkrunk_core::logging::warn(
+                        "app.commands.tasks",
+                        "Worktree rollback task panicked",
+                        serde_json::json!({
+                            "worktree_name": wt_info.name,
+                            "origin_error": join_err.to_string(),
+                        }),
                     );
                 }
             }

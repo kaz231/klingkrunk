@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import { logger } from "$lib/transport/index.js";
   import {
     parseFailureStepConfig,
     STEP_TYPE_AI_AGENT,
@@ -88,7 +89,12 @@
     try {
       return JSON.parse(step.config_json) as SlackNotificationMeta;
     } catch (err) {
-      console.warn("Invalid slack_notification config_json:", err);
+      logger.warn(
+        "features.tasks",
+        "Invalid slack_notification config_json",
+        { step_key: step?.step_key ?? null },
+        err,
+      );
       return null;
     }
   });
@@ -107,7 +113,12 @@
     try {
       return JSON.parse(step.config_json) as IssueUpdateMeta;
     } catch (err) {
-      console.warn("Invalid issue_update config_json:", err);
+      logger.warn(
+        "features.tasks",
+        "Invalid issue_update config_json",
+        { step_key: step?.step_key ?? null },
+        err,
+      );
       return null;
     }
   });

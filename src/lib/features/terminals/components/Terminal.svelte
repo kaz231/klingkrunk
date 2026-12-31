@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { logger } from "$lib/transport/index.js";
   import {
     onTerminalExitWithReady,
     onTerminalOutputWithReady,
@@ -122,7 +123,12 @@
       createTerminalKeyEventHandler((sequence) => {
         if (!disposed && ptyActive) {
           writeTerminal(id, sequence).catch((err) => {
-            console.warn(`Failed to write soft break to terminal ${id}:`, err);
+            logger.warn(
+              "features.terminals",
+              "Failed to write soft break to terminal",
+              { terminal_id: id },
+              err,
+            );
           });
         }
       }),
@@ -131,7 +137,12 @@
     const dataDisposable = terminalInstance.onData((data) => {
       if (ptyActive) {
         writeTerminal(id, data).catch((err) => {
-          console.warn(`Failed to write to terminal ${id}:`, err);
+          logger.warn(
+            "features.terminals",
+            "Failed to write to terminal",
+            { terminal_id: id },
+            err,
+          );
         });
       }
     });
@@ -139,7 +150,12 @@
     const resizeDisposable = terminalInstance.onResize(({ cols, rows }) => {
       if (ptyActive) {
         resizeTerminal(id, cols, rows).catch((err) => {
-          console.warn(`Failed to resize terminal ${id}:`, err);
+          logger.warn(
+            "features.terminals",
+            "Failed to resize terminal",
+            { terminal_id: id, cols, rows },
+            err,
+          );
         });
       }
     });
@@ -202,7 +218,12 @@
             terminalInstance.cols || 80,
             terminalInstance.rows || 24,
           ).catch((err) => {
-            console.warn(`Failed to sync attached terminal size ${id}:`, err);
+            logger.warn(
+              "features.terminals",
+              "Failed to sync attached terminal size",
+              { terminal_id: id },
+              err,
+            );
           });
           if (disposed) return;
         } else {
@@ -215,7 +236,12 @@
 
           if (disposed) {
             await closeTerminal(id).catch((err) => {
-              console.warn(`Failed to close disposed terminal ${id}:`, err);
+              logger.warn(
+                "features.terminals",
+                "Failed to close disposed terminal",
+                { terminal_id: id },
+                err,
+              );
             });
             return;
           }
@@ -224,8 +250,10 @@
 
           if (initialCommand) {
             await writeTerminal(id, `${initialCommand}\n`).catch((err) => {
-              console.warn(
-                `Failed to write initial command to terminal ${id}:`,
+              logger.warn(
+                "features.terminals",
+                "Failed to write initial command to terminal",
+                { terminal_id: id },
                 err,
               );
               if (!disposed) {
@@ -263,7 +291,12 @@
       if (ptyActive) {
         ptyActive = false;
         closeTerminal(id).catch((err) => {
-          console.warn(`Failed to close terminal ${id} on unmount:`, err);
+          logger.warn(
+            "features.terminals",
+            "Failed to close terminal on unmount",
+            { terminal_id: id },
+            err,
+          );
         });
       }
       terminalInstance.dispose();

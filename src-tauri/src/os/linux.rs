@@ -45,10 +45,18 @@ fn spawn_notify_send(title: &str, subtitle: &str, body: &str, urgency: Option<&'
         {
             Ok(out) if !out.status.success() => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
-                eprintln!("[notifications] notify-send failed: {}", stderr.trim());
+                klingkrunk_core::logging::warn(
+                    "os.linux.notifications",
+                    "notify-send notification failed",
+                    serde_json::json!({ "origin_error": stderr.trim() }),
+                );
             }
             Err(err) => {
-                eprintln!("[notifications] failed to run notify-send: {err}");
+                klingkrunk_core::logging::warn(
+                    "os.linux.notifications",
+                    "Failed to run notify-send notification",
+                    serde_json::json!({ "origin_error": err.to_string() }),
+                );
             }
             _ => {}
         }

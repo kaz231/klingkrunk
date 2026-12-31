@@ -170,7 +170,15 @@ pub(super) fn parse_json_stream_envelope<T: DeserializeOwned>(tag: &str, line: &
     match serde_json::from_str::<T>(trimmed) {
         Ok(env) => Some(env),
         Err(err) => {
-            eprintln!("[{tag}] Malformed stream-json line ({err}): {trimmed}");
+            crate::logging::warn(
+                "agents.runner",
+                "Malformed agent stream-json line",
+                serde_json::json!({
+                    "agent_tag": tag,
+                    "origin_error": err.to_string(),
+                    "line": trimmed,
+                }),
+            );
             None
         }
     }
@@ -220,7 +228,14 @@ fn finish_agent_stream(
         return Ok(text);
     }
 
-    eprintln!("[{agent_tag}] Unexpected stream-json stdout without result: {raw_stdout}");
+    crate::logging::warn(
+        "agents.runner",
+        "Unexpected stream-json stdout without result",
+        serde_json::json!({
+            "agent_tag": agent_tag,
+            "response": raw_stdout,
+        }),
+    );
     Err(format!(
         "{agent_label} CLI returned an unexpected or empty stream response."
     ))

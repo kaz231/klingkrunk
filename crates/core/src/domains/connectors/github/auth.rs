@@ -196,13 +196,22 @@ pub(crate) async fn fetch_github_user(
 
     let raw_body = resp.text();
     let user: GithubUserResponse = serde_json::from_str(&raw_body).map_err(|e| {
-        eprintln!("[github_mcp] Unexpected GitHub /user response: {e}. Raw payload: {raw_body}");
+        crate::logging::warn(
+            "connectors.github.auth",
+            "Unexpected GitHub user response JSON",
+            serde_json::json!({
+                "origin_error": e.to_string(),
+                "response": raw_body,
+            }),
+        );
         format!("Failed to parse GitHub user profile: {e}")
     })?;
 
     let login = normalize_github_login(&user.login).ok_or_else(|| {
-        eprintln!(
-            "[github_mcp] Unexpected GitHub /user response: missing or invalid login. Raw payload: {raw_body}"
+        crate::logging::warn(
+            "connectors.github.auth",
+            "GitHub user response missing valid login",
+            serde_json::json!({ "response": raw_body }),
         );
         "GitHub /user response did not include a valid non-empty login username.".to_string()
     })?;

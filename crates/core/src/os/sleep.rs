@@ -92,14 +92,28 @@ fn reconcile_lock_slot(
                 *slot = Some(handle);
             }
             Err(err) => {
-                eprintln!("[os::sleep] failed to acquire {} lock: {err}", kind.label());
+                crate::logging::warn(
+                    "os.sleep",
+                    "Failed to acquire sleep lock",
+                    serde_json::json!({
+                        "lock_kind": kind.label(),
+                        "origin_error": err,
+                    }),
+                );
             }
         }
     } else if !should_hold
         && let Some(handle) = slot.take()
         && let Err(err) = adapter.release(kind, handle)
     {
-        eprintln!("[os::sleep] failed to release {} lock: {err}", kind.label());
+        crate::logging::warn(
+            "os.sleep",
+            "Failed to release sleep lock",
+            serde_json::json!({
+                "lock_kind": kind.label(),
+                "origin_error": err,
+            }),
+        );
     }
 }
 

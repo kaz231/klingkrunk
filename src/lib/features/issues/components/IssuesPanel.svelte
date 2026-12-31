@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import { logger } from "$lib/transport/index.js";
   import {
     getAtlassianIssue,
     searchAtlassianIssues,
@@ -58,6 +59,12 @@
       issues = results;
     } catch (err) {
       if (disposed || seq !== searchReqSeq) return;
+      logger.error(
+        "features.issues",
+        "Issue list could not be loaded due to error",
+        { request: { query, max_results: 25 } },
+        err,
+      );
       searchError = String(err);
     } finally {
       if (!disposed && seq === searchReqSeq) {
@@ -83,6 +90,12 @@
       issueDetail = detail;
     } catch (err) {
       if (disposed || seq !== detailReqSeq) return;
+      logger.error(
+        "features.issues",
+        "Issue detail could not be loaded due to error",
+        { request: { issue_key: issueKey } },
+        err,
+      );
       detailError = String(err);
       issueDetail = null;
     } finally {

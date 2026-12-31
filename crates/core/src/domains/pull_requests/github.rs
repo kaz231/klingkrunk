@@ -476,7 +476,15 @@ async fn send_github_pr_rest_request(
 
     let raw = resp.text();
     let dto: GithubPullRequestDto = serde_json::from_str(&raw).map_err(|e| {
-        eprintln!("[github_mcp] unexpected {action} response payload: {raw}");
+        crate::logging::warn(
+            "pull_requests.github",
+            "Unexpected GitHub PR API response payload",
+            serde_json::json!({
+                "action": action,
+                "origin_error": e.to_string(),
+                "response": raw,
+            }),
+        );
         format!("GitHub API {action} returned unexpected JSON payload: {e}")
     })?;
     Ok(GithubPullRequestMetadata::from(dto))
@@ -1094,8 +1102,13 @@ fn parse_mcp_review_comments(value: &Value) -> Result<ParsedMcpReviewComments, S
     let parsed: GithubMcpReviewThreadsResponseDto =
         serde_json::from_value(value.clone()).map_err(|err| {
             let snippet: String = value.to_string().chars().take(240).collect();
-            eprintln!(
-                "[github_mcp] unexpected pull_request_read(get_review_comments) payload: {err}; raw={snippet}"
+            crate::logging::warn(
+                "pull_requests.github",
+                "Unexpected GitHub MCP review comments payload",
+                serde_json::json!({
+                    "origin_error": err.to_string(),
+                    "response": snippet,
+                }),
             );
             format!("Invalid GitHub MCP review comments payload: {err}")
         })?;
@@ -1602,8 +1615,13 @@ fn parse_mcp_workflow_jobs(value: &Value) -> Result<Vec<GithubMcpWorkflowJobDto>
     let parsed: GithubMcpWorkflowJobsPayload =
         serde_json::from_value(value.clone()).map_err(|err| {
             let snippet: String = value.to_string().chars().take(240).collect();
-            eprintln!(
-                "[github_mcp] unexpected actions_list(list_workflow_jobs) payload: {err}; raw={snippet}"
+            crate::logging::warn(
+                "pull_requests.github",
+                "Unexpected GitHub MCP workflow jobs payload",
+                serde_json::json!({
+                    "origin_error": err.to_string(),
+                    "response": snippet,
+                }),
             );
             format!("Invalid GitHub MCP workflow jobs payload: {err}")
         })?;
@@ -1616,7 +1634,14 @@ fn parse_mcp_workflow_jobs(value: &Value) -> Result<Vec<GithubMcpWorkflowJobDto>
 fn parse_mcp_job_logs(value: &Value) -> Result<String, String> {
     let parsed: GithubMcpJobLogsPayload = serde_json::from_value(value.clone()).map_err(|err| {
         let snippet: String = value.to_string().chars().take(240).collect();
-        eprintln!("[github_mcp] unexpected get_job_logs payload: {err}; raw={snippet}");
+        crate::logging::warn(
+            "pull_requests.github",
+            "Unexpected GitHub MCP job logs payload",
+            serde_json::json!({
+                "origin_error": err.to_string(),
+                "response": snippet,
+            }),
+        );
         format!("Invalid GitHub MCP job logs payload: {err}")
     })?;
     let raw_logs = match parsed {

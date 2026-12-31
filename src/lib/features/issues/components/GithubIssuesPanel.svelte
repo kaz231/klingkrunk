@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
+  import { logger } from "$lib/transport/index.js";
   import {
     getGithubIssue,
     searchGithubIssues,
@@ -110,7 +111,12 @@
       }
     } catch (err) {
       if (disposed || seq !== reposReqSeq) return;
-      console.warn("Failed to load project GitHub repositories:", err);
+      logger.warn(
+        "features.issues",
+        "Project GitHub repositories could not be loaded due to error",
+        undefined,
+        err,
+      );
       projectRepos = [];
       if (selectedRepoKey) {
         selectedRepoKey = "";
@@ -174,6 +180,19 @@
       issues = results;
     } catch (err) {
       if (disposed || seq !== searchReqSeq) return;
+      logger.error(
+        "features.issues",
+        "GitHub issue list could not be loaded due to error",
+        {
+          project_id: selectedRepo.project_id,
+          request: {
+            owner: selectedRepo.owner,
+            repo: selectedRepo.repo,
+            query,
+          },
+        },
+        err,
+      );
       searchError = String(err);
     } finally {
       if (!disposed && seq === searchReqSeq) {
@@ -205,6 +224,19 @@
       issueDetail = detail;
     } catch (err) {
       if (disposed || seq !== detailReqSeq) return;
+      logger.error(
+        "features.issues",
+        "GitHub issue detail could not be loaded due to error",
+        {
+          project_id: selectedRepo.project_id,
+          request: {
+            owner: selectedRepo.owner,
+            repo: selectedRepo.repo,
+            issue_number: issue.number,
+          },
+        },
+        err,
+      );
       detailError = String(err);
       issueDetail = null;
     } finally {

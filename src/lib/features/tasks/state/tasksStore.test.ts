@@ -499,8 +499,11 @@ describe("tasksStore", () => {
     );
     await expect(store.refreshTrackedPrs()).resolves.toBeUndefined();
     expect(warnSpy).toHaveBeenCalledWith(
-      "Failed to refresh tracked PRs:",
-      expect.any(Error),
+      "Failed to refresh tracked PRs",
+      expect.objectContaining({
+        origin_error: "poller unavailable",
+        stack_trace: expect.any(String),
+      }),
     );
     warnSpy.mockRestore();
 

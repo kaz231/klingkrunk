@@ -68,7 +68,14 @@ fn parse_github_reviews_dtos(reviews_raw: &[Value]) -> Result<Vec<GithubPrReview
         .map(|val| {
             serde_json::from_value::<GithubPrReviewDto>(val.clone()).map_err(|err| {
                 let snippet: String = val.to_string().chars().take(240).collect();
-                eprintln!("[pr_poller] unexpected GitHub PR review payload: {err}; raw={snippet}");
+                crate::logging::warn(
+                    "pull_requests.triggers",
+                    "Unexpected GitHub PR review payload",
+                    serde_json::json!({
+                        "origin_error": err.to_string(),
+                        "response": snippet,
+                    }),
+                );
                 format!("Invalid GitHub PR review payload: {err}")
             })
         })
@@ -107,8 +114,17 @@ async fn fetch_review_comments(
                 .chars()
                 .take(240)
                 .collect();
-            eprintln!(
-                "[pr_poller] unexpected GitHub review comments payload: {err}; raw={snippet}"
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Unexpected GitHub review comments payload",
+                serde_json::json!({
+                    "owner": owner,
+                    "repo": repo,
+                    "pull_number": pull_number,
+                    "review_id": review_id,
+                    "origin_error": err.to_string(),
+                    "response": snippet,
+                }),
             );
             format!("Invalid GitHub review comments payload: {err}")
         })?;
@@ -146,7 +162,11 @@ pub(super) async fn detect_and_trigger_pr_review_sub_workflows(
     let existing_steps = match repo_store.list_task_steps(task_id) {
         Ok(steps) => steps,
         Err(err) => {
-            eprintln!("[pr_poller] failed to list task steps for task {task_id}: {err}");
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Failed to list task steps during PR trigger evaluation",
+                serde_json::json!({ "task_id": task_id, "origin_error": err }),
+            );
             return;
         }
     };
@@ -202,9 +222,14 @@ pub(super) async fn detect_and_trigger_pr_review_sub_workflows(
         {
             Ok(list) => list,
             Err(err) => {
-                eprintln!(
-                    "[pr_poller] failed to fetch review comments for task {task_id} review {}: {err}",
-                    dto.id
+                crate::logging::warn(
+                    "pull_requests.triggers",
+                    "Failed to fetch GitHub PR review comments",
+                    serde_json::json!({
+                        "task_id": task_id,
+                        "review_id": dto.id,
+                        "origin_error": err,
+                    }),
                 );
                 continue;
             }
@@ -235,9 +260,14 @@ pub(super) async fn detect_and_trigger_pr_review_sub_workflows(
         };
 
         if let Err(err) = sink.trigger_pr_review_sub_workflow(task_id, review_cfg) {
-            eprintln!(
-                "[pr_poller] failed to trigger review sub-workflow for task {task_id} review {}: {err}",
-                dto.id
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Failed to trigger PR review sub-workflow",
+                serde_json::json!({
+                    "task_id": task_id,
+                    "review_id": dto.id,
+                    "origin_error": err,
+                }),
             );
         }
     }
@@ -268,7 +298,11 @@ pub(super) fn detect_and_trigger_pr_conflict_sub_workflow(
     let existing_steps = match repo_store.list_task_steps(task_id) {
         Ok(steps) => steps,
         Err(err) => {
-            eprintln!("[pr_poller] failed to list task steps for task {task_id}: {err}");
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Failed to list task steps during PR trigger evaluation",
+                serde_json::json!({ "task_id": task_id, "origin_error": err }),
+            );
             return;
         }
     };
@@ -328,8 +362,14 @@ pub(super) fn detect_and_trigger_pr_conflict_sub_workflow(
         }
         Ok(false) => {}
         Err(err) => {
-            eprintln!(
-                "[pr_poller] failed to trigger conflict sub-workflow for task {task_id} sha {trimmed_sha}: {err}"
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Failed to trigger PR conflict sub-workflow",
+                serde_json::json!({
+                    "task_id": task_id,
+                    "head_sha": trimmed_sha,
+                    "origin_error": err,
+                }),
             );
         }
     }
@@ -357,7 +397,11 @@ pub(super) fn detect_and_trigger_pr_merged_sub_workflow(
     let existing_steps = match repo_store.list_task_steps(task_id) {
         Ok(steps) => steps,
         Err(err) => {
-            eprintln!("[pr_poller] failed to list task steps for task {task_id}: {err}");
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Failed to list task steps during PR trigger evaluation",
+                serde_json::json!({ "task_id": task_id, "origin_error": err }),
+            );
             return;
         }
     };
@@ -425,8 +469,14 @@ pub(super) fn detect_and_trigger_pr_merged_sub_workflow(
         }
         Ok(false) => {}
         Err(err) => {
-            eprintln!(
-                "[pr_poller] failed to trigger merged sub-workflow for task {task_id} pr {trimmed_url}: {err}"
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Failed to trigger PR merged sub-workflow",
+                serde_json::json!({
+                    "task_id": task_id,
+                    "pr_url": trimmed_url,
+                    "origin_error": err,
+                }),
             );
         }
     }
@@ -448,7 +498,11 @@ pub(super) fn detect_and_trigger_pr_ready_for_review_sub_workflow(
     let existing_steps = match repo_store.list_task_steps(task_id) {
         Ok(steps) => steps,
         Err(err) => {
-            eprintln!("[pr_poller] failed to list task steps for task {task_id}: {err}");
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Failed to list task steps during PR trigger evaluation",
+                serde_json::json!({ "task_id": task_id, "origin_error": err }),
+            );
             return;
         }
     };
@@ -487,9 +541,14 @@ pub(super) fn detect_and_trigger_pr_ready_for_review_sub_workflow(
     };
 
     if let Err(err) = sink.trigger_pr_ready_for_review_sub_workflow(task_id, ready_cfg) {
-        eprintln!(
-            "[pr_poller] failed to trigger ready-for-review sub-workflow for task {task_id} pr {}: {err}",
-            pr_url.trim()
+        crate::logging::warn(
+            "pull_requests.triggers",
+            "Failed to trigger PR ready-for-review sub-workflow",
+            serde_json::json!({
+                "task_id": task_id,
+                "pr_url": pr_url.trim(),
+                "origin_error": err,
+            }),
         );
     }
 }
@@ -673,8 +732,14 @@ async fn fetch_action_run_jobs(
                 .chars()
                 .take(240)
                 .collect();
-            eprintln!(
-                "[pr_poller] unexpected GitHub actions/runs/{run_id}/jobs payload: {err}; raw={snippet}"
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Unexpected GitHub actions jobs payload",
+                serde_json::json!({
+                    "run_id": run_id,
+                    "origin_error": err.to_string(),
+                    "response": snippet,
+                }),
             );
             format!("Invalid GitHub actions jobs payload: {err}")
         })?;
@@ -704,8 +769,14 @@ async fn fetch_check_run_annotations(
             .chars()
             .take(240)
             .collect();
-        eprintln!(
-            "[pr_poller] unexpected GitHub check-runs/{check_run_id}/annotations payload: {err}; raw={snippet}"
+        crate::logging::warn(
+            "pull_requests.triggers",
+            "Unexpected GitHub check-run annotations payload",
+            serde_json::json!({
+                "check_run_id": check_run_id,
+                "origin_error": err.to_string(),
+                "response": snippet,
+            }),
         );
         format!("Invalid GitHub check-run annotations payload: {err}")
     })
@@ -724,8 +795,13 @@ async fn detect_runner_acquisition_failure_from_github(
     let jobs = match fetch_action_run_jobs(http, config, token, owner, repo, run_id).await {
         Ok(list) => list,
         Err(err) => {
-            eprintln!(
-                "[pr_poller] failed to fetch workflow jobs for run {run_id} while inspecting empty logs: {err}"
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Failed to fetch workflow jobs while inspecting empty logs",
+                serde_json::json!({
+                    "run_id": run_id,
+                    "origin_error": err,
+                }),
             );
             return false;
         }
@@ -784,8 +860,14 @@ async fn detect_runner_acquisition_failure_from_github(
                 }
             }
             Err(err) => {
-                eprintln!(
-                    "[pr_poller] failed to fetch check-run {check_run_id} annotations for run {run_id}: {err}"
+                crate::logging::warn(
+                    "pull_requests.triggers",
+                    "Failed to fetch GitHub check-run annotations",
+                    serde_json::json!({
+                        "run_id": run_id,
+                        "check_run_id": check_run_id,
+                        "origin_error": err,
+                    }),
                 );
             }
         }
@@ -877,7 +959,14 @@ async fn fetch_action_workflow_runs(
                 .chars()
                 .take(240)
                 .collect();
-            eprintln!("[pr_poller] unexpected GitHub actions/runs payload: {err}; raw={snippet}");
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Unexpected GitHub actions runs payload",
+                serde_json::json!({
+                    "origin_error": err.to_string(),
+                    "response": snippet,
+                }),
+            );
             format!("Invalid GitHub actions/runs payload: {err}")
         })?;
     Ok(parsed.workflow_runs)
@@ -958,8 +1047,14 @@ async fn retry_runner_acquisition_failure(
             );
         }
         Err(err) => {
-            eprintln!(
-                "[pr_poller] failed to re-run GitHub Action run {run_id} for task {task_id} after runner acquisition failure: {err}"
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Failed to re-run GitHub Action after runner acquisition failure",
+                serde_json::json!({
+                    "task_id": task_id,
+                    "run_id": run_id,
+                    "origin_error": err,
+                }),
             );
             record_runner_acquisition_backoff_step(
                 poller_state,
@@ -1002,8 +1097,14 @@ async fn fetch_failure_summary_or_empty(
     {
         Ok(summary) => summary,
         Err(err) => {
-            eprintln!(
-                "[pr_poller] failed to fetch GitHub MCP failure summary for task {task_id} run {run_id}: {err}"
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Failed to fetch GitHub MCP failure summary",
+                serde_json::json!({
+                    "task_id": task_id,
+                    "run_id": run_id,
+                    "origin_error": err,
+                }),
             );
             ActionRunFailureSummary {
                 step: String::new(),
@@ -1067,7 +1168,11 @@ pub(super) async fn detect_and_trigger_pr_action_failure_sub_workflows_at(
     let existing_steps = match repo_store.list_task_steps(task_id) {
         Ok(steps) => steps,
         Err(err) => {
-            eprintln!("[pr_poller] failed to list task steps for task {task_id}: {err}");
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Failed to list task steps during PR trigger evaluation",
+                serde_json::json!({ "task_id": task_id, "origin_error": err }),
+            );
             return;
         }
     };
@@ -1091,8 +1196,14 @@ pub(super) async fn detect_and_trigger_pr_action_failure_sub_workflows_at(
     {
         Ok(list) => list,
         Err(err) => {
-            eprintln!(
-                "[pr_poller] failed to fetch GitHub Actions runs for task {task_id} sha {trimmed_sha}: {err}"
+            crate::logging::warn(
+                "pull_requests.triggers",
+                "Failed to fetch GitHub Actions runs",
+                serde_json::json!({
+                    "task_id": task_id,
+                    "head_sha": trimmed_sha,
+                    "origin_error": err,
+                }),
             );
             return;
         }
@@ -1191,9 +1302,14 @@ pub(super) async fn detect_and_trigger_pr_action_failure_sub_workflows_at(
                         continue;
                     }
                     Err(err) => {
-                        eprintln!(
-                            "[pr_poller] failed to re-run GitHub Action run {} for task {task_id}: {err}",
-                            run.id
+                        crate::logging::warn(
+                            "pull_requests.triggers",
+                            "Failed to re-run GitHub Action",
+                            serde_json::json!({
+                                "task_id": task_id,
+                                "run_id": run.id,
+                                "origin_error": err,
+                            }),
                         );
                         let summary = fetch_failure_summary_or_empty(
                             repo_store,
@@ -1307,9 +1423,14 @@ pub(super) async fn detect_and_trigger_pr_action_failure_sub_workflows_at(
             }
             Ok(false) => {}
             Err(err) => {
-                eprintln!(
-                    "[pr_poller] failed to trigger action failure sub-workflow for task {task_id} run {}: {err}",
-                    run.id
+                crate::logging::warn(
+                    "pull_requests.triggers",
+                    "Failed to trigger action failure sub-workflow",
+                    serde_json::json!({
+                        "task_id": task_id,
+                        "run_id": run.id,
+                        "origin_error": err,
+                    }),
                 );
             }
         }

@@ -150,8 +150,14 @@ pub(crate) fn decode_github_mcp_json<T: serde::de::DeserializeOwned>(
         other => serde_json::from_value::<T>(other.clone()),
     };
     res.map_err(|err| {
-        eprintln!(
-            "[github_mcp] Unexpected GitHub MCP {context} response: {err}. Raw payload: {val}"
+        crate::logging::warn(
+            "connectors.github.mcp",
+            "Unexpected GitHub MCP response payload",
+            serde_json::json!({
+                "context": context,
+                "origin_error": err.to_string(),
+                "response": val,
+            }),
         );
         format!("Unexpected GitHub MCP {context} response: {err}")
     })

@@ -129,8 +129,12 @@ describe("desktop/listeners.ts", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(errorSpy).toHaveBeenCalledWith(
-      "Failed to open external URL:",
-      expect.any(Error),
+      "Failed to open external URL",
+      expect.objectContaining({
+        url: "http://localhost:3000",
+        origin_error: "Browser failed",
+        stack_trace: expect.any(String),
+      }),
     );
     cleanup();
   });

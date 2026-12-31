@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { isRecord, parseNonEmptyString } from "../shared/index.js";
+import { isRecord, parseNonEmptyString } from "../shared/guards.js";
+import { logger } from "./logger.js";
+import { sanitizeJsonValue } from "./sanitize.js";
 
 export const TRANSPORT_ERROR_NAME = "TransportError" as const;
 export const DEFAULT_TRANSPORT_SOURCE = "transport" as const;
@@ -63,7 +65,6 @@ export interface CreateTransportErrorInput {
 }
 
 const DEFAULT_ERROR_MESSAGE = "Unknown transport error";
-const UNEXPECTED_ERROR_WARN_PREFIX = "Unexpected transport error shape:";
 
 const NonEmptyStringSchema = z.string().trim().min(1);
 
@@ -174,72 +175,16 @@ function parseCode(
   return parsed.success ? parsed.data : fallback;
 }
 
-function sanitizeJsonValue(
-  value: unknown,
-  seen: WeakSet<object> = new WeakSet(),
-): unknown {
-  if (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "boolean"
-  ) {
-    return value;
-  }
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : String(value);
-  }
-  if (typeof value === "bigint") {
-    return String(value);
-  }
-  if (
-    value === undefined ||
-    typeof value === "function" ||
-    typeof value === "symbol"
-  ) {
-    return undefined;
-  }
-  if (value instanceof Error) {
-    const out: Record<string, unknown> = {
-      name: value.name || "Error",
-      message: value.message || "",
-    };
-    const record = value as unknown as Record<string, unknown>;
-    if (record.code !== undefined) {
-      const safeCode = sanitizeJsonValue(record.code, seen);
-      if (safeCode !== undefined) out.code = safeCode;
-    }
-    return out;
-  }
-  if (typeof value !== "object") {
-    return String(value);
-  }
-  if (seen.has(value)) {
-    return "[Circular]";
-  }
-  seen.add(value);
-
-  if (Array.isArray(value)) {
-    return value.map((item) => {
-      const safe = sanitizeJsonValue(item, seen);
-      return safe === undefined ? null : safe;
-    });
-  }
-
-  const result: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    const safe = sanitizeJsonValue(entry, seen);
-    if (safe !== undefined) {
-      result[key] = safe;
-    }
-  }
-  return result;
-}
-
 function logUnexpectedTransportError(
   error: unknown,
   issues: z.ZodError["issues"],
 ): void {
-  console.warn(UNEXPECTED_ERROR_WARN_PREFIX, { error, issues });
+  logger.warn(
+    "transport.errors",
+    "Unexpected transport error shape",
+    { error, issues },
+    error,
+  );
 }
 
 /**

@@ -6,6 +6,7 @@ pub mod domains;
 pub mod exit_envelope;
 pub mod http;
 pub mod local_ipc;
+pub mod logging;
 pub mod os;
 pub mod paths;
 pub mod process_registry;

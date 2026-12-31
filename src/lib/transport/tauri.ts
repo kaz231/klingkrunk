@@ -5,6 +5,7 @@ import {
   TRANSPORT_ERROR_KIND,
   normalizeTransportError,
 } from "./errors.js";
+import { logger } from "./logger.js";
 import type {
   EventPayloadHandler,
   SubscribeOptions,
@@ -13,7 +14,7 @@ import type {
 } from "./types.js";
 
 export const TAURI_TRANSPORT_SOURCE = "tauri" as const;
-const UNLISTEN_WARN_PREFIX = "Failed to unlisten Tauri event:";
+const UNLISTEN_WARN_MESSAGE = "Failed to unlisten Tauri event";
 
 export type TauriUnlistenFn = () => void | Promise<void>;
 
@@ -26,13 +27,23 @@ export interface TauriTransportDeps {
  * Invoke an unlisten callback safely, guarding both synchronous throws
  * and async promise rejections (Tauri v2 `listen()` returns an async unlisten).
  */
-function invokeUnlisten(fn: TauriUnlistenFn): void {
+function invokeUnlisten(fn: TauriUnlistenFn, eventName?: string): void {
   try {
     Promise.resolve(fn()).catch((err: unknown) => {
-      console.warn(UNLISTEN_WARN_PREFIX, err);
+      logger.warn(
+        "transport.tauri",
+        UNLISTEN_WARN_MESSAGE,
+        { event_name: eventName ?? null },
+        err,
+      );
     });
   } catch (err) {
-    console.warn(UNLISTEN_WARN_PREFIX, err);
+    logger.warn(
+      "transport.tauri",
+      UNLISTEN_WARN_MESSAGE,
+      { event_name: eventName ?? null },
+      err,
+    );
   }
 }
 
@@ -92,7 +103,7 @@ export function createTauriTransport(deps: TauriTransportDeps = {}): Transport {
     const ready = listenPromise.then(
       (fn) => {
         if (disposed) {
-          invokeUnlisten(fn);
+          invokeUnlisten(fn, eventName);
         } else {
           unlistenFn = fn;
         }
@@ -116,7 +127,7 @@ export function createTauriTransport(deps: TauriTransportDeps = {}): Transport {
       if (unlistenFn) {
         const fn = unlistenFn;
         unlistenFn = null;
-        invokeUnlisten(fn);
+        invokeUnlisten(fn, eventName);
       }
     }
 
@@ -140,7 +151,13 @@ export function createTauriTransport(deps: TauriTransportDeps = {}): Transport {
       if (!disposed) {
         const onError =
           options?.onError ??
-          ((e) => console.warn(`Failed to subscribe to ${eventName}:`, e));
+          ((e) =>
+            logger.warn(
+              "transport.tauri",
+              "Failed to subscribe to Tauri event",
+              { event_name: eventName },
+              e,
+            ));
         onError(err);
       }
     });

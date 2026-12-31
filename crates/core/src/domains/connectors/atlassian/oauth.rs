@@ -264,6 +264,7 @@ pub(crate) async fn connect_atlassian_mcp_session(
     endpoints: &AtlassianEndpoints,
 ) -> Result<(McpClient, HashSet<String>), String> {
     let config = McpClientConfig::new(&endpoints.mcp_endpoint_all_tools, "MCP")
+        .with_log_target("connectors.atlassian.mcp")
         .with_http_fallback(endpoints.http_fallback.clone());
     let mut client = McpClient::connect(config, http, access_token).await?;
     let tool_names = client.list_tools().await?;
@@ -411,8 +412,10 @@ pub(crate) fn parse_sites_v2(val: &Value) -> Result<Vec<AtlassianSite>, String> 
         .collect();
 
     if raw_len > 0 && sites.is_empty() {
-        eprintln!(
-            "[atlassian_mcp] Unexpected Atlassian MCP v2 accessible resources response (missing id/cloudId). Raw payload: {val}"
+        crate::logging::warn(
+            "connectors.atlassian.oauth",
+            "Unexpected Atlassian MCP v2 accessible resources response",
+            serde_json::json!({ "response": val }),
         );
         return Err(
             "Unexpected Atlassian MCP v2 accessible resources response: missing site id/cloudId"
@@ -442,8 +445,10 @@ pub(crate) fn parse_user_info_v2(val: &Value) -> Result<AtlassianUserProfile, St
         .or_else(|| crate::text::trim_non_empty(dto.sub.as_deref()));
 
     if name.is_none() && email.is_none() && account_id.is_none() {
-        eprintln!(
-            "[atlassian_mcp] Unexpected Atlassian MCP v2 user info response (missing name/email/accountId). Raw payload: {val}"
+        crate::logging::warn(
+            "connectors.atlassian.oauth",
+            "Unexpected Atlassian MCP v2 user info response",
+            serde_json::json!({ "response": val }),
         );
         return Err(
             "Unexpected Atlassian MCP v2 user info response: missing user identity fields"
@@ -472,11 +477,25 @@ pub(crate) async fn fetch_accessible_sites(
             Ok(sites) if !sites.is_empty() => return sites,
             Ok(_) => {}
             Err(err) => {
-                eprintln!("[atlassian_mcp] {TOOL_GET_ACCESSIBLE_RESOURCES} parse error: {err}");
+                crate::logging::warn(
+                    "connectors.atlassian.oauth",
+                    "Failed to parse Atlassian accessible resources response",
+                    serde_json::json!({
+                        "tool_name": TOOL_GET_ACCESSIBLE_RESOURCES,
+                        "origin_error": err,
+                    }),
+                );
             }
         },
         Err(err) => {
-            eprintln!("[atlassian_mcp] {TOOL_GET_ACCESSIBLE_RESOURCES} failed: {err}");
+            crate::logging::warn(
+                "connectors.atlassian.oauth",
+                "Atlassian accessible resources MCP call failed",
+                serde_json::json!({
+                    "tool_name": TOOL_GET_ACCESSIBLE_RESOURCES,
+                    "origin_error": err,
+                }),
+            );
         }
     }
 

@@ -59,3 +59,23 @@ export type {
   Transport,
   TransportEvent,
 } from "./types.js";
+export {
+  FRONTEND_LOG_COMMAND,
+  LOG_LEVEL,
+  LOG_SOURCE,
+  REDACTED_LOG_VALUE,
+  buildFrontendLogEntry,
+  createFrontendLogger,
+  logger,
+  normalizeLogContext,
+  redactLogString,
+  redactLogValue,
+} from "./logger.js";
+export type {
+  FrontendLogEntry,
+  FrontendLogger,
+  FrontendLoggerDeps,
+  LogContextInput,
+  LogLevel,
+  LogSource,
+} from "./logger.js";

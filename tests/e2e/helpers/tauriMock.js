@@ -2984,6 +2984,11 @@ function tauriMockInitScript(initialSeed) {
       state.osSettings.preventDisplaySleep = Boolean(args?.enabled);
       return null;
     },
+    write_frontend_log: (args) => {
+      state.frontendLogs = state.frontendLogs ?? [];
+      state.frontendLogs.push(clone(args ?? {}));
+      return null;
+    },
 
     // --- H. System (1) ---
     open_external_url: (args) => {

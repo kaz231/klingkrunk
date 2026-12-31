@@ -342,7 +342,11 @@ async fn run_accept_loop(
                 match accepted {
                     Ok((stream, _addr)) => {
                         let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
-                            eprintln!("[local-ipc] rejecting connection: concurrency limit reached");
+                            crate::logging::warn(
+                                "local_ipc.server",
+                                "Rejecting local IPC connection due to concurrency limit",
+                                serde_json::json!({}),
+                            );
                             drop(stream);
                             continue;
                         };
@@ -367,7 +371,11 @@ async fn run_accept_loop(
                         });
                     }
                     Err(err) => {
-                        eprintln!("[local-ipc] accept error: {err}");
+                        crate::logging::warn(
+                            "local_ipc.server",
+                            "Local IPC socket accept error",
+                            serde_json::json!({ "origin_error": err.to_string() }),
+                        );
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                 }
@@ -391,7 +399,11 @@ async fn handle_connection(
     let cred = match stream.peer_cred() {
         Ok(cred) => cred,
         Err(err) => {
-            eprintln!("[local-ipc] rejecting connection without peer credentials: {err}");
+            crate::logging::warn(
+                "local_ipc.server",
+                "Rejecting local IPC connection without peer credentials",
+                serde_json::json!({ "origin_error": err.to_string() }),
+            );
             return;
         }
     };
@@ -401,9 +413,13 @@ async fn handle_connection(
         pid: cred.pid().and_then(|p| u32::try_from(p).ok()),
     };
     if peer.uid != host_uid {
-        eprintln!(
-            "[local-ipc] rejecting connection from mismatched UID {} (expected {host_uid})",
-            peer.uid
+        crate::logging::warn(
+            "local_ipc.server",
+            "Rejecting local IPC connection from mismatched UID",
+            serde_json::json!({
+                "peer_uid": peer.uid,
+                "expected_uid": host_uid,
+            }),
         );
         return;
     }

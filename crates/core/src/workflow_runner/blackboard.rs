@@ -965,7 +965,11 @@ pub fn build_task_blackboard_from_json(
     let blackboard = match Blackboard::from_json(raw_json) {
         Ok(bb) => bb,
         Err(err) => {
-            eprintln!("[blackboard] Failed to parse persisted task blackboard JSON: {err}");
+            crate::logging::warn(
+                "workflow_runner.blackboard",
+                "Failed to parse persisted task blackboard JSON",
+                serde_json::json!({ "origin_error": err.to_string() }),
+            );
             return None;
         }
     };

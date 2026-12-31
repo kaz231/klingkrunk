@@ -1,3 +1,4 @@
+import { logger } from "$lib/transport/index.js";
 import type { IssueHosting } from "$lib/shared/utils/issueHosting.js";
 import {
   openDirectoryDialog,
@@ -213,8 +214,10 @@ export function createProjectsStore(
       ) {
         return;
       }
-      console.warn(
-        `Failed to refresh git info for project ${project.id}:`,
+      logger.warn(
+        "features.projects",
+        "Failed to refresh project git info",
+        { project_id: project.id },
         err,
       );
     }
@@ -249,8 +252,10 @@ export function createProjectsStore(
       ) {
         return [];
       }
-      console.warn(
-        `Failed to list local branches for project ${project.id}:`,
+      logger.warn(
+        "features.projects",
+        "Failed to list project local branches",
+        { project_id: project.id },
         err,
       );
       return [];
@@ -290,8 +295,10 @@ export function createProjectsStore(
       ) {
         return null;
       }
-      console.warn(
-        `Failed to check pull status for project ${project.id}:`,
+      logger.warn(
+        "features.projects",
+        "Failed to check project pull status",
+        { project_id: project.id },
         err,
       );
       const message = err instanceof Error ? err.message : String(err);
@@ -392,8 +399,10 @@ export function createProjectsStore(
       ) {
         return;
       }
-      console.warn(
-        `Failed to detect technologies for project ${project.id}:`,
+      logger.warn(
+        "features.projects",
+        "Failed to detect project technologies",
+        { project_id: project.id },
         err,
       );
     }
@@ -439,7 +448,12 @@ export function createProjectsStore(
       ) {
         return;
       }
-      console.warn(`Failed to refresh git info for task ${task.id}:`, err);
+      logger.warn(
+        "features.projects",
+        "Failed to refresh task git info",
+        { task_id: task.id },
+        err,
+      );
     }
   }
 

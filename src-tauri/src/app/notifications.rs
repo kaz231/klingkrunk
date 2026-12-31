@@ -68,8 +68,13 @@ pub(crate) async fn dispatch_notification_action<MergeFn, MergeFut, OpenFn>(
             open_task_pr(task_id);
         }
         NotificationAction::Unknown { task_id, action_id } if task_id > 0 => {
-            eprintln!(
-                "[notifications] unhandled notification action '{action_id}' for task {task_id}"
+            klingkrunk_core::logging::warn(
+                "app.notifications",
+                "Unhandled notification action",
+                serde_json::json!({
+                    "task_id": task_id,
+                    "action_id": action_id,
+                }),
             );
         }
         _ => {}
@@ -149,7 +154,15 @@ pub fn open_task_pr_in_app(app: &AppHandle, window_focus: &dyn WindowFocusAdapte
     focus_main_window(app, window_focus);
 
     if let Err(err) = app.emit(OPEN_TASK_PR_EVENT, OpenTaskPrPayload { task_id }) {
-        eprintln!("[notifications] failed to emit {OPEN_TASK_PR_EVENT}: {err}");
+        klingkrunk_core::logging::warn(
+            "app.notifications",
+            "Failed to emit open task PR event",
+            serde_json::json!({
+                "event": OPEN_TASK_PR_EVENT,
+                "task_id": task_id,
+                "origin_error": err.to_string(),
+            }),
+        );
     }
 }
 

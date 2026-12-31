@@ -1,3 +1,5 @@
+import { logger } from "$lib/transport/index.js";
+
 export const CODING_AGENT = Object.freeze({
   CLAUDE: "claude",
   ANTIGRAVITY: "antigravity",
@@ -214,7 +216,12 @@ export function loadDynamicAgentModels(
       }
     })
     .catch((err) => {
-      console.warn("Failed to list Antigravity models:", err);
+      logger.warn(
+        "shared.codingAgents",
+        "Failed to list Antigravity models",
+        { agent_id: CODING_AGENT.ANTIGRAVITY },
+        err,
+      );
     });
 }
 

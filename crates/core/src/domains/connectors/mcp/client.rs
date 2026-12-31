@@ -124,6 +124,7 @@ pub async fn send_reqwest(
 pub struct McpClientConfig {
     pub endpoint: String,
     pub label: String,
+    pub log_target: Option<String>,
     pub protocol_version: Option<String>,
     pub extra_headers: Vec<(HeaderName, String)>,
     pub initialized_params: Option<Value>,
@@ -137,12 +138,18 @@ impl McpClientConfig {
         Self {
             endpoint: endpoint.into(),
             label: label.into(),
+            log_target: None,
             protocol_version: Some(MCP_PROTOCOL_VERSION.to_string()),
             extra_headers: Vec::new(),
             initialized_params: Some(json!({})),
             ignore_initialized_notify_error: false,
             http_fallback: None,
         }
+    }
+
+    pub fn with_log_target(mut self, target: impl Into<String>) -> Self {
+        self.log_target = Some(target.into());
+        self
     }
 
     pub fn with_header(mut self, name: HeaderName, value: impl Into<String>) -> Self {
@@ -345,32 +352,163 @@ impl McpClient {
         Ok(())
     }
 
+    fn log_target(&self) -> &str {
+        self.config
+            .log_target
+            .as_deref()
+            .unwrap_or("connectors.mcp.client")
+    }
+
+    fn redact_text(&self, text: &str) -> String {
+        let generic = crate::logging::redact_string(text);
+        crate::logging::redact_known_secret(&generic, &self.access_token)
+    }
+
+    fn build_request_log_metadata(
+        &self,
+        id: u64,
+        method: &str,
+        tool_name: Option<&str>,
+        params: Option<&Value>,
+    ) -> Value {
+        let redacted_params = params.map(|p| {
+            crate::logging::redact_json_with_secrets(p.clone(), &[self.access_token.as_str()])
+        });
+        let redacted_endpoint = self.redact_text(&self.config.endpoint);
+        let extra_header_names: Vec<&str> = self
+            .config
+            .extra_headers
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        json!({
+            "id": id,
+            "label": self.config.label,
+            "endpoint": redacted_endpoint,
+            "method": method,
+            "tool_name": tool_name,
+            "has_session_id": self.session_id.is_some(),
+            "headers": {
+                "authorization": crate::logging::REDACTED_VALUE,
+                "content_type": "application/json",
+                "protocol_version": self.config.protocol_version,
+                "extra_header_names": extra_header_names,
+            },
+            "params": redacted_params,
+        })
+    }
+
     pub async fn request(&mut self, method: &str, params: Option<Value>) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
+        let started_at = std::time::Instant::now();
+        let tool_name = if method == "tools/call" {
+            params
+                .as_ref()
+                .and_then(|p| p.get("name"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        } else {
+            None
+        };
+        let request_meta =
+            self.build_request_log_metadata(id, method, tool_name.as_deref(), params.as_ref());
 
         let body = match params {
             Some(p) => json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": p }),
             None => json!({ "jsonrpc": "2.0", "id": id, "method": method }),
         };
 
-        let resp = self
+        let resp = match self
             .send_json_post(&format!("{method} request"), &body)
-            .await?;
+            .await
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                let duration_ms = started_at.elapsed().as_millis() as u64;
+                crate::logging::debug(
+                    self.log_target(),
+                    "MCP JSON-RPC transport request failed",
+                    json!({
+                        "tool_name": tool_name,
+                        "duration_ms": duration_ms,
+                        "request": request_meta,
+                        "response": { "status": Value::Null },
+                        "origin_error": self.redact_text(&err),
+                    }),
+                );
+                return Err(err);
+            }
+        };
 
-        if let Some(sid) = resp.session_id {
-            self.session_id = Some(sid);
+        if let Some(ref sid) = resp.session_id {
+            self.session_id = Some(sid.clone());
         }
+
+        let duration_ms = started_at.elapsed().as_millis() as u64;
+        let status_code = resp.status.as_u16();
+        let response_meta = json!({
+            "status": status_code,
+            "content_type": resp.content_type,
+            "has_session_id": resp.session_id.is_some(),
+            "body_bytes": resp.body.len(),
+        });
 
         let label = &self.config.label;
         if !resp.status.is_success() {
+            let redacted_body = self.redact_text(&resp.body);
+            let preview: String = redacted_body.chars().take(512).collect();
+            crate::logging::debug(
+                self.log_target(),
+                "MCP JSON-RPC HTTP response returned error status",
+                json!({
+                    "tool_name": tool_name,
+                    "duration_ms": duration_ms,
+                    "request": request_meta,
+                    "response": {
+                        "status": status_code,
+                        "content_type": resp.content_type,
+                        "has_session_id": resp.session_id.is_some(),
+                        "body_bytes": resp.body.len(),
+                        "body_preview": preview,
+                    },
+                }),
+            );
             return Err(format!(
                 "{label} {method} HTTP {}: {}",
                 resp.status, resp.body
             ));
         }
 
-        parse_mcp_response_with_label(label, &resp.content_type, &resp.body, Some(id))
+        match parse_mcp_response_with_label(label, &resp.content_type, &resp.body, Some(id)) {
+            Ok(parsed) => {
+                crate::logging::debug(
+                    self.log_target(),
+                    "MCP JSON-RPC request completed",
+                    json!({
+                        "tool_name": tool_name,
+                        "duration_ms": duration_ms,
+                        "request": request_meta,
+                        "response": response_meta,
+                    }),
+                );
+                Ok(parsed)
+            }
+            Err(err) => {
+                crate::logging::debug(
+                    self.log_target(),
+                    "MCP JSON-RPC response parsing failed",
+                    json!({
+                        "tool_name": tool_name,
+                        "duration_ms": duration_ms,
+                        "request": request_meta,
+                        "response": response_meta,
+                        "origin_error": self.redact_text(&err),
+                    }),
+                );
+                Err(err)
+            }
+        }
     }
 
     pub async fn list_tools(&mut self) -> Result<HashSet<String>, String> {
@@ -388,6 +526,7 @@ impl McpClient {
     }
 
     pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
+        let started_at = std::time::Instant::now();
         let res = self
             .request(
                 "tools/call",
@@ -397,10 +536,23 @@ impl McpClient {
                 })),
             )
             .await?;
-        extract_tool_payload_with_label(&self.config.label, &res)
+        let extracted = extract_tool_payload_with_label(&self.config.label, &res);
+        if let Err(ref err) = extracted {
+            crate::logging::debug(
+                self.log_target(),
+                "MCP tool call returned error payload",
+                json!({
+                    "tool_name": name,
+                    "duration_ms": started_at.elapsed().as_millis() as u64,
+                    "origin_error": self.redact_text(err),
+                }),
+            );
+        }
+        extracted
     }
 
     pub async fn call_tool_text(&mut self, name: &str, arguments: Value) -> Result<String, String> {
+        let started_at = std::time::Instant::now();
         let res = self
             .request(
                 "tools/call",
@@ -410,7 +562,19 @@ impl McpClient {
                 })),
             )
             .await?;
-        extract_tool_text_output_with_label(&self.config.label, &res)
+        let extracted = extract_tool_text_output_with_label(&self.config.label, &res);
+        if let Err(ref err) = extracted {
+            crate::logging::debug(
+                self.log_target(),
+                "MCP tool text call returned error payload",
+                json!({
+                    "tool_name": name,
+                    "duration_ms": started_at.elapsed().as_millis() as u64,
+                    "origin_error": self.redact_text(err),
+                }),
+            );
+        }
+        extracted
     }
 }
 
@@ -1139,5 +1303,141 @@ data: [DONE]
         let ok =
             parse_mcp_response_with_label("MCP", "text/event-stream", separated, Some(1)).unwrap();
         assert_eq!(ok, json!({ "ok": true }));
+    }
+
+    #[test]
+    fn test_mcp_client_emits_debug_logs_with_redacted_access_token() {
+        let secret_token = "super-secret-atlassian-oauth-token-999";
+        let local_sender: LocalHttpSender = std::sync::Arc::new(move |req| {
+            let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+            let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+            let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+            let id = rpc.get("id").cloned().unwrap_or(json!(1));
+
+            match method {
+                "initialize" => Ok(McpHttpResponse {
+                    status: reqwest::StatusCode::OK,
+                    session_id: Some("sess-1".to_string()),
+                    content_type: "application/json".to_string(),
+                    body: json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {} }
+                    })
+                    .to_string(),
+                }),
+                "notifications/initialized" => Ok(McpHttpResponse {
+                    status: reqwest::StatusCode::OK,
+                    session_id: None,
+                    content_type: "application/json".to_string(),
+                    body: String::new(),
+                }),
+                "tools/call" => {
+                    let tool_name = rpc["params"]["name"].as_str().unwrap_or("");
+                    if tool_name == "getJiraIssue" {
+                        Ok(McpHttpResponse {
+                            status: reqwest::StatusCode::OK,
+                            session_id: None,
+                            content_type: "application/json".to_string(),
+                            body: json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "content": [{ "type": "text", "text": "{\"key\":\"PROJ-1\"}" }] }
+                            })
+                            .to_string(),
+                        })
+                    } else {
+                        Ok(McpHttpResponse {
+                            status: reqwest::StatusCode::UNAUTHORIZED,
+                            session_id: None,
+                            content_type: "application/json".to_string(),
+                            body: format!("Unauthorized for token {secret_token}"),
+                        })
+                    }
+                }
+                _ => Ok(McpHttpResponse {
+                    status: reqwest::StatusCode::OK,
+                    session_id: None,
+                    content_type: "application/json".to_string(),
+                    body: json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string(),
+                }),
+            }
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let http = reqwest::Client::new();
+        let config = McpClientConfig::new("https://mcp.example.test/v2/mcp", "MCP")
+            .with_log_target("connectors.atlassian.mcp");
+
+        let (_, logs) = rt.block_on(crate::logging::capture_logs_async(async {
+            let mut client = McpClient::connect_with_local_sender(
+                config,
+                http,
+                secret_token.to_string(),
+                local_sender,
+            )
+            .await
+            .unwrap();
+
+            let ok = client
+                .call_tool(
+                    "getJiraIssue",
+                    json!({ "issueIdOrKey": "PROJ-1", "access_token": secret_token }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(ok["key"], "PROJ-1");
+
+            let err = client
+                .call_tool(
+                    "searchJiraIssuesUsingJql",
+                    json!({ "jql": "ORDER BY updated DESC" }),
+                )
+                .await
+                .unwrap_err();
+            assert!(err.contains("401"));
+        }));
+
+        let call_logs: Vec<_> = logs
+            .iter()
+            .filter(|entry| {
+                entry.target == "connectors.atlassian.mcp"
+                    && entry
+                        .context
+                        .get("tool_name")
+                        .and_then(|v| v.as_str())
+                        .is_some()
+            })
+            .collect();
+        assert_eq!(call_logs.len(), 2);
+
+        assert_eq!(call_logs[0].level, crate::logging::LogLevel::Debug);
+        assert_eq!(call_logs[0].context["tool_name"], "getJiraIssue");
+        assert_eq!(call_logs[0].context["response"]["status"], 200);
+        assert!(call_logs[0].context["duration_ms"].is_u64());
+        assert_eq!(
+            call_logs[0].context["request"]["headers"]["authorization"],
+            crate::logging::REDACTED_VALUE
+        );
+        assert_eq!(
+            call_logs[0].context["request"]["params"]["arguments"]["access_token"],
+            crate::logging::REDACTED_VALUE
+        );
+
+        assert_eq!(call_logs[1].level, crate::logging::LogLevel::Debug);
+        assert_eq!(
+            call_logs[1].context["tool_name"],
+            "searchJiraIssuesUsingJql"
+        );
+        assert_eq!(call_logs[1].context["response"]["status"], 401);
+
+        let serialized_all = serde_json::to_string(&logs).unwrap();
+        assert!(
+            !serialized_all.contains(secret_token),
+            "access token must never appear in emitted logs"
+        );
     }
 }

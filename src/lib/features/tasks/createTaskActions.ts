@@ -1,3 +1,4 @@
+import { logger } from "$lib/transport/index.js";
 import {
   generateBranchTitle,
   getAtlassianIssue,
@@ -166,7 +167,12 @@ export function loadProjectSetup({
     })
     .catch((err) => {
       if (!isCurrent()) return;
-      console.warn("Failed to load project workflows:", err);
+      logger.warn(
+        "features.tasks",
+        "Failed to load project workflows",
+        { project_id: project.id },
+        err,
+      );
       onWorkflows([]);
     })
     .finally(() => {
@@ -179,7 +185,12 @@ export function loadProjectSetup({
     })
     .catch((err) => {
       if (!isCurrent()) return;
-      console.warn("Failed to detect project GitHub repo:", err);
+      logger.warn(
+        "features.tasks",
+        "Failed to detect project GitHub repo",
+        { project_id: project.id },
+        err,
+      );
       onRepo(null);
     });
 
@@ -189,7 +200,12 @@ export function loadProjectSetup({
     })
     .catch((err) => {
       if (!isCurrent()) return;
-      console.warn("Failed to detect project git info:", err);
+      logger.warn(
+        "features.tasks",
+        "Failed to detect project git info",
+        { project_id: project.id },
+        err,
+      );
       onGitInfo?.(null);
     });
 }
@@ -211,14 +227,24 @@ export async function loadProjectBranches(
       localBranches = Array.isArray(branches) ? branches : [];
     })
     .catch((err) => {
-      console.warn("Failed to list local branches:", err);
+      logger.warn(
+        "features.tasks",
+        "Failed to list local branches",
+        { project_id: projectId },
+        err,
+      );
       localError = err instanceof Error ? err.message : String(err);
     });
 
   const remotePromise = Promise.resolve()
     .then(() => fetchProjectOrigin(projectId))
     .catch((err) => {
-      console.warn("Failed to fetch project origin:", err);
+      logger.warn(
+        "features.tasks",
+        "Failed to fetch project origin",
+        { project_id: projectId },
+        err,
+      );
       fetchError = err instanceof Error ? err.message : String(err);
     })
     .then(() => listProjectRemoteBranches(projectId))
@@ -226,7 +252,12 @@ export async function loadProjectBranches(
       remoteBranches = Array.isArray(branches) ? branches : [];
     })
     .catch((err) => {
-      console.warn("Failed to list remote branches:", err);
+      logger.warn(
+        "features.tasks",
+        "Failed to list remote branches",
+        { project_id: projectId },
+        err,
+      );
       remoteError = err instanceof Error ? err.message : String(err);
     });
 
@@ -376,8 +407,10 @@ export async function generateAiBranchSlug({
       onDetailCached?.(fetched.cacheKey, detail);
     }
   } catch (err) {
-    console.warn(
-      "Failed to fetch full issue detail for AI branch title; falling back to summary:",
+    logger.warn(
+      "features.tasks",
+      "Failed to fetch full issue detail for AI branch title; falling back to summary",
+      { project_id: selectedProject?.id ?? null },
       err,
     );
   }
@@ -421,8 +454,10 @@ export async function submitCreateTask({
       onDetailCached?.(fetched.cacheKey, detail);
     }
   } catch (err) {
-    console.warn(
-      "Failed to fetch full issue detail on task creation; falling back to summary:",
+    logger.warn(
+      "features.tasks",
+      "Failed to fetch full issue detail on task creation; falling back to summary",
+      { project_id: project.id },
       err,
     );
   }

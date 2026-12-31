@@ -121,13 +121,18 @@ fn send_osascript_notification(title: &str, subtitle: &str, body: &str) {
         match output {
             Ok(out) if !out.status.success() => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
-                eprintln!(
-                    "[notifications] osascript notification failed: {}",
-                    stderr.trim()
+                klingkrunk_core::logging::warn(
+                    "os.macos.notifications",
+                    "osascript notification failed",
+                    serde_json::json!({ "origin_error": stderr.trim() }),
                 );
             }
             Err(err) => {
-                eprintln!("[notifications] failed to run osascript: {err}");
+                klingkrunk_core::logging::warn(
+                    "os.macos.notifications",
+                    "Failed to run osascript notification",
+                    serde_json::json!({ "origin_error": err.to_string() }),
+                );
             }
             _ => {}
         }
@@ -181,8 +186,10 @@ impl NotificationAdapter for MacosNotificationAdapter {
         let ok = unsafe { sf_notifications_init(on_notification_action) };
         UN_CENTER_AVAILABLE.store(ok, Ordering::Relaxed);
         if !ok {
-            eprintln!(
-                "[notifications] macOS UNUserNotificationCenter unavailable (unbundled dev binary?); using osascript fallback"
+            klingkrunk_core::logging::info(
+                "os.macos.notifications",
+                "macOS UNUserNotificationCenter unavailable; using osascript fallback",
+                serde_json::json!({}),
             );
         }
     }
