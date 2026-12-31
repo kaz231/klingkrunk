@@ -415,6 +415,85 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
       .poll(async () => (await app.getCalls("plugin:app|version")).length)
       .toBe(1);
   });
+
+  test("T1.9 Startup update toast and Settings > About update check and install", async ({
+    app,
+    openAppPage,
+  }) => {
+    // 1. Startup check finds update -> toast with version & CTA triggers download_and_install + restart
+    await app.boot(
+      createEmptySeed({
+        appVersion: "0.1.0",
+        availableUpdate: {
+          version: "0.2.0",
+          body: "Automated updates support.",
+        },
+      }),
+    );
+
+    await expect(app.toast.root).toContainText("Version 0.2.0 is available.");
+    await app.toast.actionButton("Update").click();
+
+    await expect
+      .poll(
+        async () =>
+          (await app.getCalls("plugin:updater|download_and_install")).length,
+      )
+      .toBe(1);
+    await expect
+      .poll(async () => (await app.getCalls("plugin:process|restart")).length)
+      .toBe(1);
+
+    // 2. About tab -> up-to-date state when no update is returned
+    const appUpToDate = await openAppPage();
+    await appUpToDate.boot(createEmptySeed({ appVersion: "0.1.0" }));
+    await appUpToDate.sidebar.openSettings();
+    const settingsA = appUpToDate.settingsDialog;
+    await settingsA.openTab("About");
+
+    await settingsA.checkUpdatesButton.click();
+    await expect(settingsA.root).toContainText("Up to date");
+    await expect(settingsA.aboutUpdateStatus).toContainText(
+      "You're up to date (0.1.0).",
+    );
+
+    // 3. About tab -> available update check & install flow
+    const appUpdateAvailable = await openAppPage();
+    await appUpdateAvailable.boot(
+      createEmptySeed({
+        appVersion: "0.1.0",
+        availableUpdate: {
+          version: "0.2.0",
+          body: "Automated updates support.",
+        },
+      }),
+    );
+    await appUpdateAvailable.sidebar.openSettings();
+    const settingsB = appUpdateAvailable.settingsDialog;
+    await settingsB.openTab("About");
+
+    await settingsB.checkUpdatesButton.click();
+    await expect(settingsB.root).toContainText("v0.2.0 available");
+    await expect(settingsB.root).toContainText("Automated updates support.");
+    await settingsB.installUpdateButton.click();
+
+    await expect
+      .poll(
+        async () =>
+          (
+            await appUpdateAvailable.getCalls(
+              "plugin:updater|download_and_install",
+            )
+          ).length,
+      )
+      .toBe(1);
+    await expect
+      .poll(
+        async () =>
+          (await appUpdateAvailable.getCalls("plugin:process|restart")).length,
+      )
+      .toBe(1);
+  });
 });
 
 test.describe("Tier 2 — F9 Settings Dialog Boundary & Error Cases", () => {
@@ -911,5 +990,37 @@ test.describe("Tier 2 — F9 Settings Dialog Boundary & Error Cases", () => {
       "Failed to persist display sleep setting",
     );
     await expect(displaySwitch).toHaveAttribute("aria-checked", "true");
+  });
+
+  test("T2.10 Startup update failure logs silently without error toast, and About tab surfaces check errors", async ({
+    app,
+  }) => {
+    await app.boot(createEmptySeed(), {
+      beforeGoto: () =>
+        app.failCommand("plugin:updater|check", "Update server unreachable"),
+    });
+
+    await expect
+      .poll(async () => (await app.getCalls("plugin:updater|check")).length)
+      .toBe(1);
+    await expect(app.toast.root).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const logCalls = await app.getCalls("write_frontend_log");
+        return logCalls.some(
+          (call) =>
+            call.args?.level === "warn" && call.args?.target === "updater",
+        );
+      })
+      .toBe(true);
+
+    await app.sidebar.openSettings();
+    const settings = app.settingsDialog;
+    await settings.openTab("About");
+    await settings.checkUpdatesButton.click();
+
+    await expect(settings.aboutUpdateError).toContainText(
+      "Update server unreachable",
+    );
   });
 });

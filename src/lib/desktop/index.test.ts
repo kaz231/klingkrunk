@@ -13,6 +13,14 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   save: vi.fn(),
 }));
 
+vi.mock("@tauri-apps/plugin-updater", () => ({
+  check: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/plugin-process", () => ({
+  relaunch: vi.fn(),
+}));
+
 import * as desktopIndex from "./index.js";
 import * as capabilities from "./capabilities.js";
 import * as listeners from "./listeners.js";
@@ -21,6 +29,7 @@ import * as os from "./os.js";
 import * as platform from "../shared/utils/platform.js";
 import * as shortcuts from "./shortcuts.js";
 import * as system from "./system.js";
+import * as updater from "./updater.js";
 
 describe("desktop/index.ts", () => {
   it("re-exports all desktop shell modules and builds capability callbacks", () => {
@@ -32,6 +41,7 @@ describe("desktop/index.ts", () => {
       platform,
       shortcuts,
       system,
+      updater,
     ];
 
     const expectedKeys: string[] = [];
@@ -50,6 +60,7 @@ describe("desktop/index.ts", () => {
     expect(Object.isFrozen(caps.fileManager)).toBe(true);
     expect(Object.isFrozen(caps.dialogs)).toBe(true);
     expect(Object.isFrozen(caps.browser)).toBe(true);
+    expect(Object.isFrozen(caps.updater)).toBe(true);
     expect(typeof caps.vscode.isAvailable).toBe("function");
     expect(typeof caps.vscode.openFile).toBe("function");
     expect(typeof caps.vscode.openDirectory).toBe("function");
@@ -58,5 +69,8 @@ describe("desktop/index.ts", () => {
     expect(typeof caps.dialogs.openDirectory).toBe("function");
     expect(typeof caps.dialogs.saveFile).toBe("function");
     expect(typeof caps.browser.openUrl).toBe("function");
+    expect(typeof caps.updater.check).toBe("function");
+    expect(typeof caps.updater.installAndRelaunch).toBe("function");
+    expect(typeof caps.updater.relaunch).toBe("function");
   });
 });

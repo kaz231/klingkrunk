@@ -353,24 +353,64 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build macOS app bundle (aarch64-apple-darwin)
-        run: pnpm tauri build --target aarch64-apple-darwin
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.SIGNING_PRIVATE_KEY }}
+          SIGNING_PUBLIC_KEY: ${{ secrets.SIGNING_PUBLIC_KEY }}
+        run: |
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "SIGNING_PRIVATE_KEY secret is required to sign updater bundles." >&2
+            exit 1
+          fi
+          if [ -z "${SIGNING_PUBLIC_KEY:-}" ]; then
+            echo "SIGNING_PUBLIC_KEY secret is required for updater configuration." >&2
+            exit 1
+          fi
+
+          UPDATER_CONFIG_PATH="$RUNNER_TEMP/tauri.updater.conf.json"
+          node -e '
+            const fs = require("node:fs");
+            const pubkey = (process.env.SIGNING_PUBLIC_KEY || "").trim();
+            if (!pubkey) {
+              throw new Error("SIGNING_PUBLIC_KEY must not be empty.");
+            }
+            fs.writeFileSync(
+              process.argv[1],
+              JSON.stringify({ plugins: { updater: { pubkey } } }),
+              "utf8"
+            );
+          ' "$UPDATER_CONFIG_PATH"
+
+          pnpm tauri build --target aarch64-apple-darwin --config "$UPDATER_CONFIG_PATH"
 
       - name: Package macOS release artifacts
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          CHANGELOG: ${{ inputs.changelog }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           BUNDLE_DIR="target/aarch64-apple-darwin/release/bundle"
           APP_BUNDLE="$BUNDLE_DIR/macos/KlingKrunk.app"
+          UPDATER_ARCHIVE="$BUNDLE_DIR/macos/KlingKrunk.app.tar.gz"
+          UPDATER_SIG="$BUNDLE_DIR/macos/KlingKrunk.app.tar.gz.sig"
           if [ ! -d "$APP_BUNDLE" ]; then
             echo "Expected macOS app bundle not found at $APP_BUNDLE" >&2
+            exit 1
+          fi
+          if [ ! -f "$UPDATER_ARCHIVE" ]; then
+            echo "Expected signed macOS updater archive not found at $UPDATER_ARCHIVE" >&2
+            exit 1
+          fi
+          if [ ! -f "$UPDATER_SIG" ]; then
+            echo "Expected macOS updater signature not found at $UPDATER_SIG" >&2
             exit 1
           fi
 
           ARTIFACT_DIR="$RUNNER_TEMP/release-artifacts"
           mkdir -p "$ARTIFACT_DIR"
 
-          tar -czf "$ARTIFACT_DIR/KlingKrunk-${VERSION}-aarch64-apple-darwin.app.tar.gz" \
-            -C "$BUNDLE_DIR/macos" KlingKrunk.app
+          ASSET_NAME="KlingKrunk-${VERSION}-aarch64-apple-darwin.app.tar.gz"
+          cp "$UPDATER_ARCHIVE" "$ARTIFACT_DIR/$ASSET_NAME"
+          cp "$UPDATER_SIG" "$ARTIFACT_DIR/${ASSET_NAME}.sig"
 
           shopt -s nullglob
           DMG_FILES=("$BUNDLE_DIR/dmg/"*.dmg)
@@ -379,6 +419,14 @@ jobs:
             exit 1
           fi
           cp "${DMG_FILES[@]}" "$ARTIFACT_DIR/"
+
+          node scripts/release-updater-manifest.mjs \
+            --version "$VERSION" \
+            --notes "$CHANGELOG" \
+            --sig-file "$ARTIFACT_DIR/${ASSET_NAME}.sig" \
+            --asset-name "$ASSET_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --output "$ARTIFACT_DIR/latest.json"
 
           ls -lh "$ARTIFACT_DIR"
 

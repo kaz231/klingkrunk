@@ -13,6 +13,14 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   save: vi.fn(),
 }));
 
+vi.mock("@tauri-apps/plugin-updater", () => ({
+  check: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/plugin-process", () => ({
+  relaunch: vi.fn(),
+}));
+
 import { createDesktopCapabilities } from "./capabilities.js";
 import {
   openProjectFileInVscode,
@@ -26,6 +34,11 @@ import {
   openExternalUrl,
   saveFileDialog,
 } from "./system.js";
+import {
+  checkForUpdate,
+  installUpdateAndRelaunch,
+  relaunchApp,
+} from "./updater.js";
 
 describe("desktop/capabilities.ts", () => {
   it("groups desktop capabilities into frozen domain namespaces", () => {
@@ -36,6 +49,7 @@ describe("desktop/capabilities.ts", () => {
       "browser",
       "dialogs",
       "fileManager",
+      "updater",
       "vscode",
     ]);
 
@@ -61,6 +75,13 @@ describe("desktop/capabilities.ts", () => {
     expect(Object.isFrozen(caps.browser)).toBe(true);
     expect(caps.browser).toEqual({
       openUrl: openExternalUrl,
+    });
+
+    expect(Object.isFrozen(caps.updater)).toBe(true);
+    expect(caps.updater).toEqual({
+      check: checkForUpdate,
+      installAndRelaunch: installUpdateAndRelaunch,
+      relaunch: relaunchApp,
     });
   });
 });
