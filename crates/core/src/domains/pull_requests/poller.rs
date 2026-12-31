@@ -4,9 +4,10 @@ use super::github::{
 };
 use super::state::{
     BASE_POLL_INTERVAL, GithubApiConfig, MAX_RATE_LIMIT_BACKOFF, PR_POLL_STATUS_IDLE,
-    PR_POLL_STATUS_OFFLINE, PR_POLL_STATUS_POLLING, PR_POLL_STATUS_RATE_LIMITED, PollerBoxFuture,
-    PrNotificationSink, PrPollStatusPayload, PrPollerRepo, PrPollerState, PrUpdatedPayload,
-    github_api_request, poller_ci_to_mcp_checks_status, send_github_request, system_time_to_ms,
+    PR_POLL_STATUS_OFFLINE, PR_POLL_STATUS_POLLING, PR_POLL_STATUS_RATE_LIMITED,
+    PR_POLLER_LOG_TARGET, PollerBoxFuture, PrNotificationSink, PrPollStatusPayload, PrPollerRepo,
+    PrPollerState, PrUpdatedPayload, github_api_request, poller_ci_to_mcp_checks_status,
+    send_github_request, system_time_to_ms,
 };
 use super::triggers::{
     detect_and_trigger_pr_action_failure_sub_workflows,
@@ -334,6 +335,7 @@ async fn poll_cycle_internal(
     stagger: Duration,
     probe: Option<&(dyn Fn() -> PollerBoxFuture<'static, bool> + Send + Sync)>,
 ) -> PollCycleOutcome {
+    let cycle_started_at = std::time::Instant::now();
     let targets = match repo.list_tracked_open_prs() {
         Ok(list) => list,
         Err(err) => {
@@ -362,8 +364,26 @@ async fn poll_cycle_internal(
                 rate_limited_until_ms: None,
             },
         );
+        crate::logging::debug(
+            PR_POLLER_LOG_TARGET,
+            PR_POLL_CYCLE_COMPLETED_MSG,
+            serde_json::json!({
+                "total": 0,
+                "completed": 0,
+                "outcome": PrPollCycleOutcomeKind::Completed.as_str(),
+                "duration_ms": cycle_started_at.elapsed().as_millis() as u64,
+            }),
+        );
         return PollCycleOutcome::Completed;
     }
+
+    crate::logging::debug(
+        PR_POLLER_LOG_TARGET,
+        "PR poll cycle started",
+        serde_json::json!({
+            "total": total,
+        }),
+    );
 
     poller_state.update_and_emit(
         sink,
@@ -383,12 +403,33 @@ async fn poll_cycle_internal(
         match poll_single_pr_outcome(repo, http, config, poller_state, sink, target).await {
             PollSinglePrOutcome::Ok => {}
             PollSinglePrOutcome::RateLimited(until) => {
+                crate::logging::debug(
+                    PR_POLLER_LOG_TARGET,
+                    PR_POLL_CYCLE_COMPLETED_MSG,
+                    serde_json::json!({
+                        "total": total,
+                        "completed": idx,
+                        "outcome": PrPollCycleOutcomeKind::RateLimited.as_str(),
+                        "rate_limited_until_ms": system_time_to_ms(until),
+                        "duration_ms": cycle_started_at.elapsed().as_millis() as u64,
+                    }),
+                );
                 return PollCycleOutcome::RateLimited(until);
             }
             PollSinglePrOutcome::NetworkError => {
                 if let Some(probe_fn) = probe
                     && !probe_fn().await
                 {
+                    crate::logging::debug(
+                        PR_POLLER_LOG_TARGET,
+                        PR_POLL_CYCLE_COMPLETED_MSG,
+                        serde_json::json!({
+                            "total": total,
+                            "completed": idx,
+                            "outcome": PrPollCycleOutcomeKind::Offline.as_str(),
+                            "duration_ms": cycle_started_at.elapsed().as_millis() as u64,
+                        }),
+                    );
                     return PollCycleOutcome::Offline;
                 }
             }
@@ -417,6 +458,17 @@ async fn poll_cycle_internal(
         },
     );
 
+    crate::logging::debug(
+        PR_POLLER_LOG_TARGET,
+        PR_POLL_CYCLE_COMPLETED_MSG,
+        serde_json::json!({
+            "total": total,
+            "completed": total,
+            "outcome": PrPollCycleOutcomeKind::Completed.as_str(),
+            "duration_ms": cycle_started_at.elapsed().as_millis() as u64,
+        }),
+    );
+
     PollCycleOutcome::Completed
 }
 
@@ -434,6 +486,108 @@ pub async fn poll_single_pr(
     }
 }
 
+const PR_POLL_CYCLE_COMPLETED_MSG: &str = "PR poll cycle completed";
+
+#[derive(Clone, Copy)]
+enum PrPollCycleOutcomeKind {
+    Completed,
+    RateLimited,
+    Offline,
+}
+
+impl PrPollCycleOutcomeKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::RateLimited => "rate_limited",
+            Self::Offline => "offline",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum PrPollOutcomeKind {
+    InvalidUrl,
+    SkippedNoConnector,
+    NetworkError,
+    TokenError,
+    RequestError,
+    RateLimited,
+    NotModified,
+    HttpError,
+    InvalidJson,
+    Updated,
+    #[default]
+    Unchanged,
+}
+
+impl PrPollOutcomeKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidUrl => "invalid_url",
+            Self::SkippedNoConnector => "skipped_no_connector",
+            Self::NetworkError => "network_error",
+            Self::TokenError => "token_error",
+            Self::RequestError => "request_error",
+            Self::RateLimited => "rate_limited",
+            Self::NotModified => "not_modified",
+            Self::HttpError => "http_error",
+            Self::InvalidJson => "invalid_json",
+            Self::Updated => "updated",
+            Self::Unchanged => "unchanged",
+        }
+    }
+}
+
+#[derive(Default)]
+struct PrPollOutcomeLog {
+    owner: Option<String>,
+    repo: Option<String>,
+    pull_number: Option<u64>,
+    outcome: PrPollOutcomeKind,
+    status: Option<u16>,
+    changed: Option<bool>,
+    pr_state: Option<String>,
+    merged: Option<bool>,
+    draft: Option<bool>,
+    mergeable: Option<bool>,
+    ci_status: Option<String>,
+    review_status: Option<String>,
+    rate_limited_until_ms: Option<u64>,
+    origin_error: Option<String>,
+}
+
+fn log_pr_poll_outcome(
+    target: &TrackedPrTarget,
+    started_at: std::time::Instant,
+    info: &PrPollOutcomeLog,
+) {
+    crate::logging::debug(
+        PR_POLLER_LOG_TARGET,
+        "PR poll outcome",
+        serde_json::json!({
+            "task_id": target.task_id,
+            "project_id": target.project_id,
+            "pr_url": crate::logging::redact_string(&target.pr_url),
+            "owner": info.owner,
+            "repo": info.repo,
+            "pull_number": info.pull_number,
+            "outcome": info.outcome.as_str(),
+            "status": info.status,
+            "changed": info.changed,
+            "pr_state": info.pr_state,
+            "merged": info.merged,
+            "draft": info.draft,
+            "mergeable": info.mergeable,
+            "ci_status": info.ci_status,
+            "review_status": info.review_status,
+            "rate_limited_until_ms": info.rate_limited_until_ms,
+            "origin_error": info.origin_error.as_deref().map(crate::logging::redact_string),
+            "duration_ms": started_at.elapsed().as_millis() as u64,
+        }),
+    );
+}
+
 async fn poll_single_pr_outcome(
     repo_store: &dyn PrPollerRepo,
     http: &reqwest::Client,
@@ -442,14 +596,32 @@ async fn poll_single_pr_outcome(
     sink: &dyn PrNotificationSink,
     target: TrackedPrTarget,
 ) -> PollSinglePrOutcome {
+    let started_at = std::time::Instant::now();
+    let (outcome, info) =
+        poll_single_pr_outcome_inner(repo_store, http, config, poller_state, sink, &target).await;
+    log_pr_poll_outcome(&target, started_at, &info);
+    outcome
+}
+
+async fn poll_single_pr_outcome_inner(
+    repo_store: &dyn PrPollerRepo,
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    poller_state: &PrPollerState,
+    sink: &dyn PrNotificationSink,
+    target: &TrackedPrTarget,
+) -> (PollSinglePrOutcome, PrPollOutcomeLog) {
     let Some((owner, repo, pull_number)) = parse_pr_url(&target.pr_url) else {
-        save_error_if_changed(
-            repo_store,
-            sink,
-            &target,
-            format!("Invalid GitHub PR URL: {}", target.pr_url),
+        let err = format!("Invalid GitHub PR URL: {}", target.pr_url);
+        save_error_if_changed(repo_store, sink, target, err.clone());
+        return (
+            PollSinglePrOutcome::Ok,
+            PrPollOutcomeLog {
+                outcome: PrPollOutcomeKind::InvalidUrl,
+                origin_error: Some(err),
+                ..Default::default()
+            },
         );
-        return PollSinglePrOutcome::Ok;
     };
 
     let token = match repo_store
@@ -457,24 +629,55 @@ async fn poll_single_pr_outcome(
         .await
     {
         Ok(Some(t)) => t,
-        Ok(None) => return PollSinglePrOutcome::Ok, // Project has no github_connector_id assigned; skip.
+        Ok(None) => {
+            return (
+                PollSinglePrOutcome::Ok,
+                PrPollOutcomeLog {
+                    owner: Some(owner),
+                    repo: Some(repo),
+                    pull_number: Some(pull_number),
+                    outcome: PrPollOutcomeKind::SkippedNoConnector,
+                    ..Default::default()
+                },
+            );
+        } // Project has no github_connector_id assigned; skip.
         Err(err) => {
             let network_err = is_network_error(&err);
-            let changed = save_error_if_changed(repo_store, sink, &target, err.clone());
+            let changed = save_error_if_changed(repo_store, sink, target, err.clone());
             if !network_err && changed && is_github_credentials_expired_error(&err) {
                 let payload = repo_store
                     .mark_project_github_credentials_expired(target.project_id, &err)
                     .unwrap_or(GithubCredentialsExpiredPayload {
                         connector_id: None,
                         account_name: None,
-                        error: err,
+                        error: err.clone(),
                     });
                 sink.emit_github_credentials_expired(&payload);
             }
             return if network_err {
-                PollSinglePrOutcome::NetworkError
+                (
+                    PollSinglePrOutcome::NetworkError,
+                    PrPollOutcomeLog {
+                        owner: Some(owner),
+                        repo: Some(repo),
+                        pull_number: Some(pull_number),
+                        outcome: PrPollOutcomeKind::NetworkError,
+                        origin_error: Some(err),
+                        ..Default::default()
+                    },
+                )
             } else {
-                PollSinglePrOutcome::Ok
+                (
+                    PollSinglePrOutcome::Ok,
+                    PrPollOutcomeLog {
+                        owner: Some(owner),
+                        repo: Some(repo),
+                        pull_number: Some(pull_number),
+                        outcome: PrPollOutcomeKind::TokenError,
+                        origin_error: Some(err),
+                        ..Default::default()
+                    },
+                )
             };
         }
     };
@@ -503,23 +706,56 @@ async fn poll_single_pr_outcome(
         Ok(r) => r,
         Err(err) => {
             let network_err = is_network_error(&err);
-            save_error_if_changed(repo_store, sink, &target, format!("Request failed: {err}"));
+            save_error_if_changed(repo_store, sink, target, format!("Request failed: {err}"));
             return if network_err {
-                PollSinglePrOutcome::NetworkError
+                (
+                    PollSinglePrOutcome::NetworkError,
+                    PrPollOutcomeLog {
+                        owner: Some(owner),
+                        repo: Some(repo),
+                        pull_number: Some(pull_number),
+                        outcome: PrPollOutcomeKind::NetworkError,
+                        origin_error: Some(err),
+                        ..Default::default()
+                    },
+                )
             } else {
-                PollSinglePrOutcome::Ok
+                (
+                    PollSinglePrOutcome::Ok,
+                    PrPollOutcomeLog {
+                        owner: Some(owner),
+                        repo: Some(repo),
+                        pull_number: Some(pull_number),
+                        outcome: PrPollOutcomeKind::RequestError,
+                        origin_error: Some(err),
+                        ..Default::default()
+                    },
+                )
             };
         }
     };
 
     if let Some(until) = parse_rate_limit_backoff(resp.status, &resp.headers) {
-        return PollSinglePrOutcome::RateLimited(until);
+        return (
+            PollSinglePrOutcome::RateLimited(until),
+            PrPollOutcomeLog {
+                owner: Some(owner),
+                repo: Some(repo),
+                pull_number: Some(pull_number),
+                outcome: PrPollOutcomeKind::RateLimited,
+                status: Some(resp.status.as_u16()),
+                rate_limited_until_ms: system_time_to_ms(until),
+                ..Default::default()
+            },
+        );
     }
 
     let status = resp.status;
     if status == StatusCode::NOT_MODIFIED {
         // PR metadata unchanged; still check pending CI check-runs if applicable.
-        if let Some(mut cached) = target.cached.clone() {
+        let mut not_modified_changed = false;
+        let mut cached_snapshot = target.cached.clone();
+        if let Some(ref mut cached) = cached_snapshot {
             let had_error = cached.last_error.is_some();
             if cached.ci_status.as_deref() == Some("pending")
                 && let Some(sha) = cached.head_sha.clone()
@@ -535,10 +771,22 @@ async fn poll_single_pr_outcome(
                 .await
             {
                 if let Some(until) = backoff {
-                    return PollSinglePrOutcome::RateLimited(until);
+                    return (
+                        PollSinglePrOutcome::RateLimited(until),
+                        PrPollOutcomeLog {
+                            owner: Some(owner),
+                            repo: Some(repo),
+                            pull_number: Some(pull_number),
+                            outcome: PrPollOutcomeKind::RateLimited,
+                            status: Some(status.as_u16()),
+                            rate_limited_until_ms: system_time_to_ms(until),
+                            ..Default::default()
+                        },
+                    );
                 }
                 let ci_changed = cached.ci_status != Some(new_ci.clone());
                 let changed = ci_changed || had_error;
+                not_modified_changed = changed;
                 cached.ci_status = Some(new_ci);
                 if new_checks_etag.is_some() {
                     cached.checks_etag = new_checks_etag;
@@ -555,7 +803,7 @@ async fn poll_single_pr_outcome(
                         Some(full) => full,
                         None => update_or_build_pr_details_on_check_change(
                             poller_state.get_pr_details(target.task_id, &target.pr_url),
-                            &cached,
+                            cached,
                             pull_number,
                             &checks_json,
                         ),
@@ -578,13 +826,14 @@ async fn poll_single_pr_outcome(
                 persist_and_maybe_emit_with_details(
                     repo_store,
                     sink,
-                    &cached,
+                    cached,
                     changed,
                     details_for_event,
                 );
-                maybe_notify_pr_ready(repo_store, sink, target.cached.as_ref(), &cached, None);
+                maybe_notify_pr_ready(repo_store, sink, target.cached.as_ref(), cached, None);
             } else {
                 // Touch last_checked_at; emit if clearing a prior error.
+                not_modified_changed = had_error;
                 cached.last_error = None;
                 let details_for_event = if cached.merged || cached.pr_state == "merged" {
                     poller_state.purge_pr_details(target.task_id);
@@ -597,7 +846,7 @@ async fn poll_single_pr_outcome(
                 persist_and_maybe_emit_with_details(
                     repo_store,
                     sink,
-                    &cached,
+                    cached,
                     had_error,
                     details_for_event,
                 );
@@ -680,23 +929,53 @@ async fn poll_single_pr_outcome(
                 poller_state.clear_runner_acquisition_backoff_for_task(target.task_id);
             }
         }
-        return PollSinglePrOutcome::Ok;
+        return (
+            PollSinglePrOutcome::Ok,
+            PrPollOutcomeLog {
+                owner: Some(owner),
+                repo: Some(repo),
+                pull_number: Some(pull_number),
+                outcome: PrPollOutcomeKind::NotModified,
+                status: Some(status.as_u16()),
+                changed: Some(not_modified_changed),
+                pr_state: cached_snapshot.as_ref().map(|c| c.pr_state.clone()),
+                merged: cached_snapshot.as_ref().map(|c| c.merged),
+                draft: cached_snapshot.as_ref().map(|c| c.draft),
+                mergeable: cached_snapshot.as_ref().and_then(|c| c.mergeable),
+                ci_status: cached_snapshot.as_ref().and_then(|c| c.ci_status.clone()),
+                review_status: cached_snapshot
+                    .as_ref()
+                    .and_then(|c| c.review_status.clone()),
+                ..Default::default()
+            },
+        );
     }
 
     if !status.is_success() {
         let err = format!("GitHub API returned HTTP {}", status.as_u16());
-        let changed = save_error_if_changed(repo_store, sink, &target, err.clone());
+        let changed = save_error_if_changed(repo_store, sink, target, err.clone());
         if changed && status == StatusCode::UNAUTHORIZED {
             let payload = repo_store
                 .mark_project_github_credentials_expired(target.project_id, &err)
                 .unwrap_or(GithubCredentialsExpiredPayload {
                     connector_id: None,
                     account_name: None,
-                    error: err,
+                    error: err.clone(),
                 });
             sink.emit_github_credentials_expired(&payload);
         }
-        return PollSinglePrOutcome::Ok;
+        return (
+            PollSinglePrOutcome::Ok,
+            PrPollOutcomeLog {
+                owner: Some(owner),
+                repo: Some(repo),
+                pull_number: Some(pull_number),
+                outcome: PrPollOutcomeKind::HttpError,
+                status: Some(status.as_u16()),
+                origin_error: Some(err),
+                ..Default::default()
+            },
+        );
     }
 
     let pr_etag = header_str(&resp.headers, ETAG);
@@ -705,8 +984,20 @@ async fn poll_single_pr_outcome(
     let pr_json: Value = match serde_json::from_slice(&resp.body) {
         Ok(v) => v,
         Err(err) => {
-            save_error_if_changed(repo_store, sink, &target, format!("Invalid PR JSON: {err}"));
-            return PollSinglePrOutcome::Ok;
+            let msg = format!("Invalid PR JSON: {err}");
+            save_error_if_changed(repo_store, sink, target, msg.clone());
+            return (
+                PollSinglePrOutcome::Ok,
+                PrPollOutcomeLog {
+                    owner: Some(owner),
+                    repo: Some(repo),
+                    pull_number: Some(pull_number),
+                    outcome: PrPollOutcomeKind::InvalidJson,
+                    status: Some(status.as_u16()),
+                    origin_error: Some(msg),
+                    ..Default::default()
+                },
+            );
         }
     };
 
@@ -804,7 +1095,18 @@ async fn poll_single_pr_outcome(
         match fetch_check_runs(http, config, &token, &owner, &repo, sha, prev_etag).await {
             Some((ci, runs_json, etag, backoff)) => {
                 if let Some(until) = backoff {
-                    return PollSinglePrOutcome::RateLimited(until);
+                    return (
+                        PollSinglePrOutcome::RateLimited(until),
+                        PrPollOutcomeLog {
+                            owner: Some(owner),
+                            repo: Some(repo),
+                            pull_number: Some(pull_number),
+                            outcome: PrPollOutcomeKind::RateLimited,
+                            status: Some(status.as_u16()),
+                            rate_limited_until_ms: system_time_to_ms(until),
+                            ..Default::default()
+                        },
+                    );
                 }
                 (
                     Some(ci),
@@ -999,7 +1301,28 @@ async fn poll_single_pr_outcome(
         poller_state.clear_runner_acquisition_backoff_for_task(target.task_id);
     }
 
-    PollSinglePrOutcome::Ok
+    (
+        PollSinglePrOutcome::Ok,
+        PrPollOutcomeLog {
+            owner: Some(owner),
+            repo: Some(repo),
+            pull_number: Some(pull_number),
+            outcome: if changed {
+                PrPollOutcomeKind::Updated
+            } else {
+                PrPollOutcomeKind::Unchanged
+            },
+            status: Some(status.as_u16()),
+            changed: Some(changed),
+            pr_state: Some(next_record.pr_state),
+            merged: Some(next_record.merged),
+            draft: Some(next_record.draft),
+            mergeable: next_record.mergeable,
+            ci_status: next_record.ci_status,
+            review_status: next_record.review_status,
+            ..Default::default()
+        },
+    )
 }
 
 async fn fetch_reviews(
@@ -5597,5 +5920,199 @@ mod tests {
         assert_eq!(triggered[0].1.base_branch, "main");
         assert_eq!(triggered[1].0, task_id);
         assert_eq!(triggered[1].1.pr_title, "Ready #2");
+    }
+
+    #[test]
+    fn poll_cycle_and_send_github_request_emit_redacted_bounded_debug_logs() {
+        let (_tmp, conn, _task_id) =
+            seed_poller_repo_with_task("https://github.com/org/repo/pull/42");
+        let secret_token = "gho_test_token";
+        let large_body = "p".repeat(5_000);
+        let call_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let call_count_c = Arc::clone(&call_count);
+
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local",
+            Arc::new(move |req| {
+                let path = req.url().path().to_string();
+                if path == "/repos/org/repo/pulls/42" {
+                    let n = call_count_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 0 {
+                        return Ok(json_response(
+                            StatusCode::OK,
+                            vec![("etag", "\"etag-1\"")],
+                            json!({
+                                "state": "open",
+                                "merged": false,
+                                "draft": false,
+                                "mergeable": true,
+                                "mergeable_state": "clean",
+                                "title": "PR with large body",
+                                "body": format!("Bearer {secret_token} {large_body}"),
+                                "token": "ghs_pr_payload_secret",
+                                "base": { "ref": "main" },
+                                "head": { "sha": "sha-1", "ref": "feat/logs" },
+                                "updated_at": "2026-12-30T12:00:00Z",
+                                "requested_reviewers": []
+                            }),
+                        ));
+                    }
+                    if n == 1 {
+                        return Ok(LocalHttpResponse {
+                            status: StatusCode::NOT_MODIFIED,
+                            headers: HeaderMap::new(),
+                            body: Vec::new(),
+                        });
+                    }
+                    return Err(format!("transport failure with Bearer {secret_token}"));
+                }
+                if path.ends_with("/check-runs") {
+                    return Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!({ "check_runs": [] }),
+                    ));
+                }
+                Ok(json_response(StatusCode::OK, vec![], json!([])))
+            }),
+        );
+
+        let repo = SqlitePrPollerRepo(Arc::clone(&conn));
+        let sink = FakePrNotificationSink::default();
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut last_polled = None;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let (_, logs) = rt.block_on(crate::logging::capture_logs_async(async {
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+
+            // Second cycle hits 304 Not Modified
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+
+            // Third cycle hits transport failure with secret in error
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+        }));
+
+        let poller_logs: Vec<_> = logs
+            .iter()
+            .filter(|e| e.target == PR_POLLER_LOG_TARGET)
+            .collect();
+
+        let cycle_started: Vec<_> = poller_logs
+            .iter()
+            .filter(|e| e.message == "PR poll cycle started")
+            .collect();
+        assert_eq!(cycle_started.len(), 3);
+        assert_eq!(cycle_started[0].context["total"], 1);
+
+        let cycle_completed: Vec<_> = poller_logs
+            .iter()
+            .filter(|e| e.message == PR_POLL_CYCLE_COMPLETED_MSG)
+            .collect();
+        assert_eq!(cycle_completed.len(), 3);
+        assert_eq!(cycle_completed[0].context["outcome"], "completed");
+        assert_eq!(cycle_completed[0].context["completed"], 1);
+        assert!(cycle_completed[0].context["duration_ms"].is_u64());
+
+        let pr_outcomes: Vec<_> = poller_logs
+            .iter()
+            .filter(|e| e.message == "PR poll outcome")
+            .collect();
+        assert_eq!(pr_outcomes.len(), 3);
+        assert_eq!(pr_outcomes[0].context["outcome"], "updated");
+        assert_eq!(pr_outcomes[0].context["status"], 200);
+        assert_eq!(pr_outcomes[0].context["pull_number"], 42);
+        assert_eq!(pr_outcomes[1].context["outcome"], "not_modified");
+        assert_eq!(pr_outcomes[1].context["status"], 304);
+        assert_eq!(pr_outcomes[2].context["outcome"], "request_error");
+        assert!(
+            pr_outcomes[2].context["origin_error"]
+                .as_str()
+                .unwrap()
+                .contains(crate::logging::REDACTED_VALUE)
+        );
+
+        let pr_rest_failed_logs: Vec<_> = poller_logs
+            .iter()
+            .filter(|e| e.message == "GitHub REST request failed")
+            .collect();
+        assert_eq!(pr_rest_failed_logs.len(), 1);
+        assert_eq!(pr_rest_failed_logs[0].context["method"], "GET");
+        assert!(pr_rest_failed_logs[0].context["duration_ms"].is_u64());
+        assert!(
+            pr_rest_failed_logs[0].context["origin_error"]
+                .as_str()
+                .unwrap()
+                .contains(crate::logging::REDACTED_VALUE)
+        );
+
+        let pr_rest_logs: Vec<_> = poller_logs
+            .iter()
+            .filter(|e| {
+                e.message == "GitHub REST request completed"
+                    && e.context["url"]
+                        .as_str()
+                        .is_some_and(|u| u.ends_with("/repos/org/repo/pulls/42"))
+            })
+            .collect();
+        assert_eq!(pr_rest_logs.len(), 2);
+        assert_eq!(pr_rest_logs[0].context["method"], "GET");
+        assert_eq!(pr_rest_logs[0].context["status"], 200);
+        assert!(pr_rest_logs[0].context["duration_ms"].is_u64());
+        assert_eq!(
+            pr_rest_logs[0].context["request"]["headers"]["authorization"],
+            crate::logging::REDACTED_VALUE
+        );
+        assert_eq!(pr_rest_logs[0].context["response"]["truncated"], true);
+        assert!(
+            pr_rest_logs[0].context["response"]["body_bytes"]
+                .as_u64()
+                .unwrap()
+                > 5_000
+        );
+        assert_eq!(
+            pr_rest_logs[0].context["response"]["body_preview"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            crate::logging::MAX_LOG_PAYLOAD_CHARS
+        );
+
+        let serialized = serde_json::to_string(&logs).unwrap();
+        assert!(!serialized.contains(secret_token));
+        assert!(!serialized.contains("ghs_pr_payload_secret"));
     }
 }

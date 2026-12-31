@@ -1,11 +1,13 @@
 use crate::domains::connectors::ConnectorRecord;
 use crate::domains::connectors::github::{
-    GithubEndpoints, GithubEventSink, call_github_tool_checked, github_rest_get_json,
-    is_github_credentials_expired_error, notify_github_credentials_expired,
+    GITHUB_REST_LOG_LABEL, GithubEndpoints, GithubEventSink, call_github_tool_checked,
+    github_rest_get_json, is_github_credentials_expired_error, notify_github_credentials_expired,
     resolve_project_github_connector, resolve_project_github_token_strict,
     run_with_github_mcp_session,
 };
-use crate::domains::connectors::mcp::{McpClient, send_reqwest};
+use crate::domains::connectors::mcp::{McpClient, send_logged_reqwest};
+
+const PR_GITHUB_LOG_TARGET: &str = "pull_requests.github";
 use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -82,7 +84,7 @@ async fn find_existing_pr_via_rest(
     let base = endpoints.api_base_url.trim_end_matches('/');
     let url = format!("{base}/repos/{owner}/{repo}/pulls");
     let head_filter = format!("{owner}:{head}");
-    let resp = send_reqwest(
+    let resp = send_logged_reqwest(
         http,
         http.get(&url)
             .query(&[("head", head_filter.as_str()), ("state", "open")])
@@ -91,6 +93,8 @@ async fn find_existing_pr_via_rest(
             .header(USER_AGENT, "KlingKrunk")
             .header("X-GitHub-Api-Version", "2022-11-28"),
         endpoints.http_fallback.as_ref(),
+        PR_GITHUB_LOG_TARGET,
+        GITHUB_REST_LOG_LABEL,
     )
     .await
     .ok()?;
@@ -158,7 +162,7 @@ async fn fetch_pr_diff_via_rest(
 ) -> Option<String> {
     let base = endpoints.api_base_url.trim_end_matches('/');
     let url = format!("{base}/repos/{owner}/{repo}/pulls/{pull_number}");
-    let resp = send_reqwest(
+    let resp = send_logged_reqwest(
         http,
         http.get(&url)
             .header(AUTHORIZATION, format!("Bearer {access_token}"))
@@ -166,6 +170,8 @@ async fn fetch_pr_diff_via_rest(
             .header(USER_AGENT, "KlingKrunk")
             .header("X-GitHub-Api-Version", "2022-11-28"),
         endpoints.http_fallback.as_ref(),
+        PR_GITHUB_LOG_TARGET,
+        GITHUB_REST_LOG_LABEL,
     )
     .await
     .ok()?;
@@ -450,9 +456,15 @@ async fn send_github_pr_rest_request(
     endpoints: &GithubEndpoints,
     sink: Option<&dyn GithubEventSink>,
 ) -> Result<GithubPullRequestMetadata, String> {
-    let resp = send_reqwest(http, builder, endpoints.http_fallback.as_ref())
-        .await
-        .map_err(|err| format!("GitHub API {action} request failed: {err}"))?;
+    let resp = send_logged_reqwest(
+        http,
+        builder,
+        endpoints.http_fallback.as_ref(),
+        PR_GITHUB_LOG_TARGET,
+        GITHUB_REST_LOG_LABEL,
+    )
+    .await
+    .map_err(|err| format!("GitHub API {action} request failed: {err}"))?;
 
     if !resp.status.is_success() {
         let body_text = resp.text();
@@ -2569,5 +2581,152 @@ mod tests {
         assert_eq!(recorded[1].0, "get_job_logs");
         assert_eq!(recorded[1].1["run_id"], 555);
         assert_eq!(recorded[1].1["failed_only"], true);
+    }
+
+    #[test]
+    fn github_pr_rest_helpers_emit_redacted_bounded_debug_logs() {
+        use crate::db::init_schema;
+        use crate::domains::connectors::upsert_connector;
+        use crate::domains::projects::{add_project, set_project_github_connector};
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let _tmp = crate::test_support::tempdir().unwrap();
+        let repo_dir = _tmp.path().join("gh-pr-log-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let project = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let secret_token = "ghu_pr_rest_secret_888";
+        {
+            let guard = conn_mutex.lock().unwrap();
+            let conn_rec = ConnectorRecord {
+                id: "github:100".to_string(),
+                provider: "github".to_string(),
+                endpoint: crate::domains::connectors::github::MCP_ENDPOINT.to_string(),
+                status: "connected".to_string(),
+                account_name: Some("octocat".to_string()),
+                account_email: None,
+                account_id: Some("100".to_string()),
+                scope: Some("repo".to_string()),
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                client_id: Some("cid".to_string()),
+                client_secret: None,
+                access_token: Some(secret_token.to_string()),
+                refresh_token: None,
+                token_expires_at: Some(9_999_999_999),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            };
+            upsert_connector(&guard, &conn_rec).unwrap();
+            set_project_github_connector(&guard, project.id, Some(&conn_rec.id)).unwrap();
+        }
+
+        let large_diff = format!(
+            "diff --git a/f.rs b/f.rs\n+Bearer {secret_token}\n{}",
+            "+x".repeat(2_600)
+        );
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let large_diff = large_diff.clone();
+            Box::pin(async move {
+                let accept = req
+                    .headers()
+                    .get(reqwest::header::ACCEPT)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if accept.contains("diff") {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: large_diff.into_bytes(),
+                    });
+                }
+                let payload = json!({
+                    "html_url": "https://github.com/acme/web/pull/12",
+                    "title": "feat: bounded logs",
+                    "body": format!("token={secret_token}"),
+                    "state": "open",
+                    "base": { "ref": "main" },
+                    "head": { "ref": "feat/logs" }
+                });
+                Ok(HttpResponseData {
+                    status: reqwest::StatusCode::OK,
+                    headers: Default::default(),
+                    body: payload.to_string().into_bytes(),
+                })
+            })
+        }));
+
+        let endpoints = GithubEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let (_, logs) = rt.block_on(crate::logging::capture_logs_async(async {
+            let meta = fetch_pull_request_metadata_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "acme",
+                "web",
+                12,
+                &endpoints,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(meta.title, "feat: bounded logs");
+
+            let diff = fetch_pr_diff_via_rest(&http, secret_token, "acme", "web", 12, &endpoints)
+                .await
+                .unwrap();
+            assert!(diff.len() > 5_000);
+        }));
+
+        let pr_rest_logs: Vec<_> = logs
+            .iter()
+            .filter(|e| e.target == "pull_requests.github")
+            .collect();
+        assert_eq!(pr_rest_logs.len(), 2);
+
+        // 1. Metadata GET (not truncated)
+        assert_eq!(pr_rest_logs[0].level, crate::logging::LogLevel::Debug);
+        assert_eq!(pr_rest_logs[0].context["method"], "GET");
+        assert_eq!(pr_rest_logs[0].context["status"], 200);
+        assert!(pr_rest_logs[0].context["duration_ms"].is_u64());
+        assert_eq!(pr_rest_logs[0].context["response"]["truncated"], false);
+        assert_eq!(
+            pr_rest_logs[0].context["request"]["headers"]["authorization"],
+            crate::logging::REDACTED_VALUE
+        );
+
+        // 2. Diff GET (truncated at 4,096 chars with full body_bytes)
+        assert_eq!(pr_rest_logs[1].context["method"], "GET");
+        assert_eq!(pr_rest_logs[1].context["status"], 200);
+        assert_eq!(pr_rest_logs[1].context["response"]["truncated"], true);
+        assert!(
+            pr_rest_logs[1].context["response"]["body_bytes"]
+                .as_u64()
+                .unwrap()
+                > 5_000
+        );
+        assert_eq!(
+            pr_rest_logs[1].context["response"]["body_preview"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            crate::logging::MAX_LOG_PAYLOAD_CHARS
+        );
+
+        let serialized = serde_json::to_string(&logs).unwrap();
+        assert!(!serialized.contains(secret_token));
     }
 }

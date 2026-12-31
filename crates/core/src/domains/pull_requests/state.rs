@@ -6,10 +6,13 @@ use super::repository::{
     PrStatusRecord, TrackedPrTarget, list_tracked_open_prs, upsert_pr_status_cache,
 };
 use crate::domains::connectors::github::{
-    GithubCredentialsExpiredPayload, GithubEndpoints, get_project_github_token_with_endpoints,
-    mark_project_github_credentials_expired,
+    GITHUB_REST_LOG_LABEL, GithubCredentialsExpiredPayload, GithubEndpoints,
+    get_project_github_token_with_endpoints, mark_project_github_credentials_expired,
 };
-use crate::domains::connectors::mcp::{HttpFallbackTransport, send_reqwest};
+use crate::domains::connectors::mcp::{
+    HttpFallbackTransport, HttpRequestLogSnapshot, HttpResponseData, log_http_exchange,
+    send_built_reqwest,
+};
 use crate::domains::settings::{
     is_pr_merged_notifications_enabled, is_pr_ready_notifications_enabled,
 };
@@ -279,24 +282,55 @@ pub(super) struct PollerHttpResponse {
     pub body: Vec<u8>,
 }
 
+pub(super) const PR_POLLER_LOG_TARGET: &str = "pull_requests.poller";
+
 pub(super) async fn send_github_request(
     http: &reqwest::Client,
     config: &GithubApiConfig,
     req_builder: reqwest::RequestBuilder,
 ) -> Result<PollerHttpResponse, String> {
+    let req = match req_builder.build() {
+        Ok(req) => req,
+        Err(e) => {
+            let err = e.to_string();
+            crate::logging::debug(
+                PR_POLLER_LOG_TARGET,
+                "GitHub REST request build failed",
+                serde_json::json!({
+                    "origin_error": crate::logging::redact_string(&err),
+                }),
+            );
+            return Err(err);
+        }
+    };
+    let snapshot = HttpRequestLogSnapshot::from_request(&req);
+    let started_at = std::time::Instant::now();
+
     #[cfg(test)]
-    if let Some(ref sender) = config.local_sender {
-        let req = req_builder.build().map_err(|e| e.to_string())?;
-        let resp = sender(req)?;
-        return Ok(PollerHttpResponse {
+    let result: Result<HttpResponseData, String> = if let Some(ref sender) = config.local_sender {
+        sender(req).map(|resp| HttpResponseData {
             status: resp.status,
             headers: resp.headers,
             body: resp.body,
-        });
-    }
+        })
+    } else {
+        send_built_reqwest(http, req, config.http_fallback.as_ref()).await
+    };
 
-    let resp = send_reqwest(http, req_builder, config.http_fallback.as_ref()).await?;
-    Ok(PollerHttpResponse {
+    #[cfg(not(test))]
+    let result: Result<HttpResponseData, String> =
+        send_built_reqwest(http, req, config.http_fallback.as_ref()).await;
+
+    let duration_ms = started_at.elapsed().as_millis() as u64;
+    log_http_exchange(
+        PR_POLLER_LOG_TARGET,
+        GITHUB_REST_LOG_LABEL,
+        &snapshot,
+        duration_ms,
+        &result,
+    );
+
+    result.map(|resp| PollerHttpResponse {
         status: resp.status,
         headers: resp.headers,
         body: resp.body,
