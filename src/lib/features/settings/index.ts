@@ -13,6 +13,7 @@ export type {
   UsageLogsSummary,
   UsageTokenSummaryInput,
 } from "./llmUsage.js";
+export { default as AboutSettingsTab } from "./components/AboutSettingsTab.svelte";
 export { default as SettingsDialog } from "./components/SettingsDialog.svelte";
 export { default as ConnectorsSettingsTab } from "./components/ConnectorsSettingsTab.svelte";
 export { default as LlmSettingsTab } from "./components/LlmSettingsTab.svelte";

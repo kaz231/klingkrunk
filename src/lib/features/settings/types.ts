@@ -3,6 +3,7 @@ export const SETTINGS_SECTION = Object.freeze({
   NOTIFICATIONS: "notifications",
   LLMS: "llms",
   OS: "os",
+  ABOUT: "about",
 } as const);
 
 export type SettingsSection =

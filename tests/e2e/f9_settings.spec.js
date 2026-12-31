@@ -58,6 +58,13 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     );
     await expect(settings.osHeading).toBeVisible();
 
+    await settings.openTab("About");
+    await expect(settings.tabButton("About")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(settings.aboutHeading).toBeVisible();
+
     await settings.close();
     await expect(settings.root).toBeHidden();
 
@@ -393,6 +400,20 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     await settings.openTab("OS");
     await expect(systemSwitch).toHaveAttribute("aria-checked", "true");
     await expect(displaySwitch).toHaveAttribute("aria-checked", "true");
+  });
+
+  test("T1.8 About tab displays the app version", async ({ app }) => {
+    await app.boot(createEmptySeed());
+
+    await app.sidebar.openSettings();
+    const settings = app.settingsDialog;
+    await settings.openTab("About");
+
+    await expect(settings.aboutHeading).toBeVisible();
+    await expect(settings.aboutAppVersion).toHaveText("0.1.0");
+    await expect
+      .poll(async () => (await app.getCalls("plugin:app|version")).length)
+      .toBe(1);
   });
 });
 

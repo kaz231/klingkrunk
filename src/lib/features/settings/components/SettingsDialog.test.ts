@@ -39,6 +39,7 @@ const apiMocks = vi.hoisted(() => ({
   setPreventSystemSleepEnabled: vi.fn(),
   getPreventDisplaySleepEnabled: vi.fn(),
   setPreventDisplaySleepEnabled: vi.fn(),
+  getAppVersion: vi.fn(),
   onLlmUsageRecorded: vi.fn(),
 }));
 
@@ -76,6 +77,10 @@ vi.mock("$lib/desktop/os.js", () => ({
   setPreventSystemSleepEnabled: apiMocks.setPreventSystemSleepEnabled,
   getPreventDisplaySleepEnabled: apiMocks.getPreventDisplaySleepEnabled,
   setPreventDisplaySleepEnabled: apiMocks.setPreventDisplaySleepEnabled,
+}));
+
+vi.mock("$lib/desktop/index.js", () => ({
+  getAppVersion: apiMocks.getAppVersion,
 }));
 
 // onLlmUsageRecorded is mocked in $lib/features/connectors above
@@ -121,6 +126,7 @@ beforeEach(() => {
   apiMocks.getPreventDisplaySleepEnabled.mockResolvedValue(false);
   apiMocks.setPreventSystemSleepEnabled.mockResolvedValue(undefined);
   apiMocks.setPreventDisplaySleepEnabled.mockResolvedValue(undefined);
+  apiMocks.getAppVersion.mockResolvedValue("0.1.0");
   apiMocks.listLlmUsageLogs.mockResolvedValue([]);
   apiMocks.clearLlmUsageLogs.mockResolvedValue(undefined);
   apiMocks.onLlmUsageRecorded.mockImplementation(() => () => {});
@@ -184,6 +190,15 @@ describe("SettingsDialog", () => {
       screen.getByRole("button", { name: "OS" }).getAttribute("aria-current"),
     ).toBe("page");
     expect(screen.getByRole("heading", { name: "OS" })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "About" }));
+    await flushUi();
+    expect(
+      screen
+        .getByRole("button", { name: "About" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+    expect(screen.getByRole("heading", { name: "About" })).toBeTruthy();
 
     await fireEvent.click(
       screen.getByRole("button", { name: "Close settings" }),
@@ -683,5 +698,55 @@ describe("SettingsDialog", () => {
     slowClear.resolve(undefined);
     await flushUi();
     expect(screen.getByText("brand-new-log")).toBeTruthy();
+  });
+
+  it("displays the app version in Settings > About and handles loading and error states", async () => {
+    const pendingVersion = createDeferred<string>();
+    apiMocks.getAppVersion.mockReturnValueOnce(pendingVersion.promise);
+
+    const { rerender } = render(SettingsDialog, {
+      props: baseProps({ initialSection: SETTINGS_SECTION.ABOUT }),
+    });
+    await flushUi();
+
+    expect(screen.getByText("Loading...")).toBeTruthy();
+
+    pendingVersion.resolve("0.1.0");
+    await flushUi();
+
+    expect(screen.getByTestId("about-app-version").textContent?.trim()).toBe(
+      "0.1.0",
+    );
+    expect(
+      screen.getByRole("button", { name: "Copy app version" }),
+    ).toBeTruthy();
+
+    // Switching away and back picks up refreshed version
+    apiMocks.getAppVersion.mockResolvedValueOnce("1.4.2");
+    await fireEvent.click(screen.getByRole("button", { name: "OS" }));
+    await flushUi();
+    await fireEvent.click(screen.getByRole("button", { name: "About" }));
+    await flushUi();
+
+    expect(screen.getByTestId("about-app-version").textContent?.trim()).toBe(
+      "1.4.2",
+    );
+
+    // Error state shows an inline alert without crashing
+    apiMocks.getAppVersion.mockRejectedValueOnce(
+      new Error("Version lookup failed"),
+    );
+    await rerender(
+      baseProps({ open: false, initialSection: SETTINGS_SECTION.ABOUT }),
+    );
+    await flushUi();
+    await rerender(
+      baseProps({ open: true, initialSection: SETTINGS_SECTION.ABOUT }),
+    );
+    await flushUi();
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Version lookup failed",
+    );
   });
 });

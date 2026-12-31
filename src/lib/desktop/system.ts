@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { transport } from "../transport/index.js";
 
@@ -20,6 +21,13 @@ export interface SaveFileDialogOptions {
   defaultPath?: string;
   filters?: DialogFilter[];
   canCreateDirectories?: boolean;
+}
+
+/**
+ * Get the current application version string from the Tauri runtime.
+ */
+export function getAppVersion(): Promise<string> {
+  return getVersion();
 }
 
 /**
