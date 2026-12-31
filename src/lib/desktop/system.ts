@@ -1,5 +1,10 @@
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { transport } from "../transport/index.js";
+
+export interface DialogFilter {
+  name: string;
+  extensions: string[];
+}
 
 export interface OpenDirectoryDialogOptions {
   title?: string;
@@ -7,6 +12,13 @@ export interface OpenDirectoryDialogOptions {
   multiple?: boolean;
   directory?: boolean;
   recursive?: boolean;
+  canCreateDirectories?: boolean;
+}
+
+export interface SaveFileDialogOptions {
+  title?: string;
+  defaultPath?: string;
+  filters?: DialogFilter[];
   canCreateDirectories?: boolean;
 }
 
@@ -36,6 +48,20 @@ export async function openDirectoryDialog(
     multiple: false,
     ...options,
   });
+  if (!selected || typeof selected !== "string") {
+    return null;
+  }
+  return selected;
+}
+
+/**
+ * Open a native file save dialog and return the chosen file path,
+ * or `null` if cancelled or non-string/empty.
+ */
+export async function saveFileDialog(
+  options: SaveFileDialogOptions = {},
+): Promise<string | null> {
+  const selected = await save(options);
   if (!selected || typeof selected !== "string") {
     return null;
   }

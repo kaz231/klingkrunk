@@ -5449,6 +5449,7 @@ mod tests {
                 loop_groups: Vec::new(),
             };
             let persisted = PersistedWorkflowGraph {
+                workflow_name: None,
                 graph,
                 node_step_keys: HashMap::from([(
                     "open_pr".to_string(),

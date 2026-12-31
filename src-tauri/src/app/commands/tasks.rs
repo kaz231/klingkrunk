@@ -572,6 +572,76 @@ pub fn get_task_blackboard(
     get_task_blackboard_core(&conn, task_id)
 }
 
+pub(crate) fn collect_task_export_inputs(
+    conn: &Connection,
+    task_id: i64,
+) -> Result<(Task, Vec<TaskStep>, Option<String>), String> {
+    let task = tasks::get_task(conn, task_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Task {task_id} not found"))?;
+    let steps = tasks::list_task_steps(conn, task_id).map_err(|e| e.to_string())?;
+    let blackboard_json = tasks::get_task_blackboard(conn, task_id).map_err(|e| e.to_string())?;
+    Ok((task, steps, blackboard_json))
+}
+
+/// Builds the default filesystem-safe export filename for `task_id`.
+#[tauri::command]
+pub fn get_task_export_filename(task_id: i64, state: State<'_, DbState>) -> Result<String, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_task_export_filename");
+    let conn = state.lock("get_task_export_filename")?;
+    let task = tasks::get_task(&conn, task_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Task {task_id} not found"))?;
+    let steps = tasks::list_task_steps(&conn, task_id).map_err(|e| e.to_string())?;
+    let workflow_name = workflow_runner::extract_workflow_name(&steps);
+    Ok(tasks::build_export_filename(
+        task.id,
+        workflow_name.as_deref(),
+        &task.issue_key,
+    ))
+}
+
+/// Flushes pending step logs, assembles a redacted JSON execution export, and writes it to `output_path`.
+#[tauri::command]
+pub async fn export_task_execution(
+    task_id: i64,
+    output_path: String,
+    state: State<'_, DbState>,
+    log_state: State<'_, app::adapters::StepLogState>,
+) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("export_task_execution");
+    let trimmed_path = output_path.trim();
+    if trimmed_path.is_empty() {
+        return Err("Export file path cannot be empty".to_string());
+    }
+    let destination = std::path::PathBuf::from(trimmed_path);
+
+    let (task, steps, blackboard_json) = log_state.flush_task_and_run(&state, task_id, |conn| {
+        collect_task_export_inputs(conn, task_id)
+    })?;
+
+    let workflow_name = workflow_runner::extract_workflow_name(&steps);
+    let pretty_json = tasks::build_redacted_task_execution_export_json(
+        &task,
+        &steps,
+        blackboard_json.as_deref(),
+        workflow_name.as_deref(),
+    )?;
+
+    tokio::task::spawn_blocking(move || {
+        if let Some(parent) = destination.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create export directory: {e}"))?;
+        }
+        std::fs::write(&destination, pretty_json)
+            .map_err(|e| format!("Failed to write export file: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Failed to export workflow execution: {e}"))?
+}
+
 /// Removes a task's worktree, archives the task, and advances any owning orchestrator.
 #[tauri::command]
 pub async fn archive_task(
@@ -1346,5 +1416,110 @@ mod tests {
             "Looks great"
         );
         assert!(!result.step_contexts.contains_key("workflow_step_2"));
+    }
+
+    #[test]
+    fn collect_task_export_inputs_assembles_workflow_name_steps_and_optional_blackboard() {
+        let tmp = test_support::tempdir().unwrap();
+        let repo_dir = tmp.path().join("export-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let proj = projects::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+        let task = tasks::create_task(
+            &conn,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#373",
+                issue_summary: "Export workflow execution",
+                issue_status: Some("open"),
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "Details",
+                issue_url: Some("https://github.com/acme/web/issues/373"),
+                worktree_name: "feat-373",
+                worktree_path: "/tmp/wt-373",
+                base_branch: Some("main"),
+                additional_context: None,
+            },
+        )
+        .unwrap();
+
+        let graph_config = serde_json::json!({
+            "workflow_name": "Feature Delivery",
+            "graph": {
+                "nodes": [
+                    { "node_key": "start", "node_type": "start" },
+                    { "node_key": "end", "node_type": "end" }
+                ],
+                "edges": [
+                    { "source_node_key": "start", "event": "completed", "target_node_key": "end" }
+                ],
+                "loop_groups": []
+            },
+            "node_step_keys": {},
+            "step_node_keys": {}
+        })
+        .to_string();
+
+        tasks::upsert_task_step_with_config(
+            &conn,
+            task.id,
+            workflow_runner::STEP_WORKFLOW_GRAPH,
+            workflow_runner::STEP_TYPE_WORKFLOW_GRAPH,
+            "Workflow Graph",
+            "completed",
+            None,
+            "",
+            Some(&graph_config),
+            true,
+            true,
+        )
+        .unwrap();
+        tasks::upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "workflow_step_1",
+            "ai_agent",
+            "Implement",
+            "completed",
+            Some("claude"),
+            "Bearer secret-token-123",
+            None,
+            true,
+            true,
+        )
+        .unwrap();
+
+        let (loaded_task, loaded_steps, loaded_bb) =
+            collect_task_export_inputs(&conn, task.id).unwrap();
+        let workflow_name = workflow_runner::extract_workflow_name(&loaded_steps);
+        assert_eq!(workflow_name.as_deref(), Some("Feature Delivery"));
+        assert_eq!(
+            tasks::build_export_filename(
+                loaded_task.id,
+                workflow_name.as_deref(),
+                &loaded_task.issue_key
+            ),
+            format!("workflow_execution_feature_delivery_{}.json", task.id)
+        );
+        assert!(loaded_bb.is_none());
+
+        let json = tasks::build_redacted_task_execution_export_json(
+            &loaded_task,
+            &loaded_steps,
+            loaded_bb.as_deref(),
+            workflow_name.as_deref(),
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["schema_version"], 1);
+        assert_eq!(parsed["execution"]["workflow_name"], "Feature Delivery");
+        assert!(parsed["blackboard"].is_null());
+        assert_eq!(parsed["nodes"][1]["logs"], "Bearer [REDACTED]");
     }
 }

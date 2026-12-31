@@ -25,8 +25,10 @@
     gitInfo?: GitInfo | null;
     now?: number;
     archiving?: boolean;
+    exporting?: boolean;
     refreshingIssue?: boolean;
     onArchive?: () => void;
+    onExport?: () => void;
     onOpenFolder?: (path: string) => void;
     onOpenProject?: (projectId: number) => void;
     onRefreshIssue?: () => void;
@@ -38,8 +40,10 @@
     gitInfo = null,
     now = Date.now(),
     archiving = false,
+    exporting = false,
     refreshingIssue = false,
     onArchive,
+    onExport,
     onOpenFolder,
     onOpenProject,
     onRefreshIssue,
@@ -53,7 +57,15 @@
   );
 
   let actionMenuItems = $derived.by((): ActionMenuEntry[] => {
-    const items: ActionMenuEntry[] = [];
+    const items: ActionMenuEntry[] = [
+      {
+        id: "export",
+        label: exporting ? "Exporting..." : "Export",
+        disabled: exporting,
+        testId: "task-action-export",
+        onSelect: () => onExport?.(),
+      },
+    ];
     if (!task?.archived_at) {
       items.push({
         id: "archive",

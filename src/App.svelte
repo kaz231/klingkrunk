@@ -227,11 +227,13 @@
           isTaskSelected={shell.rightSidebar?.type === RIGHT_SIDEBAR_MODE.JIRA}
           rerunningSetup={tasksStore.rerunningSetup}
           archiving={tasksStore.archivingTaskId === selectedTask.id}
+          exporting={tasksStore.exportingTaskId === selectedTask.id}
           refreshingIssue={tasksStore.refreshingJira}
           prDetails={tasksStore.selectedTaskPrDetails}
           prLoading={tasksStore.selectedTaskPrLoading}
           prError={tasksStore.selectedTaskPrError}
           onArchive={() => tasksStore.handleArchiveTask(selectedTask)}
+          onExport={() => tasksStore.handleExportTask(selectedTask)}
           onOpenFolder={projectsStore.openFolder}
           onOpenProject={shell.openProjectDetail}
           onRefreshIssue={() => tasksStore.handleRefreshTaskIssue(selectedTask)}

@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(),
+  save: vi.fn(),
 }));
 
 import { createDesktopCapabilities } from "./capabilities.js";
@@ -23,6 +24,7 @@ import {
   isVscodeAvailable,
   openDirectoryDialog,
   openExternalUrl,
+  saveFileDialog,
 } from "./system.js";
 
 describe("desktop/capabilities.ts", () => {
@@ -53,6 +55,7 @@ describe("desktop/capabilities.ts", () => {
     expect(Object.isFrozen(caps.dialogs)).toBe(true);
     expect(caps.dialogs).toEqual({
       openDirectory: openDirectoryDialog,
+      saveFile: saveFileDialog,
     });
 
     expect(Object.isFrozen(caps.browser)).toBe(true);

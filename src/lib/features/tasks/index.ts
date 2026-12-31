@@ -34,6 +34,8 @@ export {
   listTaskSteps,
   listTaskTelemetry,
   getTaskBlackboard,
+  getTaskExportFilename,
+  exportTaskExecution,
   rerunTaskSetup,
   retryTaskWorkflow,
   retrySlackNotificationStep,

@@ -8,7 +8,9 @@ import {
   isVscodeAvailable,
   openDirectoryDialog,
   openExternalUrl,
+  saveFileDialog,
   type OpenDirectoryDialogOptions,
+  type SaveFileDialogOptions,
 } from "./system.js";
 
 export interface VscodeCapabilities {
@@ -31,6 +33,9 @@ export interface FileManagerCapabilities {
 export interface DialogCapabilities {
   readonly openDirectory: (
     options?: OpenDirectoryDialogOptions,
+  ) => Promise<string | null>;
+  readonly saveFile: (
+    options?: SaveFileDialogOptions,
   ) => Promise<string | null>;
 }
 
@@ -62,6 +67,7 @@ export function createDesktopCapabilities(): DesktopCapabilities {
     }),
     dialogs: Object.freeze({
       openDirectory: openDirectoryDialog,
+      saveFile: saveFileDialog,
     }),
     browser: Object.freeze({
       openUrl: openExternalUrl,

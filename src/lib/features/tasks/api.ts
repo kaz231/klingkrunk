@@ -95,6 +95,20 @@ export function getTaskBlackboard(
   });
 }
 
+export function getTaskExportFilename(taskId: number): Promise<string> {
+  return transport.request<string>("get_task_export_filename", { taskId });
+}
+
+export function exportTaskExecution(
+  taskId: number,
+  outputPath: string,
+): Promise<void> {
+  return transport.request<void>("export_task_execution", {
+    taskId,
+    outputPath,
+  });
+}
+
 export function rerunTaskSetup(taskId: number): Promise<TaskStep> {
   return transport.request<TaskStep>("rerun_task_setup", { taskId });
 }

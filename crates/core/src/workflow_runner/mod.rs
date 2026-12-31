@@ -413,7 +413,8 @@ pub use engine::{
 pub use exit_envelope::append_exit_envelope_instruction;
 #[allow(unused_imports)]
 pub use graph::{
-    PersistedWorkflowGraph, PrEventGraphTarget, WorkflowGraphRunSummary, find_task_pr_event_handler,
+    PersistedWorkflowGraph, PrEventGraphTarget, WorkflowGraphRunSummary, extract_workflow_name,
+    find_task_pr_event_handler,
 };
 #[allow(unused_imports)]
 pub use prompts::{

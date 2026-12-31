@@ -36,6 +36,7 @@ describe("TaskHeader", () => {
 
   it("renders combined clickable issue badge, git branch, Refresh Issue, and ActionMenu callbacks", async () => {
     const onArchive = vi.fn();
+    const onExport = vi.fn();
     const onOpenFolder = vi.fn();
     const onRefreshIssue = vi.fn();
     const onDelete = vi.fn();
@@ -45,6 +46,7 @@ describe("TaskHeader", () => {
       gitInfo: { is_repo: true, branch: "feat/sf-12", is_detached: true },
       now: Date.parse("2026-11-28T12:00:00.000Z"),
       onArchive,
+      onExport,
       onOpenFolder,
       onRefreshIssue,
       onDelete,
@@ -90,11 +92,15 @@ describe("TaskHeader", () => {
     );
     expect(onRefreshIssue).toHaveBeenCalledTimes(1);
 
-    // Three-dots ActionMenu opens Archive and Delete
+    // Three-dots ActionMenu opens Export, Archive, and Delete
     const menuTrigger = screen.getByTestId("task-actions-trigger");
     await fireEvent.click(menuTrigger);
     expect(screen.getByRole("menu", { name: "Task actions" })).toBeTruthy();
 
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Export" }));
+    expect(onExport).toHaveBeenCalledTimes(1);
+
+    await fireEvent.click(menuTrigger);
     await fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
     expect(onArchive).toHaveBeenCalledTimes(1);
 
@@ -162,7 +168,26 @@ describe("TaskHeader", () => {
     expect(onArchive).not.toHaveBeenCalled();
   });
 
-  it("hides Archive in menu and worktree link when archived, and reflects Refresh Issue busy state", async () => {
+  it("disables Export and shows Exporting... while exporting is true", async () => {
+    const onExport = vi.fn();
+
+    render(TaskHeader, {
+      task: baseTask,
+      exporting: true,
+      onExport,
+    });
+
+    await fireEvent.click(screen.getByTestId("task-actions-trigger"));
+    const exportingItem = screen.getByRole("menuitem", {
+      name: "Exporting...",
+    });
+    expect(exportingItem.hasAttribute("disabled")).toBe(true);
+    await fireEvent.click(exportingItem);
+    expect(onExport).not.toHaveBeenCalled();
+  });
+
+  it("hides Archive in menu and worktree link when archived, keeps Export, and reflects Refresh Issue busy state", async () => {
+    const onExport = vi.fn();
     render(TaskHeader, {
       task: {
         ...baseTask,
@@ -171,6 +196,7 @@ describe("TaskHeader", () => {
       },
       archiving: true,
       refreshingIssue: true,
+      onExport,
     });
 
     expect(screen.getByText("Archived")).toBeTruthy();
@@ -183,6 +209,9 @@ describe("TaskHeader", () => {
 
     await fireEvent.click(screen.getByTestId("task-actions-trigger"));
     expect(screen.queryByRole("menuitem", { name: /Archive/ })).toBeNull();
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Export" }));
+    expect(onExport).toHaveBeenCalledTimes(1);
+    await fireEvent.click(screen.getByTestId("task-actions-trigger"));
     expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
   });
 
