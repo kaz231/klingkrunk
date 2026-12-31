@@ -9,9 +9,13 @@ use super::mcp::{
     decode_github_mcp_json, run_with_github_mcp_session,
 };
 use super::repos::detect_github_owner_repo;
-use super::{GithubEndpoints, GithubEventSink, is_github_credentials_expired_error};
-use crate::domains::connectors::mcp::{McpClient, send_reqwest};
+use super::{
+    GITHUB_REST_LOG_LABEL, GithubEndpoints, GithubEventSink, is_github_credentials_expired_error,
+};
+use crate::domains::connectors::mcp::{McpClient, send_logged_reqwest};
 use crate::domains::connectors::repository::ConnectorRecord;
+
+const GITHUB_ISSUES_LOG_TARGET: &str = "connectors.github.issues";
 use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -343,7 +347,7 @@ async fn fetch_github_sub_issues_via_rest(
 ) -> Result<Value, String> {
     let base = endpoints.api_base_url.trim_end_matches('/');
     let url = format!("{base}/repos/{owner}/{repo}/issues/{issue_number}/sub_issues?per_page=100");
-    let resp = send_reqwest(
+    let resp = send_logged_reqwest(
         http,
         http.get(&url)
             .header(AUTHORIZATION, format!("Bearer {access_token}"))
@@ -351,6 +355,8 @@ async fn fetch_github_sub_issues_via_rest(
             .header(USER_AGENT, "KlingKrunk")
             .header("X-GitHub-Api-Version", "2022-11-28"),
         endpoints.http_fallback.as_ref(),
+        GITHUB_ISSUES_LOG_TARGET,
+        GITHUB_REST_LOG_LABEL,
     )
     .await
     .map_err(|err| format!("GitHub REST sub-issues request failed: {err}"))?;
@@ -648,7 +654,7 @@ async fn resolve_github_issue_id(
     }
     let base = endpoints.api_base_url.trim_end_matches('/');
     let url = format!("{base}/repos/{owner}/{repo}/issues/{issue_number}");
-    let resp = send_reqwest(
+    let resp = send_logged_reqwest(
         http,
         http.get(&url)
             .header(AUTHORIZATION, format!("Bearer {access_token}"))
@@ -656,6 +662,8 @@ async fn resolve_github_issue_id(
             .header(USER_AGENT, "KlingKrunk")
             .header("X-GitHub-Api-Version", "2022-11-28"),
         endpoints.http_fallback.as_ref(),
+        GITHUB_ISSUES_LOG_TARGET,
+        GITHUB_REST_LOG_LABEL,
     )
     .await
     .map_err(|err| format!("GitHub API fetch issue ID failed: {err}"))?;
@@ -718,7 +726,7 @@ async fn try_link_github_sub_issue_via_api(
 
     let base = endpoints.api_base_url.trim_end_matches('/');
     let url = format!("{base}/repos/{owner}/{repo}/issues/{main_number}/sub_issues");
-    let resp = send_reqwest(
+    let resp = send_logged_reqwest(
         http,
         http.post(&url)
             .header(AUTHORIZATION, format!("Bearer {access_token}"))
@@ -727,6 +735,8 @@ async fn try_link_github_sub_issue_via_api(
             .header("X-GitHub-Api-Version", "2022-11-28")
             .json(&json!({ "sub_issue_id": sub_issue_id })),
         endpoints.http_fallback.as_ref(),
+        GITHUB_ISSUES_LOG_TARGET,
+        GITHUB_REST_LOG_LABEL,
     )
     .await
     .map_err(|err| format!("GitHub sub-issues API request failed: {err}"))?;
@@ -757,7 +767,7 @@ async fn post_github_issue_comment_via_rest(
 ) -> Result<(), String> {
     let base = endpoints.api_base_url.trim_end_matches('/');
     let url = format!("{base}/repos/{owner}/{repo}/issues/{issue_number}/comments");
-    let resp = send_reqwest(
+    let resp = send_logged_reqwest(
         http,
         http.post(&url)
             .header(AUTHORIZATION, format!("Bearer {access_token}"))
@@ -766,6 +776,8 @@ async fn post_github_issue_comment_via_rest(
             .header("X-GitHub-Api-Version", "2022-11-28")
             .json(&json!({ "body": comment_body })),
         endpoints.http_fallback.as_ref(),
+        GITHUB_ISSUES_LOG_TARGET,
+        GITHUB_REST_LOG_LABEL,
     )
     .await
     .map_err(|err| format!("GitHub API create comment request failed: {err}"))?;
@@ -1046,7 +1058,7 @@ async fn patch_github_issue_via_rest(
 ) -> Result<(), String> {
     let base = endpoints.api_base_url.trim_end_matches('/');
     let url = format!("{base}/repos/{owner}/{repo}/issues/{issue_number}");
-    let resp = send_reqwest(
+    let resp = send_logged_reqwest(
         http,
         http.patch(&url)
             .header(AUTHORIZATION, format!("Bearer {access_token}"))
@@ -1055,6 +1067,8 @@ async fn patch_github_issue_via_rest(
             .header("X-GitHub-Api-Version", "2022-11-28")
             .json(body),
         endpoints.http_fallback.as_ref(),
+        GITHUB_ISSUES_LOG_TARGET,
+        GITHUB_REST_LOG_LABEL,
     )
     .await
     .map_err(|err| format!("GitHub API update issue request failed: {err}"))?;
@@ -4338,5 +4352,116 @@ mod tests {
             ))
             .unwrap_err();
         assert!(empty_title_err.contains("Issue title is required"));
+    }
+
+    #[test]
+    fn github_issues_rest_helpers_emit_redacted_bounded_debug_logs() {
+        use std::sync::Arc;
+        let secret_token = "ghu_issues_rest_secret_777";
+        let long_title = "t".repeat(5_000);
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let long_title = long_title.clone();
+            Box::pin(async move {
+                let method = req.method().clone();
+                let path = req.url().path().to_string();
+                let body = if method == reqwest::Method::GET && path.ends_with("/sub_issues") {
+                    json!([{
+                        "number": 101,
+                        "title": long_title,
+                        "state": "open",
+                        "token": "ghs_nested_sub_issue_secret",
+                        "body": format!("Bearer {secret_token}"),
+                    }])
+                    .to_string()
+                    .into_bytes()
+                } else {
+                    json!({ "id": 999, "number": 43 }).to_string().into_bytes()
+                };
+                Ok(HttpResponseData {
+                    status: reqwest::StatusCode::OK,
+                    headers: Default::default(),
+                    body,
+                })
+            })
+        }));
+
+        let endpoints = GithubEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let (_, logs) = rt.block_on(crate::logging::capture_logs_async(async {
+            let sub_issues = fetch_github_sub_issues_via_rest(
+                &http,
+                secret_token,
+                "acme",
+                "web",
+                10,
+                &endpoints,
+            )
+            .await
+            .unwrap();
+            assert!(sub_issues.is_array());
+
+            patch_github_issue_via_rest(
+                &http,
+                secret_token,
+                "acme",
+                "web",
+                43,
+                &json!({ "title": "Updated", "access_token": secret_token }),
+                &endpoints,
+            )
+            .await
+            .unwrap();
+        }));
+
+        let issue_logs: Vec<_> = logs
+            .iter()
+            .filter(|e| e.target == "connectors.github.issues")
+            .collect();
+        assert_eq!(issue_logs.len(), 2);
+
+        // GET sub_issues truncated at 4,096 chars
+        assert_eq!(issue_logs[0].level, crate::logging::LogLevel::Debug);
+        assert_eq!(issue_logs[0].context["method"], "GET");
+        assert_eq!(issue_logs[0].context["status"], 200);
+        assert!(issue_logs[0].context["duration_ms"].is_u64());
+        assert_eq!(
+            issue_logs[0].context["request"]["headers"]["authorization"],
+            crate::logging::REDACTED_VALUE
+        );
+        assert_eq!(issue_logs[0].context["response"]["truncated"], true);
+        assert!(
+            issue_logs[0].context["response"]["body_bytes"]
+                .as_u64()
+                .unwrap()
+                > 5_000
+        );
+        assert_eq!(
+            issue_logs[0].context["response"]["body_preview"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            crate::logging::MAX_LOG_PAYLOAD_CHARS
+        );
+
+        // PATCH issue logs redacted request body and non-truncated response
+        assert_eq!(issue_logs[1].context["method"], "PATCH");
+        assert_eq!(issue_logs[1].context["status"], 200);
+        assert_eq!(issue_logs[1].context["response"]["truncated"], false);
+        assert!(
+            issue_logs[1].context["request"]["body"]["body_preview"]
+                .as_str()
+                .unwrap()
+                .contains(crate::logging::REDACTED_VALUE)
+        );
+
+        let serialized = serde_json::to_string(&logs).unwrap();
+        assert!(!serialized.contains(secret_token));
+        assert!(!serialized.contains("ghs_nested_sub_issue_secret"));
     }
 }

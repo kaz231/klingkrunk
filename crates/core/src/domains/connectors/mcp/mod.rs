@@ -2,11 +2,11 @@ mod client;
 mod oauth_callback;
 
 pub use client::{
-    HttpFallbackFn, HttpFallbackTransport, HttpResponseData, MAX_MCP_RESPONSE_BYTES,
-    MCP_PROTOCOL_VERSION, McpClient, McpClientConfig, extract_tool_payload,
+    HttpFallbackFn, HttpFallbackTransport, HttpRequestLogSnapshot, HttpResponseData,
+    MAX_MCP_RESPONSE_BYTES, MCP_PROTOCOL_VERSION, McpClient, McpClientConfig, extract_tool_payload,
     extract_tool_payload_with_label, extract_tool_text_output, extract_tool_text_output_with_label,
-    is_permission_denied_reqwest_error, parse_mcp_response, parse_mcp_response_with_label,
-    send_reqwest,
+    is_permission_denied_reqwest_error, log_http_exchange, parse_mcp_response,
+    parse_mcp_response_with_label, send_built_reqwest, send_logged_reqwest, send_reqwest,
 };
 pub use oauth_callback::{
     CallbackQuery, CallbackStream, DEFAULT_STREAM_READ_TIMEOUT, DEFAULT_TOKEN_REFRESH_LEEWAY_SECS,

@@ -63,12 +63,11 @@ pub fn is_permission_denied_reqwest_error(err: &reqwest::Error) -> bool {
     false
 }
 
-pub async fn send_reqwest(
+pub async fn send_built_reqwest(
     http: &reqwest::Client,
-    req_builder: reqwest::RequestBuilder,
+    req: reqwest::Request,
     fallback: Option<&HttpFallbackTransport>,
 ) -> Result<HttpResponseData, String> {
-    let req = req_builder.build().map_err(|e| e.to_string())?;
     let backup = if fallback.is_some() {
         req.try_clone()
     } else {
@@ -118,6 +117,168 @@ pub async fn send_reqwest(
             Err(err.to_string())
         }
     }
+}
+
+pub async fn send_reqwest(
+    http: &reqwest::Client,
+    req_builder: reqwest::RequestBuilder,
+    fallback: Option<&HttpFallbackTransport>,
+) -> Result<HttpResponseData, String> {
+    let req = req_builder.build().map_err(|e| e.to_string())?;
+    send_built_reqwest(http, req, fallback).await
+}
+
+#[derive(Debug, Clone)]
+pub struct HttpRequestLogSnapshot {
+    pub method: String,
+    pub redacted_url: String,
+    pub secrets: Vec<String>,
+    pub request_meta: Value,
+}
+
+impl HttpRequestLogSnapshot {
+    /// Captures redacted HTTP request metadata and extracts any Authorization token for response redaction.
+    pub fn from_request(req: &reqwest::Request) -> Self {
+        let method = req.method().as_str().to_string();
+        let mut secrets = Vec::new();
+        if let Some(auth_val) = req
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+        {
+            let trimmed = auth_val.trim();
+            if !trimmed.is_empty() {
+                if let Some(token) = trimmed
+                    .split_once(' ')
+                    .map(|(_, tok)| tok.trim())
+                    .filter(|tok| !tok.is_empty())
+                {
+                    secrets.push(token.to_string());
+                } else {
+                    secrets.push(trimmed.to_string());
+                }
+            }
+        }
+        let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+        let redacted_url =
+            crate::logging::redact_text_with_secrets(req.url().as_str(), &secret_refs);
+
+        let mut header_map = serde_json::Map::new();
+        for (name, val) in req.headers() {
+            let key = name.as_str().to_string();
+            let raw_val = val.to_str().unwrap_or("<non-utf8>");
+            header_map.insert(key, Value::String(raw_val.to_string()));
+        }
+        let redacted_headers =
+            crate::logging::redact_json_with_secrets(Value::Object(header_map), &secret_refs);
+
+        let body_meta = req
+            .body()
+            .and_then(|b| b.as_bytes())
+            .filter(|b| !b.is_empty())
+            .map(|bytes| {
+                let bounded = crate::logging::redact_and_truncate_bytes(bytes, &secret_refs);
+                json!({
+                    "body_bytes": bounded.body_bytes,
+                    "truncated": bounded.truncated,
+                    "body_preview": bounded.preview,
+                })
+            });
+
+        let request_meta = json!({
+            "method": method,
+            "url": redacted_url,
+            "headers": redacted_headers,
+            "body": body_meta,
+        });
+
+        Self {
+            method,
+            redacted_url,
+            secrets,
+            request_meta,
+        }
+    }
+}
+
+/// Logs an HTTP request/response exchange at debug level with redacted credentials and 4,096-char response bounds.
+pub fn log_http_exchange(
+    log_target: &str,
+    label: &str,
+    snapshot: &HttpRequestLogSnapshot,
+    duration_ms: u64,
+    result: &Result<HttpResponseData, String>,
+) {
+    let secret_refs: Vec<&str> = snapshot.secrets.iter().map(String::as_str).collect();
+    match result {
+        Ok(resp) => {
+            let bounded = crate::logging::redact_and_truncate_bytes(&resp.body, &secret_refs);
+            crate::logging::debug(
+                log_target,
+                &format!("{label} request completed"),
+                json!({
+                    "method": snapshot.method,
+                    "url": snapshot.redacted_url,
+                    "status": resp.status.as_u16(),
+                    "duration_ms": duration_ms,
+                    "request": snapshot.request_meta,
+                    "response": {
+                        "status": resp.status.as_u16(),
+                        "body_bytes": bounded.body_bytes,
+                        "truncated": bounded.truncated,
+                        "body_preview": bounded.preview,
+                    },
+                }),
+            );
+        }
+        Err(err) => {
+            let bounded_err = crate::logging::redact_and_truncate_text(err, &secret_refs);
+            crate::logging::debug(
+                log_target,
+                &format!("{label} request failed"),
+                json!({
+                    "method": snapshot.method,
+                    "url": snapshot.redacted_url,
+                    "status": Value::Null,
+                    "duration_ms": duration_ms,
+                    "request": snapshot.request_meta,
+                    "response": { "status": Value::Null },
+                    "origin_error": bounded_err.preview,
+                    "truncated": bounded_err.truncated,
+                }),
+            );
+        }
+    }
+}
+
+/// Builds, executes, and logs an HTTP request at debug level with redaction and bounded payloads.
+pub async fn send_logged_reqwest(
+    http: &reqwest::Client,
+    req_builder: reqwest::RequestBuilder,
+    fallback: Option<&HttpFallbackTransport>,
+    log_target: &str,
+    label: &str,
+) -> Result<HttpResponseData, String> {
+    let req = match req_builder.build() {
+        Ok(req) => req,
+        Err(e) => {
+            let err = e.to_string();
+            crate::logging::debug(
+                log_target,
+                &format!("{label} request build failed"),
+                json!({
+                    "origin_error": crate::logging::redact_string(&err),
+                }),
+            );
+            return Err(err);
+        }
+    };
+    let snapshot = HttpRequestLogSnapshot::from_request(&req);
+    let started_at = std::time::Instant::now();
+    let result = send_built_reqwest(http, req, fallback).await;
+    let duration_ms = started_at.elapsed().as_millis() as u64;
+    log_http_exchange(log_target, label, &snapshot, duration_ms, &result);
+    result
 }
 
 #[derive(Debug, Clone)]
@@ -360,8 +521,27 @@ impl McpClient {
     }
 
     fn redact_text(&self, text: &str) -> String {
-        let generic = crate::logging::redact_string(text);
-        crate::logging::redact_known_secret(&generic, &self.access_token)
+        crate::logging::redact_text_with_secrets(text, &[self.access_token.as_str()])
+    }
+
+    fn redact_mcp_value(&self, value: &Value) -> Value {
+        let secrets = [self.access_token.as_str()];
+        let mut redacted = crate::logging::redact_json_with_secrets(value.clone(), &secrets);
+        if let Some(content) = redacted.get_mut("content").and_then(|c| c.as_array_mut()) {
+            for item in content {
+                if let Some(text_val) = item.get_mut("text")
+                    && let Some(raw_text) = text_val.as_str()
+                    && let Ok(inner_json) = serde_json::from_str::<Value>(raw_text)
+                {
+                    let redacted_inner =
+                        crate::logging::redact_json_with_secrets(inner_json, &secrets);
+                    if let Ok(serialized) = serde_json::to_string(&redacted_inner) {
+                        *text_val = Value::String(serialized);
+                    }
+                }
+            }
+        }
+        redacted
     }
 
     fn build_request_log_metadata(
@@ -426,6 +606,8 @@ impl McpClient {
             Ok(resp) => resp,
             Err(err) => {
                 let duration_ms = started_at.elapsed().as_millis() as u64;
+                let bounded_err =
+                    crate::logging::redact_and_truncate_text(&err, &[self.access_token.as_str()]);
                 crate::logging::debug(
                     self.log_target(),
                     "MCP JSON-RPC transport request failed",
@@ -434,7 +616,8 @@ impl McpClient {
                         "duration_ms": duration_ms,
                         "request": request_meta,
                         "response": { "status": Value::Null },
-                        "origin_error": self.redact_text(&err),
+                        "origin_error": bounded_err.preview,
+                        "truncated": bounded_err.truncated,
                     }),
                 );
                 return Err(err);
@@ -447,17 +630,10 @@ impl McpClient {
 
         let duration_ms = started_at.elapsed().as_millis() as u64;
         let status_code = resp.status.as_u16();
-        let response_meta = json!({
-            "status": status_code,
-            "content_type": resp.content_type,
-            "has_session_id": resp.session_id.is_some(),
-            "body_bytes": resp.body.len(),
-        });
-
         let label = &self.config.label;
         if !resp.status.is_success() {
-            let redacted_body = self.redact_text(&resp.body);
-            let preview: String = redacted_body.chars().take(512).collect();
+            let bounded =
+                crate::logging::redact_and_truncate_text(&resp.body, &[self.access_token.as_str()]);
             crate::logging::debug(
                 self.log_target(),
                 "MCP JSON-RPC HTTP response returned error status",
@@ -469,8 +645,9 @@ impl McpClient {
                         "status": status_code,
                         "content_type": resp.content_type,
                         "has_session_id": resp.session_id.is_some(),
-                        "body_bytes": resp.body.len(),
-                        "body_preview": preview,
+                        "body_bytes": bounded.body_bytes,
+                        "truncated": bounded.truncated,
+                        "body_preview": bounded.preview,
                     },
                 }),
             );
@@ -482,6 +659,12 @@ impl McpClient {
 
         match parse_mcp_response_with_label(label, &resp.content_type, &resp.body, Some(id)) {
             Ok(parsed) => {
+                let redacted_parsed = self.redact_mcp_value(&parsed);
+                let bounded = crate::logging::redact_and_truncate_json(
+                    &redacted_parsed,
+                    Some(resp.body.len()),
+                    &[self.access_token.as_str()],
+                );
                 crate::logging::debug(
                     self.log_target(),
                     "MCP JSON-RPC request completed",
@@ -489,12 +672,25 @@ impl McpClient {
                         "tool_name": tool_name,
                         "duration_ms": duration_ms,
                         "request": request_meta,
-                        "response": response_meta,
+                        "response": {
+                            "status": status_code,
+                            "content_type": resp.content_type,
+                            "has_session_id": resp.session_id.is_some(),
+                            "body_bytes": bounded.body_bytes,
+                            "truncated": bounded.truncated,
+                            "body_preview": bounded.preview,
+                        },
                     }),
                 );
                 Ok(parsed)
             }
             Err(err) => {
+                let bounded = crate::logging::redact_and_truncate_text(
+                    &resp.body,
+                    &[self.access_token.as_str()],
+                );
+                let bounded_err =
+                    crate::logging::redact_and_truncate_text(&err, &[self.access_token.as_str()]);
                 crate::logging::debug(
                     self.log_target(),
                     "MCP JSON-RPC response parsing failed",
@@ -502,8 +698,15 @@ impl McpClient {
                         "tool_name": tool_name,
                         "duration_ms": duration_ms,
                         "request": request_meta,
-                        "response": response_meta,
-                        "origin_error": self.redact_text(&err),
+                        "response": {
+                            "status": status_code,
+                            "content_type": resp.content_type,
+                            "has_session_id": resp.session_id.is_some(),
+                            "body_bytes": bounded.body_bytes,
+                            "truncated": bounded.truncated,
+                            "body_preview": bounded.preview,
+                        },
+                        "origin_error": bounded_err.preview,
                     }),
                 );
                 Err(err)
@@ -538,13 +741,16 @@ impl McpClient {
             .await?;
         let extracted = extract_tool_payload_with_label(&self.config.label, &res);
         if let Err(ref err) = extracted {
+            let bounded =
+                crate::logging::redact_and_truncate_text(err, &[self.access_token.as_str()]);
             crate::logging::debug(
                 self.log_target(),
                 "MCP tool call returned error payload",
                 json!({
                     "tool_name": name,
                     "duration_ms": started_at.elapsed().as_millis() as u64,
-                    "origin_error": self.redact_text(err),
+                    "origin_error": bounded.preview,
+                    "truncated": bounded.truncated,
                 }),
             );
         }
@@ -564,13 +770,16 @@ impl McpClient {
             .await?;
         let extracted = extract_tool_text_output_with_label(&self.config.label, &res);
         if let Err(ref err) = extracted {
+            let bounded =
+                crate::logging::redact_and_truncate_text(err, &[self.access_token.as_str()]);
             crate::logging::debug(
                 self.log_target(),
                 "MCP tool text call returned error payload",
                 json!({
                     "tool_name": name,
                     "duration_ms": started_at.elapsed().as_millis() as u64,
-                    "origin_error": self.redact_text(err),
+                    "origin_error": bounded.preview,
+                    "truncated": bounded.truncated,
                 }),
             );
         }
@@ -1439,5 +1648,168 @@ data: [DONE]
             !serialized_all.contains(secret_token),
             "access token must never appear in emitted logs"
         );
+    }
+
+    #[test]
+    fn test_mcp_client_bounds_response_output_at_4096_chars_and_redacts_nested_json() {
+        use std::sync::Arc;
+        let secret_token = "ghp_mcp_nested_secret_987";
+        let nested_secret = "ghs_inner_json_token_456";
+        let large_body = "z".repeat(5_000);
+        let local_sender: LocalHttpSender = Arc::new(move |req: reqwest::Request| {
+            let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+            let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+            let id = rpc.get("id").cloned().unwrap_or(json!(1));
+            let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+            match method {
+                "initialize" => Ok(McpHttpResponse {
+                    status: reqwest::StatusCode::OK,
+                    session_id: Some("sess-mcp-log".to_string()),
+                    content_type: "application/json".to_string(),
+                    body: json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {} }
+                    })
+                    .to_string(),
+                }),
+                "tools/call" => {
+                    let tool_name = rpc
+                        .get("params")
+                        .and_then(|p| p.get("name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if tool_name == "error_tool" {
+                        return Ok(McpHttpResponse {
+                            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                            session_id: None,
+                            content_type: "text/plain".to_string(),
+                            body: format!("Bearer {secret_token} {}", "e".repeat(5_000)),
+                        });
+                    }
+                    let inner_text = if tool_name == "large_tool" {
+                        json!({
+                            "token": nested_secret,
+                            "echo": secret_token,
+                            "payload": large_body,
+                        })
+                        .to_string()
+                    } else {
+                        json!({ "ok": true }).to_string()
+                    };
+                    Ok(McpHttpResponse {
+                        status: reqwest::StatusCode::OK,
+                        session_id: None,
+                        content_type: "application/json".to_string(),
+                        body: json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": inner_text }]
+                            }
+                        })
+                        .to_string(),
+                    })
+                }
+                _ => Ok(McpHttpResponse {
+                    status: reqwest::StatusCode::OK,
+                    session_id: None,
+                    content_type: "application/json".to_string(),
+                    body: json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string(),
+                }),
+            }
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let http = reqwest::Client::new();
+        let config = McpClientConfig::new("https://mcp.example.test/mcp", "GitHub MCP")
+            .with_log_target("connectors.github.mcp");
+
+        let (_, logs) = rt.block_on(crate::logging::capture_logs_async(async {
+            let mut client = McpClient::connect_with_local_sender(
+                config,
+                http,
+                secret_token.to_string(),
+                local_sender,
+            )
+            .await
+            .unwrap();
+            client.call_tool("small_tool", json!({})).await.unwrap();
+            client
+                .call_tool("large_tool", json!({ "access_token": secret_token }))
+                .await
+                .unwrap();
+            assert!(client.call_tool("error_tool", json!({})).await.is_err());
+        }));
+
+        let call_logs: Vec<_> = logs
+            .iter()
+            .filter(|e| {
+                e.target == "connectors.github.mcp"
+                    && e.context
+                        .get("tool_name")
+                        .and_then(|v| v.as_str())
+                        .is_some()
+            })
+            .collect();
+        assert_eq!(call_logs.len(), 3);
+
+        // Small response is not truncated
+        assert_eq!(call_logs[0].context["tool_name"], "small_tool");
+        assert_eq!(call_logs[0].context["response"]["truncated"], false);
+        assert!(
+            call_logs[0].context["response"]["body_bytes"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert!(
+            call_logs[0].context["response"]["body_preview"]
+                .as_str()
+                .unwrap()
+                .contains("ok")
+        );
+
+        // Large response is truncated at 4,096 chars with full body_bytes and redaction
+        assert_eq!(call_logs[1].context["tool_name"], "large_tool");
+        assert_eq!(call_logs[1].context["response"]["truncated"], true);
+        let full_bytes = call_logs[1].context["response"]["body_bytes"]
+            .as_u64()
+            .unwrap();
+        assert!(full_bytes > 5_000);
+        let preview = call_logs[1].context["response"]["body_preview"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            preview.chars().count(),
+            crate::logging::MAX_LOG_PAYLOAD_CHARS
+        );
+        assert!(preview.contains(crate::logging::REDACTED_VALUE));
+
+        // HTTP 500 error response is bounded at 4,096 chars and redacted
+        assert_eq!(call_logs[2].context["tool_name"], "error_tool");
+        assert_eq!(call_logs[2].context["response"]["status"], 500);
+        assert_eq!(call_logs[2].context["response"]["truncated"], true);
+        assert!(
+            call_logs[2].context["response"]["body_bytes"]
+                .as_u64()
+                .unwrap()
+                > 5_000
+        );
+        assert_eq!(
+            call_logs[2].context["response"]["body_preview"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            crate::logging::MAX_LOG_PAYLOAD_CHARS
+        );
+
+        let serialized_all = serde_json::to_string(&logs).unwrap();
+        assert!(!serialized_all.contains(secret_token));
+        assert!(!serialized_all.contains(nested_secret));
     }
 }
