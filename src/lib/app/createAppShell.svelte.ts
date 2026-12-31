@@ -345,6 +345,7 @@ export function createAppShell(): AppShell {
       rightSidebar = null;
     },
     openDirectoryDialog: desktop.dialogs.openDirectory,
+    saveFileDialog: desktop.dialogs.saveFile,
     openProjectFolder: desktop.fileManager.openDirectory,
   });
   const {

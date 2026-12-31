@@ -1,9 +1,16 @@
 mod blackboard_repository;
+mod export;
 mod repository;
 mod steps_repository;
 
 pub use blackboard_repository::{
     get_task_blackboard, list_project_blackboard_examples, upsert_task_blackboard,
+};
+pub use export::{
+    DEFAULT_EXPORT_NAME_FALLBACK, ExportedExecutionMetadata, ExportedExecutionNode,
+    WORKFLOW_EXECUTION_EXPORT_SCHEMA_VERSION, WorkflowExecutionExport, build_export_filename,
+    build_redacted_task_execution_export_json, build_task_execution_export,
+    redact_task_execution_export, sanitize_export_filename_segment,
 };
 pub use repository::{
     ArchivedProjectTask, NewTask, Task, archive_task, create_task, delete_task, get_task,

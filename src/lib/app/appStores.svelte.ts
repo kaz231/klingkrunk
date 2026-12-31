@@ -1,4 +1,7 @@
-import type { OpenDirectoryDialogOptions } from "$lib/desktop/index.js";
+import type {
+  OpenDirectoryDialogOptions,
+  SaveFileDialogOptions,
+} from "$lib/desktop/index.js";
 import {
   createApprovalsStore,
   createLocalIpcApprovalsStore,
@@ -55,6 +58,7 @@ export interface AppStoresDeps {
   openDirectoryDialog?: (
     options?: OpenDirectoryDialogOptions,
   ) => Promise<string | null>;
+  saveFileDialog?: (options?: SaveFileDialogOptions) => Promise<string | null>;
   openProjectFolder?: (path: string) => Promise<void>;
 }
 
@@ -83,6 +87,7 @@ export function createAppStores({
   onOpenSidebar,
   onCloseSidebar,
   openDirectoryDialog,
+  saveFileDialog,
   openProjectFolder,
 }: AppStoresDeps): AppStores {
   const terminalsStore = createTerminalsStore({
@@ -139,6 +144,8 @@ export function createAppStores({
     },
     onOpenSidebar,
     onCloseSidebar,
+    onToast,
+    saveFileDialog,
   });
 
   function init(): () => void {

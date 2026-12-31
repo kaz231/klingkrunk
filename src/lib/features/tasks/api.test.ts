@@ -128,6 +128,18 @@ describe("features/tasks/api.ts", () => {
       { taskId: 9 },
     ],
     [
+      "getTaskExportFilename",
+      () => tasksApi.getTaskExportFilename(9),
+      "get_task_export_filename",
+      { taskId: 9 },
+    ],
+    [
+      "exportTaskExecution",
+      () => tasksApi.exportTaskExecution(9, "/tmp/export.json"),
+      "export_task_execution",
+      { taskId: 9, outputPath: "/tmp/export.json" },
+    ],
+    [
       "rerunTaskSetup",
       () => tasksApi.rerunTaskSetup(9),
       "rerun_task_setup",

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { getVersionMock, invokeMock, openMock } = vi.hoisted(() => ({
+const { getVersionMock, invokeMock, openMock, saveMock } = vi.hoisted(() => ({
   getVersionMock: vi.fn(),
   invokeMock: vi.fn(),
   openMock: vi.fn(),
+  saveMock: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/app", () => ({
@@ -20,6 +21,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: openMock,
+  save: saveMock,
 }));
 
 import {
@@ -27,6 +29,7 @@ import {
   isVscodeAvailable,
   openDirectoryDialog,
   openExternalUrl,
+  saveFileDialog,
 } from "./system.js";
 
 describe("desktop/system.ts", () => {
@@ -34,6 +37,7 @@ describe("desktop/system.ts", () => {
     getVersionMock.mockReset();
     invokeMock.mockReset();
     openMock.mockReset();
+    saveMock.mockReset();
   });
 
   afterEach(() => {
@@ -93,5 +97,28 @@ describe("desktop/system.ts", () => {
     await expect(openDirectoryDialog()).rejects.toThrow(
       "dialog cancelled abnormally",
     );
+  });
+
+  it("saveFileDialog wraps plugin-dialog save() and normalizes non-string/empty results to null", async () => {
+    const opts = {
+      title: "Export Workflow Execution",
+      defaultPath: "workflow_execution_demo_1.json",
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    };
+    saveMock.mockResolvedValueOnce("/Users/dev/workflow_execution_demo_1.json");
+    await expect(saveFileDialog(opts)).resolves.toBe(
+      "/Users/dev/workflow_execution_demo_1.json",
+    );
+    expect(saveMock).toHaveBeenCalledWith(opts);
+
+    saveMock.mockResolvedValueOnce(null);
+    await expect(saveFileDialog()).resolves.toBeNull();
+    expect(saveMock).toHaveBeenLastCalledWith({});
+
+    saveMock.mockResolvedValueOnce("");
+    await expect(saveFileDialog()).resolves.toBeNull();
+
+    saveMock.mockRejectedValueOnce(new Error("save dialog failed"));
+    await expect(saveFileDialog()).rejects.toThrow("save dialog failed");
   });
 });

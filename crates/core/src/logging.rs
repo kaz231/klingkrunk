@@ -14,6 +14,7 @@ pub const MAX_ROTATED_LOG_FILES: usize = 5;
 pub const LOG_RETENTION_DAYS: u64 = 14;
 pub const LOG_RETENTION_MAX_AGE: Duration = Duration::from_secs(LOG_RETENTION_DAYS * 24 * 60 * 60);
 pub const REDACTED_VALUE: &str = "[REDACTED]";
+pub const MAX_LOG_PAYLOAD_CHARS: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -285,6 +286,19 @@ pub fn redact_known_secret(input: &str, secret: &str) -> String {
     input.replace(trimmed, REDACTED_VALUE)
 }
 
+fn is_scheme_delimiter(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '"' | '\'' | ',' | ';' | ')' | ']' | '}')
+}
+
+fn is_kv_delimiter(ch: char) -> bool {
+    is_scheme_delimiter(ch) || ch == '&'
+}
+
+fn is_already_redacted_token(rest: &str, is_delimiter: fn(char) -> bool) -> bool {
+    rest.strip_prefix(REDACTED_VALUE)
+        .is_some_and(|after| after.chars().next().is_none_or(is_delimiter))
+}
+
 fn redact_scheme_tokens(input: &str, scheme_lower_prefix: &str) -> String {
     let lower = input.to_ascii_lowercase();
     let mut result = String::with_capacity(input.len());
@@ -305,9 +319,16 @@ fn redact_scheme_tokens(input: &str, scheme_lower_prefix: &str) -> String {
         }
 
         let token_start = match_start + scheme_lower_prefix.len();
+        if is_already_redacted_token(&input[token_start..], is_scheme_delimiter) {
+            let next = token_start + REDACTED_VALUE.len();
+            result.push_str(&input[cursor..next]);
+            cursor = next;
+            continue;
+        }
+
         let mut token_end = token_start;
         for (offset, ch) in input[token_start..].char_indices() {
-            if ch.is_whitespace() || matches!(ch, '"' | '\'' | ',' | ';' | ')' | ']' | '}') {
+            if is_scheme_delimiter(ch) {
                 break;
             }
             token_end = token_start + offset + ch.len_utf8();
@@ -345,9 +366,16 @@ fn redact_kv_tokens(input: &str, key_eq_lower: &str) -> String {
             continue;
         }
 
+        if is_already_redacted_token(&input[val_start..], is_kv_delimiter) {
+            let next = val_start + REDACTED_VALUE.len();
+            result.push_str(&input[cursor..next]);
+            cursor = next;
+            continue;
+        }
+
         let mut val_end = val_start;
         for (offset, ch) in input[val_start..].char_indices() {
-            if ch.is_whitespace() || matches!(ch, '&' | '"' | '\'' | ',' | ';' | ')' | ']' | '}') {
+            if is_kv_delimiter(ch) {
                 break;
             }
             val_end = val_start + offset + ch.len_utf8();
@@ -364,6 +392,15 @@ fn redact_kv_tokens(input: &str, key_eq_lower: &str) -> String {
 
     result.push_str(&input[cursor..]);
     result
+}
+
+/// Redacts generic credential patterns and explicit secret strings inside arbitrary text.
+pub fn redact_text_with_secrets(input: &str, secrets: &[&str]) -> String {
+    let mut redacted = redact_string(input);
+    for secret in secrets {
+        redacted = redact_known_secret(&redacted, secret);
+    }
+    redacted
 }
 
 /// Recursively redacts sensitive keys and credential patterns inside a JSON value.
@@ -390,14 +427,78 @@ pub fn redact_json_with_secrets(value: Value, secrets: &[&str]) -> Value {
                 .map(|v| redact_json_with_secrets(v, secrets))
                 .collect(),
         ),
-        Value::String(s) => {
-            let mut redacted = redact_string(&s);
-            for secret in secrets {
-                redacted = redact_known_secret(&redacted, secret);
-            }
-            Value::String(redacted)
-        }
+        Value::String(s) => Value::String(redact_text_with_secrets(&s, secrets)),
         other => other,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedRedactedPayload {
+    pub preview: String,
+    pub body_bytes: usize,
+    pub truncated: bool,
+}
+
+fn truncate_to_max_chars(input: &str, max_chars: usize) -> (String, bool) {
+    match input.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => (input[..byte_idx].to_string(), true),
+        None => (input.to_string(), false),
+    }
+}
+
+/// Redacts credentials/secrets in `raw` text (parsing JSON when possible) and truncates to `MAX_LOG_PAYLOAD_CHARS`.
+pub fn redact_and_truncate_text(raw: &str, secrets: &[&str]) -> BoundedRedactedPayload {
+    redact_and_truncate_text_with_limit(raw, secrets, MAX_LOG_PAYLOAD_CHARS)
+}
+
+pub(crate) fn redact_and_truncate_text_with_limit(
+    raw: &str,
+    secrets: &[&str],
+    max_chars: usize,
+) -> BoundedRedactedPayload {
+    let body_bytes = raw.len();
+    let redacted = if let Ok(val) = serde_json::from_str::<Value>(raw) {
+        let redacted_val = redact_json_with_secrets(val, secrets);
+        serde_json::to_string(&redacted_val)
+            .unwrap_or_else(|_| redact_text_with_secrets(raw, secrets))
+    } else {
+        redact_text_with_secrets(raw, secrets)
+    };
+    let (preview, truncated) = truncate_to_max_chars(&redacted, max_chars);
+    BoundedRedactedPayload {
+        preview,
+        body_bytes,
+        truncated,
+    }
+}
+
+/// Redacts credentials/secrets in raw HTTP response bytes and truncates to `MAX_LOG_PAYLOAD_CHARS`.
+pub fn redact_and_truncate_bytes(raw: &[u8], secrets: &[&str]) -> BoundedRedactedPayload {
+    let text = String::from_utf8_lossy(raw);
+    let mut bounded = redact_and_truncate_text(&text, secrets);
+    bounded.body_bytes = raw.len();
+    bounded
+}
+
+/// Redacts credentials/secrets in a JSON value and truncates its serialized preview to `MAX_LOG_PAYLOAD_CHARS`.
+pub fn redact_and_truncate_json(
+    value: &Value,
+    raw_bytes: Option<usize>,
+    secrets: &[&str],
+) -> BoundedRedactedPayload {
+    let redacted_val = redact_json_with_secrets(value.clone(), secrets);
+    let serialized =
+        serde_json::to_string(&redacted_val).unwrap_or_else(|_| redacted_val.to_string());
+    let body_bytes = raw_bytes.unwrap_or_else(|| {
+        serde_json::to_string(value)
+            .map(|s| s.len())
+            .unwrap_or(serialized.len())
+    });
+    let (preview, truncated) = truncate_to_max_chars(&serialized, MAX_LOG_PAYLOAD_CHARS);
+    BoundedRedactedPayload {
+        preview,
+        body_bytes,
+        truncated,
     }
 }
 
@@ -900,5 +1001,44 @@ mod tests {
             "Issue list failed"
         );
         assert!(LogMessage::parse("").is_err());
+    }
+
+    #[test]
+    fn redact_and_truncate_helpers_enforce_4096_char_limit_and_redact_secrets() {
+        let exact = "a".repeat(MAX_LOG_PAYLOAD_CHARS);
+        let exact_res = redact_and_truncate_text(&exact, &[]);
+        assert!(!exact_res.truncated);
+        assert_eq!(exact_res.body_bytes, MAX_LOG_PAYLOAD_CHARS);
+        assert_eq!(exact_res.preview.chars().count(), MAX_LOG_PAYLOAD_CHARS);
+
+        let over = format!("{}🦀extra", "b".repeat(MAX_LOG_PAYLOAD_CHARS));
+        let over_res = redact_and_truncate_text(&over, &[]);
+        assert!(over_res.truncated);
+        assert_eq!(over_res.body_bytes, over.len());
+        assert_eq!(over_res.preview.chars().count(), MAX_LOG_PAYLOAD_CHARS);
+
+        let secret = "ghp_super_secret_token_value";
+        let json_payload = json!({
+            "access_token": "another-secret",
+            "note": format!("Authorization: Bearer {secret} and raw {secret}"),
+            "large": "x".repeat(5_000),
+        });
+        let raw_json = json_payload.to_string();
+        let bounded = redact_and_truncate_bytes(raw_json.as_bytes(), &[secret]);
+        assert!(bounded.truncated);
+        assert_eq!(bounded.body_bytes, raw_json.len());
+        assert_eq!(bounded.preview.chars().count(), MAX_LOG_PAYLOAD_CHARS);
+        assert!(!bounded.preview.contains(secret));
+        assert!(!bounded.preview.contains("another-secret"));
+        assert!(bounded.preview.contains(REDACTED_VALUE));
+
+        let once = redact_string(
+            "https://api.github.com/repos/a/b?access_token=abc&token=xyz Bearer tok123",
+        );
+        assert_eq!(
+            once,
+            "https://api.github.com/repos/a/b?access_token=[REDACTED]&token=[REDACTED] Bearer [REDACTED]"
+        );
+        assert_eq!(redact_string(&once), once);
     }
 }

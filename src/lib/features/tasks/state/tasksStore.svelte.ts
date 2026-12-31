@@ -1,11 +1,15 @@
 import { untrack } from "svelte";
 import { SvelteDate, SvelteMap, SvelteSet } from "svelte/reactivity";
 import { logger } from "$lib/transport/index.js";
+import { TOAST_TYPE } from "$lib/ui";
+import type { ToastType } from "$lib/ui/patterns/ToastBanner.svelte";
 import { ProjectName, type Project } from "$lib/features/projects";
 import {
   archiveTask,
+  exportTaskExecution,
   getPrPollStatus,
   getTaskBlackboard,
+  getTaskExportFilename,
   getTaskPrDetails,
   getTrackedPrStatuses,
   listTasks,
@@ -63,6 +67,13 @@ export interface OrchestratorArchivedLike {
   subtasks?: Array<{ task_id?: number | null }> | null;
 }
 
+export interface SaveExportDialogOptions {
+  title?: string;
+  defaultPath?: string;
+  filters?: Array<{ name: string; extensions: string[] }>;
+  canCreateDirectories?: boolean;
+}
+
 export interface TasksStoreDeps {
   onLoadProjects?: () => Promise<Project[]>;
   onRefreshProjectsMeta?: (projects: Project[]) => Promise<void> | void;
@@ -76,6 +87,10 @@ export interface TasksStoreDeps {
   onOpenTaskView?: () => void;
   onOpenSidebar?: (sidebar: TasksSidebarTarget) => void;
   onCloseSidebar?: () => void;
+  onToast?: (message: string, type?: ToastType) => void;
+  saveFileDialog?: (
+    options?: SaveExportDialogOptions,
+  ) => Promise<string | null>;
 }
 
 export interface TasksStore {
@@ -92,6 +107,7 @@ export interface TasksStore {
   readonly prErrorByTask: Record<number, string | null>;
   readonly rerunningSetup: boolean;
   readonly archivingTaskId: number | null;
+  readonly exportingTaskId: number | null;
   readonly archiveForcePrompt: ArchiveForcePrompt | null;
   readonly prPollStatus: PrPollStatusPayload;
   readonly selectedTask: Task | null;
@@ -117,6 +133,7 @@ export interface TasksStore {
     task: Task | null | undefined,
     forceWorktree?: boolean,
   ) => Promise<void>;
+  handleExportTask: (task: Task | null | undefined) => Promise<void>;
   handleRerunSetup: (task?: Task | null) => Promise<void>;
   handleRetryWorkflow: (
     task?: Task | null,
@@ -179,6 +196,7 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
   let prErrorByTask = $state<Record<number, string | null>>({});
   let rerunningSetup = $state(false);
   let archivingTaskId = $state<number | null>(null);
+  let exportingTaskId = $state<number | null>(null);
   let archiveForcePrompt = $state<ArchiveForcePrompt | null>(null);
   let prPollStatus = $state<PrPollStatusPayload>({
     status: PR_POLL_STATUS.IDLE,
@@ -637,6 +655,50 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
     }
   }
 
+  async function handleExportTask(
+    task: Task | null | undefined,
+  ): Promise<void> {
+    if (disposed || !task || exportingTaskId === task.id) {
+      return;
+    }
+    const reqEpoch = epoch;
+    const reqActionSeq = taskActionSeqById[task.id] ?? 0;
+    exportingTaskId = task.id;
+    errorMsg = "";
+    try {
+      const defaultPath = await getTaskExportFilename(task.id);
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      if (!deps.saveFileDialog) {
+        throw new Error("Save file dialog is unavailable");
+      }
+      const selectedPath = await deps.saveFileDialog({
+        title: "Export Workflow Execution",
+        defaultPath,
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      if (!selectedPath) {
+        return;
+      }
+      await exportTaskExecution(task.id, selectedPath);
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      deps.onToast?.("Workflow execution exported.", TOAST_TYPE.SUCCESS);
+    } catch (err) {
+      logger.error(
+        "features.tasks",
+        "Failed to export workflow execution",
+        { task_id: task.id },
+        err,
+      );
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      errorMsg = String(err);
+    } finally {
+      if (!disposed && reqEpoch === epoch && exportingTaskId === task.id) {
+        exportingTaskId = null;
+      }
+    }
+  }
+
   async function handleRerunSetup(
     task: Task | null = selectedTask,
   ): Promise<void> {
@@ -1034,6 +1096,7 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
     prLoadingByTask = {};
     rerunningSetup = false;
     archivingTaskId = null;
+    exportingTaskId = null;
     refreshingJira = false;
 
     loadInitialData();
@@ -1272,6 +1335,9 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
     get archivingTaskId() {
       return archivingTaskId;
     },
+    get exportingTaskId() {
+      return exportingTaskId;
+    },
     get archiveForcePrompt() {
       return archiveForcePrompt;
     },
@@ -1313,6 +1379,7 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
     loadTaskBlackboard,
     loadTaskPrDetails,
     handleArchiveTask,
+    handleExportTask,
     handleRerunSetup,
     handleRetryWorkflow,
     handleRetrySlackNotification,

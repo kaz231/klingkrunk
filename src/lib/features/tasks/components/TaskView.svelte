@@ -28,11 +28,13 @@
     isTaskSelected?: boolean;
     rerunningSetup?: boolean;
     archiving?: boolean;
+    exporting?: boolean;
     refreshingIssue?: boolean;
     prDetails?: PullRequestDetails | null;
     prLoading?: boolean;
     prError?: string | null;
     onArchive?: () => void;
+    onExport?: () => void;
     onOpenFolder?: (path: string) => void;
     onOpenProject?: (projectId: number) => void;
     onRefreshIssue?: () => void;
@@ -64,11 +66,13 @@
     isTaskSelected = false,
     rerunningSetup = false,
     archiving = false,
+    exporting = false,
     refreshingIssue = false,
     prDetails = null,
     prLoading = false,
     prError = null,
     onArchive,
+    onExport,
     onOpenFolder,
     onOpenProject,
     onRefreshIssue,
@@ -114,8 +118,10 @@
     {gitInfo}
     {now}
     {archiving}
+    {exporting}
     {refreshingIssue}
     {onArchive}
+    {onExport}
     {onOpenFolder}
     {onOpenProject}
     {onRefreshIssue}

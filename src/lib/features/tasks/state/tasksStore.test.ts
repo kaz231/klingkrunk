@@ -5,8 +5,10 @@ import type { Task, TaskStep } from "../types.js";
 
 const tasksApiMock = vi.hoisted(() => ({
   archiveTask: vi.fn(),
+  exportTaskExecution: vi.fn(),
   getPrPollStatus: vi.fn(),
   getTaskBlackboard: vi.fn(),
+  getTaskExportFilename: vi.fn(),
   getTaskPrDetails: vi.fn(),
   getTrackedPrStatuses: vi.fn(),
   listTasks: vi.fn(),
@@ -1910,6 +1912,113 @@ describe("tasksStore", () => {
     });
     flushSync();
     expect(Array.from(store.mergeReadyTaskIds)).toEqual([]);
+
+    store.dispose();
+  });
+
+  it("handleExportTask handles success, cancel, duplicate guard, and failure logging", async () => {
+    const activeTask = makeTask({ id: 1, pr_url: null });
+    const archivedTask = makeTask({
+      id: 2,
+      pr_url: null,
+      archived_at: "2026-11-29T00:00:00Z",
+    });
+    tasksApiMock.listTasks.mockResolvedValue([activeTask, archivedTask]);
+    tasksApiMock.listTaskSteps.mockResolvedValue([]);
+    tasksApiMock.listTaskTelemetry.mockResolvedValue([]);
+    tasksApiMock.getTaskBlackboard.mockResolvedValue(null);
+    tasksApiMock.getPrPollStatus.mockResolvedValue({
+      status: PR_POLL_STATUS.IDLE,
+      completed: 0,
+      total: 0,
+      lastPolledAtMs: null,
+      rateLimitedUntilMs: null,
+    });
+    tasksApiMock.getTrackedPrStatuses.mockResolvedValue([]);
+
+    const onToast = vi.fn();
+    const saveFileDialog = vi.fn();
+    const store = createTasksStore({ onToast, saveFileDialog });
+    store.init();
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(store.tasks).toHaveLength(2);
+    });
+
+    // 1) Success path (also verifies exportingTaskId busy state + duplicate call guard)
+    let resolveSave!: (value: string | null) => void;
+    saveFileDialog.mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    tasksApiMock.getTaskExportFilename.mockResolvedValueOnce(
+      "workflow_execution_feature_delivery_1.json",
+    );
+    tasksApiMock.exportTaskExecution.mockResolvedValueOnce(undefined);
+
+    const exportPromise = store.handleExportTask(activeTask);
+    await vi.waitFor(() => {
+      expect(store.exportingTaskId).toBe(1);
+    });
+    // Duplicate invocation while already exporting task 1 is ignored
+    await store.handleExportTask(activeTask);
+    expect(tasksApiMock.getTaskExportFilename).toHaveBeenCalledTimes(1);
+
+    resolveSave("/tmp/workflow_execution_feature_delivery_1.json");
+    await exportPromise;
+
+    expect(saveFileDialog).toHaveBeenCalledWith({
+      title: "Export Workflow Execution",
+      defaultPath: "workflow_execution_feature_delivery_1.json",
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    expect(tasksApiMock.exportTaskExecution).toHaveBeenCalledWith(
+      1,
+      "/tmp/workflow_execution_feature_delivery_1.json",
+    );
+    expect(onToast).toHaveBeenCalledWith(
+      "Workflow execution exported.",
+      "success",
+    );
+    expect(store.exportingTaskId).toBeNull();
+    expect(store.errorMsg).toBe("");
+
+    // 2) Cancel path (works on archived tasks too, does not write or set error)
+    tasksApiMock.getTaskExportFilename.mockResolvedValueOnce(
+      "workflow_execution_sf-1_2.json",
+    );
+    saveFileDialog.mockResolvedValueOnce(null);
+    await store.handleExportTask(archivedTask);
+    expect(tasksApiMock.exportTaskExecution).toHaveBeenCalledTimes(1);
+    expect(onToast).toHaveBeenCalledTimes(1);
+    expect(store.exportingTaskId).toBeNull();
+    expect(store.errorMsg).toBe("");
+
+    // 3) Error path sets errorMsg and logs failure
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    tasksApiMock.getTaskExportFilename.mockResolvedValueOnce(
+      "workflow_execution_feature_delivery_1.json",
+    );
+    saveFileDialog.mockResolvedValueOnce("/tmp/fail.json");
+    tasksApiMock.exportTaskExecution.mockRejectedValueOnce(
+      new Error("permission denied"),
+    );
+
+    await store.handleExportTask(activeTask);
+    expect(store.exportingTaskId).toBeNull();
+    expect(store.errorMsg).toContain("permission denied");
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Failed to export workflow execution",
+      expect.objectContaining({
+        task_id: 1,
+        origin_error: "permission denied",
+        stack_trace: expect.any(String),
+      }),
+    );
+    errorSpy.mockRestore();
 
     store.dispose();
   });

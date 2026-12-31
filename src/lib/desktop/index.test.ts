@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(),
+  save: vi.fn(),
 }));
 
 import * as desktopIndex from "./index.js";
@@ -55,6 +56,7 @@ describe("desktop/index.ts", () => {
     expect(typeof caps.fileManager.openDirectory).toBe("function");
     expect(typeof caps.fileManager.revealFile).toBe("function");
     expect(typeof caps.dialogs.openDirectory).toBe("function");
+    expect(typeof caps.dialogs.saveFile).toBe("function");
     expect(typeof caps.browser.openUrl).toBe("function");
   });
 });

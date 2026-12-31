@@ -74,6 +74,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(async () => null),
+  save: vi.fn(async () => null),
 }));
 
 import App from "./App.svelte";

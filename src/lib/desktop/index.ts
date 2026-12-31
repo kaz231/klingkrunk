@@ -49,5 +49,10 @@ export {
   isVscodeAvailable,
   openExternalUrl,
   openDirectoryDialog,
+  saveFileDialog,
 } from "./system.js";
-export type { OpenDirectoryDialogOptions } from "./system.js";
+export type {
+  DialogFilter,
+  OpenDirectoryDialogOptions,
+  SaveFileDialogOptions,
+} from "./system.js";

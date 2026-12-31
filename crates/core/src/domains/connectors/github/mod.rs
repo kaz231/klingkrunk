@@ -44,6 +44,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
 pub const PROVIDER_ID: &str = "github";
+pub(crate) const GITHUB_REST_LOG_LABEL: &str = "GitHub REST";
 pub const GITHUB_CREDENTIALS_EXPIRED_EVENT: &str = "github-mcp-credentials-expired";
 const CONNECTOR_STATUS_ERROR: &str = "error";
 pub const MCP_ENDPOINT: &str = "https://api.githubcopilot.com/mcp/";
