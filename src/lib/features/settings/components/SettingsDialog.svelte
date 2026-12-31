@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { UpdaterCapabilities } from "$lib/desktop/index.js";
   import type {
     ConnectorStatus,
     GithubAccountStatus,
@@ -36,6 +37,7 @@
     slackAccounts?: SlackAccountStatus[];
     llmModels?: LlmModelInfo[];
     llmDownload?: LlmDownloadProgressEvent | null;
+    updater?: UpdaterCapabilities | undefined;
     onConnectorChange?: ((status: ConnectorStatus) => void) | undefined;
     onGithubAccountsChange?: (() => Promise<unknown> | void) | undefined;
     onSlackAccountsChange?: (() => Promise<unknown> | void) | undefined;
@@ -51,6 +53,7 @@
     slackAccounts = [],
     llmModels = [],
     llmDownload = null,
+    updater = undefined,
     onConnectorChange = undefined,
     onGithubAccountsChange = undefined,
     onSlackAccountsChange = undefined,
@@ -182,7 +185,7 @@
           {:else if activeSection === SETTINGS_SECTION.OS}
             <OsSettingsTab {open} />
           {:else if activeSection === SETTINGS_SECTION.ABOUT}
-            <AboutSettingsTab {open} />
+            <AboutSettingsTab {open} {updater} />
           {/if}
         </div>
       </div>

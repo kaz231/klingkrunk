@@ -4,6 +4,7 @@ export type {
   DesktopCapabilities,
   DialogCapabilities,
   FileManagerCapabilities,
+  UpdaterCapabilities,
   VscodeCapabilities,
 } from "./capabilities.js";
 export { mountDesktopListeners } from "./listeners.js";
@@ -56,3 +57,9 @@ export type {
   OpenDirectoryDialogOptions,
   SaveFileDialogOptions,
 } from "./system.js";
+export {
+  checkForUpdate,
+  installUpdateAndRelaunch,
+  relaunchApp,
+} from "./updater.js";
+export type { AppUpdate, UpdateDownloadEvent } from "./updater.js";

@@ -214,6 +214,7 @@ function tauriMockInitScript(initialSeed) {
       nonDirPaths: Array.isArray(s.nonDirPaths) ? s.nonDirPaths : [],
       worktreeRoot: s.worktreeRoot ?? "/Users/dev/.sfapp/worktrees",
       appVersion: s.appVersion ?? "0.1.0",
+      availableUpdate: s.availableUpdate ? clone(s.availableUpdate) : null,
       dialogResult: s.dialogResult !== undefined ? s.dialogResult : null,
       vscodeAvailable: Boolean(s.vscodeAvailable),
       projectFilesByPath: s.projectFilesByPath ?? {},
@@ -726,6 +727,8 @@ function tauriMockInitScript(initialSeed) {
     return false;
   }
 
+  let updaterNextRid = 9000;
+
   const commandHandlers = {
     // --- Plugin: Event ---
     "plugin:event|listen": (args) => {
@@ -787,6 +790,43 @@ function tauriMockInitScript(initialSeed) {
 
     // --- A. Projects (12) ---
     "plugin:app|version": () => state.appVersion,
+
+    // --- Plugin: Updater & Process & Resources ---
+    "plugin:updater|check": () => {
+      if (!state.availableUpdate) {
+        return null;
+      }
+      return {
+        rid: ++updaterNextRid,
+        currentVersion: state.appVersion,
+        version: state.availableUpdate.version ?? "0.2.0",
+        date: state.availableUpdate.date ?? "2026-12-31T15:00:00Z",
+        body: state.availableUpdate.body ?? "Bug fixes and improvements.",
+        rawJson: state.availableUpdate.rawJson ?? {},
+      };
+    },
+    "plugin:updater|download_and_install": (args) => {
+      if (
+        typeof args?.onEvent === "string" &&
+        args.onEvent.startsWith("__CHANNEL__:")
+      ) {
+        const callbackId = Number(args.onEvent.slice("__CHANNEL__:".length));
+        if (Number.isFinite(callbackId)) {
+          runCallback(callbackId, {
+            event: "Started",
+            data: { contentLength: 1024 },
+          });
+          runCallback(callbackId, {
+            event: "Progress",
+            data: { chunkLength: 1024 },
+          });
+          runCallback(callbackId, { event: "Finished" });
+        }
+      }
+      return null;
+    },
+    "plugin:resources|close": () => null,
+    "plugin:process|restart": () => null,
 
     list_projects: () => sortByUpdatedDesc(state.projects),
 

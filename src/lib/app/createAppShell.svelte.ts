@@ -62,7 +62,9 @@ import {
 } from "$lib/shared/utils/issueHosting.js";
 import { TOAST_TYPE } from "$lib/ui";
 import type { ToastData, ToastType } from "$lib/ui/patterns/ToastBanner.svelte";
+import { logger } from "$lib/transport/index.js";
 import { createAppStores, type AppStores } from "./appStores.svelte.js";
+import { startStartupUpdateCheck } from "./appUpdater.js";
 
 const TOAST_KIND = Object.freeze({
   GITHUB_CREDENTIALS_EXPIRED: "github_credentials_expired",
@@ -687,10 +689,20 @@ export function createAppShell(): AppShell {
       openExternal: desktop.browser.openUrl,
     });
 
+    const startupUpdater = startStartupUpdateCheck({
+      checkForUpdate: () => desktop.updater.check(),
+      installAndRelaunch: (update) =>
+        desktop.updater.installAndRelaunch(update),
+      showToast,
+      logWarn: logger.warn,
+      logError: logger.error,
+    });
+
     return () => {
       if (e2eBridge && typeof e2eBridge === "object") {
         delete e2eBridge.navigate;
       }
+      startupUpdater.dispose();
       disposeDesktopListeners();
       disposeStores();
       router.destroy();

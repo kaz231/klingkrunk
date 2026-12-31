@@ -30,6 +30,14 @@ export class SettingsDialog {
       name: "About",
     });
     this.aboutAppVersion = this.root.getByTestId("about-app-version");
+    this.aboutUpdateStatus = this.root.getByTestId("about-update-status");
+    this.aboutUpdateError = this.root.getByTestId("about-update-error");
+    this.checkUpdatesButton = this.root.getByRole("button", {
+      name: "Check for updates",
+    });
+    this.installUpdateButton = this.root.getByRole("button", {
+      name: "Install update",
+    });
     this.closeButton = this.root.getByRole("button", {
       name: "Close settings",
     });
