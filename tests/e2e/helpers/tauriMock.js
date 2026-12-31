@@ -221,6 +221,7 @@ function tauriMockInitScript(initialSeed) {
       openedVscodeFiles: [],
       revealedFinderFiles: [],
       openedExternalUrls: [],
+      exportedTaskExecutions: {},
       nextIds: {
         project: maxId(projects, 0) + 1,
         workflow: maxId(workflows, 0) + 1,
@@ -768,6 +769,19 @@ function tauriMockInitScript(initialSeed) {
         return value[0] ?? null;
       }
       return value;
+    },
+
+    "plugin:dialog|save": () => {
+      const value = state.dialogResult ?? null;
+      if (typeof value === "string" && value.length > 0) {
+        return value;
+      }
+      if (Array.isArray(value)) {
+        return typeof value[0] === "string" && value[0].length > 0
+          ? value[0]
+          : null;
+      }
+      return null;
     },
 
     // --- A. Projects (12) ---
@@ -1862,6 +1876,65 @@ function tauriMockInitScript(initialSeed) {
         state.blackboardsByTask?.[String(taskId)] ??
         null
       );
+    },
+
+    get_task_export_filename: (args) => {
+      const taskId = args?.taskId;
+      const task = state.tasks.find((t) => t.id === taskId);
+      if (!task) {
+        throw new Error(`Task ${taskId} not found`);
+      }
+      const steps = state.stepsByTask[taskId] ?? [];
+      const graphStep = steps.find(
+        (s) =>
+          s.step_key === "workflow_graph" || s.step_type === "workflow_graph",
+      );
+      let workflowName = null;
+      if (graphStep?.config_json) {
+        try {
+          const parsed = JSON.parse(graphStep.config_json);
+          if (typeof parsed?.workflow_name === "string") {
+            workflowName = parsed.workflow_name.trim() || null;
+          }
+        } catch {
+          // Ignore malformed graph JSON
+        }
+      }
+      const sanitizeSegment = (raw) =>
+        String(raw ?? "")
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, "_")
+          .replace(/-+/g, "-")
+          .replace(/^[_-]+|[_-]+$/g, "");
+      const segment =
+        (workflowName ? sanitizeSegment(workflowName) : "") ||
+        sanitizeSegment(task.issue_key) ||
+        "unknown";
+      return `workflow_execution_${segment}_${task.id}.json`;
+    },
+
+    export_task_execution: (args) => {
+      const taskId = args?.taskId;
+      const outputPath = String(args?.outputPath ?? "").trim();
+      if (!outputPath) {
+        throw new Error("Export file path cannot be empty");
+      }
+      const task = state.tasks.find((t) => t.id === taskId);
+      if (!task) {
+        throw new Error(`Task ${taskId} not found`);
+      }
+      const steps = state.stepsByTask[taskId] ?? [];
+      const blackboard =
+        state.blackboardsByTask?.[taskId] ??
+        state.blackboardsByTask?.[String(taskId)] ??
+        null;
+      state.exportedTaskExecutions[outputPath] = {
+        schema_version: 1,
+        task_id: task.id,
+        node_count: steps.length,
+        has_blackboard: Boolean(blackboard),
+      };
+      return null;
     },
 
     rerun_task_setup: (args) => {

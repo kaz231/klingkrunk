@@ -1492,4 +1492,107 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
     // Step resets to pending/re-running after retry_task_workflow returns
     await expect(step1Card).toContainText("Pending");
   });
+
+  test("User can export active and archived workflow execution data from the three-dots menu", async ({
+    app,
+  }) => {
+    const taskWithWorkflow = createTask({
+      id: 1,
+      issue_key: "#123",
+      issue_summary: "Active export task",
+    });
+    const taskWithoutWorkflowName = createTask({
+      id: 2,
+      issue_key: "SF-202",
+      issue_summary: "Fallback export task",
+    });
+    const graphStep = {
+      id: 99,
+      task_id: 1,
+      step_key: "workflow_graph",
+      step_type: "workflow_graph",
+      title: "Workflow Graph",
+      status: "completed",
+      subtitle: null,
+      logs: "",
+      config_json: JSON.stringify({
+        workflow_name: "Feature Delivery",
+        graph: { nodes: [], edges: [], loop_groups: [] },
+        node_step_keys: {},
+        step_node_keys: {},
+      }),
+      started_at: "2026-11-28T10:00:00Z",
+      completed_at: "2026-11-28T10:00:01Z",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+
+    const seed = createPopulatedSeed({
+      tasks: [taskWithWorkflow, taskWithoutWorkflowName],
+      stepsByTask: {
+        1: [graphStep, ...createTaskSteps(1)],
+        2: createTaskSteps(2),
+      },
+      dialogResult: "/tmp/workflow_execution_feature_delivery_1.json",
+    });
+
+    await app.boot(seed);
+
+    // 1) Active task with workflow_name: triggers save dialog with workflow_name defaultPath and exports
+    await app.sidebar.selectTask("#123");
+    await app.taskHeader.exportTask();
+
+    await expect
+      .poll(async () => (await app.getCalls("export_task_execution")).length)
+      .toBe(1);
+
+    const saveCalls = await app.getCalls("plugin:dialog|save");
+    expect(saveCalls).toHaveLength(1);
+    expect(saveCalls[0].args.options).toEqual({
+      title: "Export Workflow Execution",
+      defaultPath: "workflow_execution_feature_delivery_1.json",
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    const exportCalls = await app.getCalls("export_task_execution");
+    expect(exportCalls[0].args).toEqual({
+      taskId: 1,
+      outputPath: "/tmp/workflow_execution_feature_delivery_1.json",
+    });
+    await expect(app.toast.root).toContainText("Workflow execution exported.");
+
+    // 2) Cancel save dialog: cleanly aborts without calling export_task_execution
+    await app.setDialogResult(null);
+    await app.taskHeader.exportTask();
+    await expect
+      .poll(async () => (await app.getCalls("plugin:dialog|save")).length)
+      .toBe(2);
+    expect(await app.getCalls("export_task_execution")).toHaveLength(1);
+
+    // 3) Archive task 2 (without workflow_name): Export stays available and falls back to sanitized issue_key
+    await app.sidebar.selectTask("SF-202");
+    await app.taskHeader.archiveTask();
+    await expect(app.taskHeader.archivedBadge).toBeVisible();
+    await app.setDialogResult("/tmp/workflow_execution_sf-202_2.json");
+    await app.taskHeader.exportTask();
+
+    await expect
+      .poll(async () => (await app.getCalls("export_task_execution")).length)
+      .toBe(2);
+    const allSaveCalls = await app.getCalls("plugin:dialog|save");
+    expect(allSaveCalls[2].args.options.defaultPath).toBe(
+      "workflow_execution_sf-202_2.json",
+    );
+
+    // 4) Export failure displays error banner in TaskView and logs failure
+    await app.failCommand("export_task_execution", "Disk full", { once: true });
+    await app.taskHeader.exportTask();
+    await expect(app.page.getByText("Disk full")).toBeVisible();
+    const logCalls = await app.getCalls("write_frontend_log");
+    expect(
+      logCalls.some(
+        (c) =>
+          c.args?.level === "error" &&
+          c.args?.message === "Failed to export workflow execution",
+      ),
+    ).toBe(true);
+  });
 });

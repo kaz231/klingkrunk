@@ -24,6 +24,12 @@ export class TaskHeaderComponent {
     });
     this.actionsMenuTrigger = this.root.getByTestId("task-actions-trigger");
     this.actionsMenu = this.root.getByTestId("task-actions-menu");
+    this.exportMenuItem = this.actionsMenu.getByRole("menuitem", {
+      name: "Export",
+    });
+    this.exportingMenuItem = this.actionsMenu.getByRole("menuitem", {
+      name: "Exporting...",
+    });
     this.archiveMenuItem = this.actionsMenu.getByRole("menuitem", {
       name: "Archive",
     });
@@ -62,6 +68,11 @@ export class TaskHeaderComponent {
   async archiveTask() {
     await this.openActionsMenu();
     await this.archiveMenuItem.click();
+  }
+
+  async exportTask() {
+    await this.openActionsMenu();
+    await this.exportMenuItem.click();
   }
 
   async deleteTask() {

@@ -117,15 +117,17 @@ describe("TaskView.svelte", () => {
     expect(tabs[1].initialCommand).toBe("claude --resume 'sess-123'");
   });
 
-  it("forwards onOpenProject from TaskView to TaskHeader", async () => {
+  it("forwards onOpenProject and onExport from TaskView to TaskHeader", async () => {
     const terminalsStore = createTerminalsStore();
     const onOpenProject = vi.fn();
+    const onExport = vi.fn();
 
     render(TaskView, {
       props: {
         task: sampleTask,
         steps: sampleSteps,
         onOpenProject,
+        onExport,
       },
       context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
     });
@@ -133,6 +135,10 @@ describe("TaskView.svelte", () => {
     await fireEvent.click(screen.getByRole("button", { name: "KlingKrunk" }));
     expect(onOpenProject).toHaveBeenCalledTimes(1);
     expect(onOpenProject).toHaveBeenCalledWith(sampleTask.project_id);
+
+    await fireEvent.click(screen.getByTestId("task-actions-trigger"));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Export" }));
+    expect(onExport).toHaveBeenCalledTimes(1);
   });
 
   it("resumes an Antigravity step session in an Antigravity Session terminal tab", async () => {

@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 /// Persisted workflow graph snapshot and node-to-step key mappings stored in `task_steps`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PersistedWorkflowGraph {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_name: Option<String>,
     pub graph: workflow_spec::WorkflowGraphInput,
     #[serde(default)]
     pub node_step_keys: HashMap<String, String>,
@@ -72,6 +74,12 @@ pub(crate) fn load_persisted_workflow_graph(
         .find(|s| s.step_key == STEP_WORKFLOW_GRAPH || s.step_type == STEP_TYPE_WORKFLOW_GRAPH)
         .and_then(|s| s.config_json.as_deref())
         .and_then(|raw| serde_json::from_str::<PersistedWorkflowGraph>(raw).ok())
+}
+
+/// Extracts the non-empty workflow name from a task's persisted workflow graph step, if present.
+pub fn extract_workflow_name(steps: &[tasks::TaskStep]) -> Option<String> {
+    let persisted = load_persisted_workflow_graph(steps)?;
+    crate::text::trim_non_empty(persisted.workflow_name.as_deref())
 }
 
 /// Finds the `create_pull_request` node and parent step key handling `event` in a task's persisted graph.
@@ -939,8 +947,21 @@ impl WorkflowRunner {
         worktree_path: String,
         graph: workflow_spec::WorkflowGraphInput,
     ) -> Result<Vec<tasks::TaskStep>, String> {
+        self.start_workflow_graph_with_name(task_id, worktree_path, graph, None)
+    }
+
+    /// Persists the workflow graph snapshot (including optional `workflow_name`) for `task_id`
+    /// and executes it asynchronously starting from the graph's `start` node.
+    pub fn start_workflow_graph_with_name(
+        &self,
+        task_id: i64,
+        worktree_path: String,
+        graph: workflow_spec::WorkflowGraphInput,
+        workflow_name: Option<String>,
+    ) -> Result<Vec<tasks::TaskStep>, String> {
         let normalized_graph = workflow_spec::validate_workflow_graph(&graph)?;
         let persisted = PersistedWorkflowGraph {
+            workflow_name: crate::text::trim_non_empty(workflow_name.as_deref()),
             graph: normalized_graph,
             node_step_keys: HashMap::new(),
             step_node_keys: HashMap::new(),
@@ -972,6 +993,7 @@ impl WorkflowRunner {
     ) -> Result<WorkflowGraphRunSummary, String> {
         let normalized_graph = workflow_spec::validate_workflow_graph(graph)?;
         let persisted = PersistedWorkflowGraph {
+            workflow_name: None,
             graph: normalized_graph,
             node_step_keys: HashMap::new(),
             step_node_keys: HashMap::new(),
@@ -2189,5 +2211,55 @@ mod tests {
                 "pr_title": "Add ready for review event (v2)"
             })
         );
+    }
+
+    #[test]
+    fn start_workflow_graph_with_name_persists_workflow_name_and_handles_legacy_json() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let work_dir = tmp.path().join("work");
+        fs::create_dir_all(&work_dir).unwrap();
+
+        let harness = build_test_runner_harness();
+        let task = {
+            let conn = harness.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, work_dir.to_str().unwrap())
+        };
+
+        let graph = WorkflowGraphInput {
+            nodes: vec![
+                WorkflowNodeInput::start("start"),
+                WorkflowNodeInput::script("echo_step", Some("Echo"), "echo hi"),
+                WorkflowNodeInput::end("end", None),
+            ],
+            edges: vec![
+                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "echo_step"),
+                WorkflowEdgeInput::new("echo_step", WorkflowNodeEvent::Completed, "end"),
+            ],
+            loop_groups: Vec::new(),
+        };
+
+        let steps = harness
+            .runner
+            .start_workflow_graph_with_name(
+                task.id,
+                work_dir.to_str().unwrap().to_string(),
+                graph.clone(),
+                Some("  Feature Delivery  ".to_string()),
+            )
+            .unwrap();
+        assert_eq!(
+            extract_workflow_name(&steps).as_deref(),
+            Some("Feature Delivery")
+        );
+
+        // Legacy persisted JSON without workflow_name deserializes cleanly to None.
+        let legacy_json = serde_json::json!({
+            "graph": graph,
+            "node_step_keys": {},
+            "step_node_keys": {}
+        })
+        .to_string();
+        let legacy_parsed: PersistedWorkflowGraph = serde_json::from_str(&legacy_json).unwrap();
+        assert_eq!(legacy_parsed.workflow_name, None);
     }
 }

@@ -743,10 +743,12 @@ pub fn start_workflow_graph(
     worktree_path: String,
     workflow: klingkrunk_core::domains::workflows::Workflow,
 ) -> Result<Vec<tasks::TaskStep>, String> {
-    build_tauri_workflow_runner(app).start_workflow_graph(
+    let workflow_name = klingkrunk_core::text::trim_non_empty(Some(workflow.name.as_str()));
+    build_tauri_workflow_runner(app).start_workflow_graph_with_name(
         task_id,
         worktree_path,
         workflow.to_graph_input(),
+        workflow_name,
     )
 }
 

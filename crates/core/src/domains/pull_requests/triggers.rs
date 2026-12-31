@@ -2163,6 +2163,7 @@ mod tests {
         };
 
         let persisted = PersistedWorkflowGraph {
+            workflow_name: None,
             graph,
             node_step_keys: HashMap::from([("open_pr".to_string(), "workflow_step_1".to_string())]),
             step_node_keys: HashMap::from([("workflow_step_1".to_string(), "open_pr".to_string())]),
