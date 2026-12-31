@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { open } from "@tauri-apps/plugin-dialog";
 import { transport } from "../transport/index.js";
 
@@ -8,6 +9,13 @@ export interface OpenDirectoryDialogOptions {
   directory?: boolean;
   recursive?: boolean;
   canCreateDirectories?: boolean;
+}
+
+/**
+ * Get the current application version string from the Tauri runtime.
+ */
+export function getAppVersion(): Promise<string> {
+  return getVersion();
 }
 
 /**

@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { invokeMock, openMock } = vi.hoisted(() => ({
+const { getVersionMock, invokeMock, openMock } = vi.hoisted(() => ({
+  getVersionMock: vi.fn(),
   invokeMock: vi.fn(),
   openMock: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/app", () => ({
+  getVersion: getVersionMock,
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -18,6 +23,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 }));
 
 import {
+  getAppVersion,
   isVscodeAvailable,
   openDirectoryDialog,
   openExternalUrl,
@@ -25,12 +31,22 @@ import {
 
 describe("desktop/system.ts", () => {
   beforeEach(() => {
+    getVersionMock.mockReset();
     invokeMock.mockReset();
     openMock.mockReset();
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("getAppVersion returns the Tauri app version and propagates errors", async () => {
+    getVersionMock.mockResolvedValueOnce("0.1.0");
+    await expect(getAppVersion()).resolves.toBe("0.1.0");
+    expect(getVersionMock).toHaveBeenCalledTimes(1);
+
+    getVersionMock.mockRejectedValueOnce(new Error("app version unavailable"));
+    await expect(getAppVersion()).rejects.toThrow("app version unavailable");
   });
 
   it("isVscodeAvailable invokes is_vscode_available", async () => {

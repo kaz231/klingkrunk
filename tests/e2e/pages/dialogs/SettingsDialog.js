@@ -25,6 +25,11 @@ export class SettingsDialog {
       level: 3,
       name: "OS",
     });
+    this.aboutHeading = this.root.getByRole("heading", {
+      level: 3,
+      name: "About",
+    });
+    this.aboutAppVersion = this.root.getByTestId("about-app-version");
     this.closeButton = this.root.getByRole("button", {
       name: "Close settings",
     });

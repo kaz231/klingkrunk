@@ -13,6 +13,7 @@
     CloseIcon,
     Dialog,
   } from "$lib/ui";
+  import AboutSettingsTab from "./AboutSettingsTab.svelte";
   import ConnectorsSettingsTab from "./ConnectorsSettingsTab.svelte";
   import LlmSettingsTab from "./LlmSettingsTab.svelte";
   import NotificationsSettingsTab from "./NotificationsSettingsTab.svelte";
@@ -24,6 +25,7 @@
     { id: SETTINGS_SECTION.NOTIFICATIONS, label: "Notifications" },
     { id: SETTINGS_SECTION.LLMS, label: "LLMs" },
     { id: SETTINGS_SECTION.OS, label: "OS" },
+    { id: SETTINGS_SECTION.ABOUT, label: "About" },
   ];
 
   interface Props {
@@ -127,6 +129,10 @@
                   <rect x="2" y="3" width="20" height="14" rx="2" />
                   <path d="M8 21h8" />
                   <path d="M12 17v4" />
+                {:else if section.id === SETTINGS_SECTION.ABOUT}
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M12 16v-4" />
+                  <path d="M12 8h.01" />
                 {:else}
                   <path d="M12 22v-5" />
                   <path d="M9 8V2" />
@@ -175,6 +181,8 @@
             <NotificationsSettingsTab {open} />
           {:else if activeSection === SETTINGS_SECTION.OS}
             <OsSettingsTab {open} />
+          {:else if activeSection === SETTINGS_SECTION.ABOUT}
+            <AboutSettingsTab {open} />
           {/if}
         </div>
       </div>

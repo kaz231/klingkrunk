@@ -45,6 +45,7 @@ export type {
   ShortcutService,
 } from "./shortcuts.js";
 export {
+  getAppVersion,
   isVscodeAvailable,
   openExternalUrl,
   openDirectoryDialog,

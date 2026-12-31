@@ -213,6 +213,7 @@ function tauriMockInitScript(initialSeed) {
       invalidPaths: Array.isArray(s.invalidPaths) ? s.invalidPaths : [],
       nonDirPaths: Array.isArray(s.nonDirPaths) ? s.nonDirPaths : [],
       worktreeRoot: s.worktreeRoot ?? "/Users/dev/.sfapp/worktrees",
+      appVersion: s.appVersion ?? "0.1.0",
       dialogResult: s.dialogResult !== undefined ? s.dialogResult : null,
       vscodeAvailable: Boolean(s.vscodeAvailable),
       projectFilesByPath: s.projectFilesByPath ?? {},
@@ -771,6 +772,8 @@ function tauriMockInitScript(initialSeed) {
     },
 
     // --- A. Projects (12) ---
+    "plugin:app|version": () => state.appVersion,
+
     list_projects: () => sortByUpdatedDesc(state.projects),
 
     add_project: (args) => {
