@@ -220,8 +220,6 @@ function setupDefaultInvoke({
         return [];
       case "list_slack_accounts":
         return [];
-      case "list_llm_models":
-        return [];
       case "get_pr_poll_status":
         return prPollStatus;
       case "get_tracked_pr_statuses":
@@ -735,8 +733,6 @@ describe("App.svelte performance & timer guards", () => {
         case "list_github_accounts":
           return [];
         case "list_slack_accounts":
-          return [];
-        case "list_llm_models":
           return [];
         case "get_pr_poll_status":
           return {

@@ -276,7 +276,7 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     await app.workflows.addStep("commit_push");
     await expect(
       app.workflows.drawer.getByLabel("AI Agent for Summary"),
-    ).toHaveValue("local");
+    ).toHaveValue("claude");
     await expect(
       app.workflows.drawer.getByText(/Preview: PROJ-123:/),
     ).toBeVisible();
@@ -1029,7 +1029,7 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
       .getByRole("button", { name: "Remove step", exact: true })
       .click();
 
-    // Create PR without repo templates defaults to custom template & main base branch
+    // Create PR without repo templates defaults to custom template & main base branch, and disables save when no agent is detected
     await app.workflows.addStep("create_pull_request");
     await expect(
       app.workflows.drawer.getByText("No PR template found in repository"),
@@ -1040,6 +1040,17 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await expect(app.workflows.drawer.getByLabel("Base Branch")).toHaveValue(
       "main",
     );
+    await expect(app.workflows.createWorkflowButton).toBeDisabled();
+
+    await app.workflows.drawer
+      .getByRole("button", { name: "Remove step", exact: true })
+      .click();
+
+    // Commit & Push with a static message works without any detected coding agent
+    await app.workflows.addStep("commit_push");
+    await app.workflows.drawer
+      .getByLabel("Commit Message Format")
+      .fill("chore: release {task.key}");
     await expect(app.workflows.createWorkflowButton).toBeEnabled();
   });
 
@@ -1512,6 +1523,7 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await app.boot(
       createEmptySeed({
         projects: [jiraProject],
+        codingAgents: createCodingAgents(),
         gitInfoByPath: {
           [jiraProject.path]: createGitInfo({ branch: "main" }),
         },

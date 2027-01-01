@@ -23,7 +23,6 @@ pub use codex::{
 pub const AGENT_ID_CLAUDE: &str = "claude";
 pub const AGENT_ID_ANTIGRAVITY: &str = "antigravity";
 pub const AGENT_ID_CODEX: &str = "codex";
-pub const AGENT_ID_LOCAL: &str = "local";
 
 pub const PERMISSION_MODE_DEFAULT: &str = "default";
 pub const PERMISSION_MODE_ACCEPT_EDITS: &str = "acceptEdits";
@@ -77,12 +76,36 @@ impl CodingAgentId {
 }
 
 pub fn format_agent_display_name(agent: &str) -> &str {
-    match agent.trim() {
-        AGENT_ID_LOCAL => "Local LLM",
-        other => CodingAgentId::parse(other)
-            .map(CodingAgentId::display_name)
-            .unwrap_or(other),
+    let trimmed = agent.trim();
+    CodingAgentId::parse(trimmed)
+        .map(CodingAgentId::display_name)
+        .unwrap_or(trimmed)
+}
+
+/// Strips a leading `<think>...</think>` reasoning block when `</think>` is present.
+pub fn strip_think_blocks(raw: &str) -> &str {
+    if let Some(end_idx) = raw.find("</think>") {
+        &raw[end_idx + "</think>".len()..]
+    } else {
+        raw
     }
+}
+
+/// Normalizes an AI-generated commit summary into a single clean line.
+pub fn sanitize_commit_summary(raw: &str) -> String {
+    let without_think = strip_think_blocks(raw);
+    let first_line = without_think
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```"))
+        .unwrap_or("");
+    let trimmed_quotes = first_line
+        .trim_matches(|c: char| c == '"' || c == '\'' || c == '`')
+        .trim();
+    trimmed_quotes
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -206,7 +229,6 @@ mod tests {
         );
         assert_eq!(CodingAgentId::parse("  CODEX "), Some(CodingAgentId::Codex));
         assert_eq!(CodingAgentId::parse("unknown"), None);
-        assert_eq!(format_agent_display_name(AGENT_ID_LOCAL), "Local LLM");
         assert_eq!(format_agent_display_name(AGENT_ID_CLAUDE), "Claude Code");
         assert_eq!(
             format_agent_display_name(AGENT_ID_ANTIGRAVITY),
@@ -277,5 +299,29 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn strip_think_blocks_removes_prefix_through_closing_tag() {
+        assert_eq!(strip_think_blocks("plain text"), "plain text");
+        assert_eq!(
+            strip_think_blocks("<think>reasoning</think>\nactual output"),
+            "\nactual output"
+        );
+    }
+
+    #[test]
+    fn sanitize_commit_summary_strips_think_fences_and_quotes() {
+        assert_eq!(
+            sanitize_commit_summary(
+                "<think>thinking</think>\n```\n\"feat: add commit & push step\"\n```"
+            ),
+            "feat: add commit & push step"
+        );
+        assert_eq!(
+            sanitize_commit_summary("  `fix: handle   empty diff`  \n\nextra line"),
+            "fix: handle empty diff"
+        );
+        assert_eq!(sanitize_commit_summary("   "), "");
     }
 }

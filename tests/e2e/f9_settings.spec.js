@@ -2,30 +2,14 @@ import {
   createAtlassianStatus,
   createEmptySeed,
   createGithubAccount,
-  createLlmModel,
-  createLlmUsageLog,
   createPopulatedSeed,
-  createWorkflow,
   expect,
   test,
 } from "./helpers/fixtures.js";
 
 test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
-  test("T1.1 Settings navigation, deep-link section opening, and Close/Escape reset", async ({
-    app,
-  }) => {
-    await app.boot(
-      createPopulatedSeed({
-        workflows: [
-          createWorkflow({
-            id: 1,
-            project_id: 1,
-            branch_template: "feat/{key}-{ai-title}",
-          }),
-        ],
-        llmModels: [createLlmModel({ status: "not_installed" })],
-      }),
-    );
+  test("T1.1 Settings navigation and Close/Escape reset", async ({ app }) => {
+    await app.boot(createPopulatedSeed());
 
     await app.sidebar.openSettings();
 
@@ -44,13 +28,6 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     );
     await expect(settings.notificationsHeading).toBeVisible();
 
-    await settings.openTab("LLMs");
-    await expect(settings.tabButton("LLMs")).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    await expect(settings.llmsHeading).toBeVisible();
-
     await settings.openTab("OS");
     await expect(settings.tabButton("OS")).toHaveAttribute(
       "aria-current",
@@ -65,23 +42,9 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     );
     await expect(settings.aboutHeading).toBeVisible();
 
-    await settings.close();
-    await expect(settings.root).toBeHidden();
-
-    // Deep-link via CreateTaskDialog -> Open LLMs
-    await app.sidebar.openNewTask();
-    await app.createTaskDialog.selectIssue("SF-101");
-    await app.createTaskDialog.next();
-    await app.createTaskDialog.openLlmsButton.click();
-
-    await expect(settings.root).toBeVisible();
-    await expect(settings.llmsHeading).toBeVisible();
-
-    // Close SettingsDialog via Escape, close underlying CreateTaskDialog, then reopen via Sidebar -> resets to Connectors
+    // Close SettingsDialog via Escape, then reopen via Sidebar -> resets to Connectors
     await app.page.keyboard.press("Escape");
     await expect(settings.root).toBeHidden();
-    await app.createTaskDialog.cancel();
-    await expect(app.createTaskDialog.root).toBeHidden();
 
     await app.sidebar.openSettings();
     await expect(settings.connectorsHeading).toBeVisible();
@@ -269,99 +232,6 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     await expect
       .poll(async () => (await app.getCalls("send_test_notification")).length)
       .toBe(1);
-  });
-
-  test("T1.6 Local LLM download lifecycle, usage profiler refresh, Clear, and Delete", async ({
-    app,
-  }) => {
-    const log1 = createLlmUsageLog({ id: 1 });
-    const log2 = createLlmUsageLog({
-      id: 2,
-      coldLoad: false,
-      modelLoadMs: 0,
-      inferenceMs: 95,
-      totalMs: 95,
-      promptTokens: 24,
-      completionTokens: 5,
-      outputText: "add-retry-backoff",
-    });
-    await app.boot(
-      createEmptySeed({
-        llmModels: [createLlmModel({ status: "not_installed" })],
-        llmUsageLogs: [log1],
-      }),
-    );
-
-    await app.sidebar.openSettings();
-    const settings = app.settingsDialog;
-    await settings.openTab("LLMs");
-
-    await expect(settings.root).toContainText("Not installed");
-    await expect(settings.root).toContainText("Size: 2.33 GB");
-    await expect(settings.root).toContainText("185ms");
-    await expect(settings.root).toContainText("605ms");
-    await expect(settings.root).toContainText("tokens: 38 in / 8 out");
-
-    await settings.downloadModelButton.click();
-    await expect
-      .poll(async () => (await app.getCalls("download_llm_model")).length)
-      .toBe(1);
-    await expect(settings.root).toContainText("Downloading");
-    await expect(settings.root).toContainText("0 MB / 2.33 GB");
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "downloading",
-      downloadedBytes: 1248640560,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(settings.root).toContainText("1.16 GB / 2.33 GB");
-    await expect(settings.root).toContainText("50%");
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "verifying",
-      downloadedBytes: 2497281120,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(settings.root).toContainText("Verifying SHA-256");
-    await expect(settings.root).toContainText("Verifying SHA-256 checksum...");
-    await expect(settings.cancelDownloadButton).toBeDisabled();
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "completed",
-      downloadedBytes: 2497281120,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(settings.root).toContainText("Installed");
-    await expect(app.toast.root).toContainText(
-      "Qwen3-4B-Instruct-2507 downloaded and verified.",
-    );
-
-    // Live llm-usage-recorded event refreshes profiler
-    await app.overrideCommand("list_llm_usage_logs", {
-      result: [log2, log1],
-    });
-    await app.emitEvent("llm-usage-recorded", null);
-    await expect(settings.root).toContainText("add-retry-backoff");
-    await expect(settings.root).toContainText("140ms");
-
-    // Clear usage logs
-    await settings.clearUsageLogsButton.click();
-    await expect(
-      settings.root.getByText("No local LLM runs recorded yet."),
-    ).toBeVisible();
-
-    // Delete installed model
-    await settings.deleteModelButton.click();
-    await expect(settings.root).toContainText("Not installed");
   });
 
   test("T1.7 OS tab defaults off, toggles idle system and display sleep, and persists", async ({
@@ -637,132 +507,6 @@ test.describe("Tier 2 — F9 Settings Dialog Boundary & Error Cases", () => {
     await atlassianCard.getByRole("button", { name: "Connect" }).click();
     await expect(atlassianCard).toContainText("OAuth callback timed out");
     await expect(atlassianCard).toContainText("Disconnected");
-  });
-
-  test("T2.4 LLM download failure, progress error toast, mid-download Cancel, and delete error", async ({
-    app,
-  }) => {
-    await app.boot(
-      createEmptySeed({
-        llmModels: [createLlmModel({ status: "not_installed" })],
-      }),
-      {
-        beforeGoto: () =>
-          app.failCommand("download_llm_model", "Insufficient disk space", {
-            once: true,
-          }),
-      },
-    );
-
-    await app.sidebar.openSettings();
-    const settings = app.settingsDialog;
-    await settings.openTab("LLMs");
-
-    // 1. download_llm_model rejects -> inline error banner
-    await settings.downloadModelButton.click();
-    await expect(settings.root).toContainText("Insufficient disk space");
-    await expect(settings.root).toContainText("Not installed");
-
-    // 2. Progress error event -> ToastBanner & reverts to Not installed
-    await settings.downloadModelButton.click();
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "error",
-      downloadedBytes: 0,
-      totalBytes: 2497281120,
-      error: "Checksum mismatch",
-    });
-    await expect(app.toast.root).toContainText("Checksum mismatch");
-    await expect(settings.root).toContainText("Not installed");
-
-    // 3. Cancel active download -> invokes cancel_llm_download & reverts cleanly
-    await settings.downloadModelButton.click();
-    await expect(settings.root).toContainText("Downloading");
-    await settings.cancelDownloadButton.click();
-    await expect
-      .poll(async () => (await app.getCalls("cancel_llm_download")).length)
-      .toBe(1);
-    await expect(settings.root).toContainText("Not installed");
-
-    // 4. Delete error on installed model
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "completed",
-      downloadedBytes: 2497281120,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(settings.root).toContainText("Installed");
-    await app.failCommand("delete_llm_model", "File busy", { once: true });
-    await settings.deleteModelButton.click();
-    await expect(settings.root).toContainText("File busy");
-    await expect(settings.root).toContainText("Installed");
-  });
-
-  test("T2.5 LLM Profiler all-error usage logs, promptChars fallback, and list/clear usage errors", async ({
-    app,
-    openAppPage,
-  }) => {
-    await app.boot(
-      createEmptySeed({
-        llmUsageLogs: [
-          createLlmUsageLog({
-            id: 1,
-            coldLoad: true,
-            inferenceMs: 999,
-            totalMs: 1200,
-            promptTokens: null,
-            completionTokens: null,
-            promptChars: 210,
-            outputText: null,
-            error: "Model OOM",
-          }),
-        ],
-      }),
-      {
-        beforeGoto: () =>
-          app.failCommand("clear_llm_usage_logs", "DB locked", {
-            once: true,
-          }),
-      },
-    );
-
-    await app.sidebar.openSettings();
-    const settings = app.settingsDialog;
-    await settings.openTab("LLMs");
-
-    await expect(settings.root).toContainText("Model OOM");
-    await expect(settings.root).toContainText("prompt: 210 chars");
-    await expect(
-      settings.avgInferenceStat.getByText("0ms", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      settings.avgTotalStat.getByText("0ms", { exact: true }),
-    ).toBeVisible();
-
-    // Clear fails -> shows DB locked and keeps logs
-    await settings.clearUsageLogsButton.click();
-    await expect(settings.root).toContainText("DB locked");
-    await expect(settings.root).toContainText("Model OOM");
-
-    // Sub-case B: list_llm_usage_logs failure degrades gracefully
-    const appB = await openAppPage();
-    await appB.boot(createEmptySeed(), {
-      beforeGoto: () =>
-        appB.failCommand("list_llm_usage_logs", "Usage query failed"),
-    });
-
-    await appB.sidebar.openSettings();
-    await appB.settingsDialog.openTab("LLMs");
-
-    await expect(
-      appB.settingsDialog.llmModelHeading("Qwen3-4B-Instruct-2507"),
-    ).toBeVisible();
-    await expect(
-      appB.settingsDialog.root.getByText("No local LLM runs recorded yet."),
-    ).toBeVisible();
   });
 
   test("T2.6 Notifications IPC failure rollback and send_test_notification error", async ({

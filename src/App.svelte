@@ -313,8 +313,6 @@
 
   <StatusFooter
     prPollStatus={tasksStore.prPollStatus}
-    llmDownload={connectorsStore.llmDownload}
-    onCancelDownload={connectorsStore.cancelBackgroundDownload}
     onRetryPrPoll={tasksStore.refreshTrackedPrs}
   />
 

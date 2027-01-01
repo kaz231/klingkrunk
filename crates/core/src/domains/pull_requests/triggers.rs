@@ -1601,7 +1601,7 @@ mod tests {
                 template_path: None,
                 custom_template: "Body".to_string(),
                 prompt: "Write PR".to_string(),
-                agent: "local".to_string(),
+                agent: "claude".to_string(),
                 model: None,
                 effort: None,
                 base_branch: Some("main".to_string()),
@@ -2125,7 +2125,7 @@ mod tests {
                     label: Some("Open PR".to_string()),
                     create_pr_config: Some(CreatePullRequestStepConfig {
                         base_branch: Some("develop".to_string()),
-                        agent: "local".to_string(),
+                        agent: "claude".to_string(),
                         ..Default::default()
                     }),
                     ..WorkflowNodeInput::default()
@@ -2192,7 +2192,7 @@ mod tests {
             "completed",
             None,
             "",
-            Some(r#"{"agent":"local","base_branch":"develop"}"#),
+            Some(r#"{"agent":"claude","base_branch":"develop"}"#),
             true,
             true,
         )

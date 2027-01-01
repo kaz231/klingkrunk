@@ -1,5 +1,4 @@
 import { logger, type LogContextInput } from "$lib/transport/index.js";
-import type { LlmModelInfo } from "$lib/features/connectors";
 import type {
   GithubWorkflowInfo,
   GoTechInfo,
@@ -19,7 +18,7 @@ import {
   CODEX_EFFORTS,
   CODEX_MODELS,
   CODEX_PERMISSION_MODES,
-  LOCAL_LLM_AGENT,
+  isSupportedCodingAgent,
   type DynamicModelsByAgent,
 } from "$lib/shared/utils/codingAgents.js";
 import type {
@@ -96,9 +95,7 @@ export const SAMPLE_ISSUE = {
   summary: "Add user login flow",
 };
 
-export const SAMPLE_AI_BRANCH_TITLE = "implement-user-login-flow";
 export const DEFAULT_BRANCH_TEMPLATE = "{key}-{title}";
-export const DEFAULT_LOCAL_MODEL_ID = "qwen3-4b-instruct-2507";
 
 export const DEFAULT_SCRIPT_RETRY_LIMIT = 3;
 export { DEFAULT_LOOP_ITERATION_LIMIT };
@@ -605,9 +602,8 @@ export function makeCommitPushStep(
   cfg: Partial<CommitPushStepConfig> | null = null,
   context: WorkflowStepContext = {},
 ): CommitPushStepDraft {
-  const defaultLocalModel =
-    context.llmModels?.[0]?.id ?? DEFAULT_LOCAL_MODEL_ID;
-  const agent = cfg?.agent ?? "local";
+  const defaultAgent = context.detectedAgents?.[0]?.id ?? "";
+  const agent = cfg?.agent ?? defaultAgent;
   return {
     localKey: context.localKey ?? allocLocalKey(),
     stepType: "commit_push",
@@ -616,7 +612,7 @@ export function makeCommitPushStep(
     messageTemplate: cfg?.message_template ?? "{task.key}: {ai_summary}",
     summaryPrompt: cfg?.summary_prompt ?? DEFAULT_COMMIT_SUMMARY_PROMPT,
     agent,
-    model: cfg?.model ?? (agent === "local" ? defaultLocalModel : ""),
+    model: cfg?.model ?? "",
     effort: cfg?.effort ?? "",
     slackNotification: null,
   };
@@ -635,9 +631,8 @@ export function makeCreatePrStep(
   cfg: Partial<CreatePullRequestStepConfig> | null = null,
   context: WorkflowStepContext = {},
 ): CreatePrStepDraft {
-  const defaultLocalModel =
-    context.llmModels?.[0]?.id ?? DEFAULT_LOCAL_MODEL_ID;
-  const agent = cfg?.agent ?? "local";
+  const defaultAgent = context.detectedAgents?.[0]?.id ?? "";
+  const agent = cfg?.agent ?? defaultAgent;
   const defaultTemplatePath =
     cfg !== null
       ? (cfg.template_path ?? "")
@@ -651,7 +646,7 @@ export function makeCreatePrStep(
     customTemplate: cfg?.custom_template ?? DEFAULT_CUSTOM_PR_TEMPLATE,
     prompt: cfg?.prompt ?? DEFAULT_PR_PROMPT,
     agent,
-    model: cfg?.model ?? (agent === "local" ? defaultLocalModel : ""),
+    model: cfg?.model ?? "",
     effort: cfg?.effort ?? "",
     baseBranch:
       cfg?.base_branch ?? defaultPrBaseBranch(context.remoteBranches ?? []),
@@ -665,9 +660,8 @@ export function makeUpdatePrDescriptionStep(
   cfg: Partial<UpdatePrDescriptionStepConfig> | null = null,
   context: WorkflowStepContext = {},
 ): UpdatePrDescriptionStepDraft {
-  const defaultLocalModel =
-    context.llmModels?.[0]?.id ?? DEFAULT_LOCAL_MODEL_ID;
-  const agent = cfg?.agent ?? LOCAL_LLM_AGENT;
+  const defaultAgent = context.detectedAgents?.[0]?.id ?? "";
+  const agent = cfg?.agent ?? defaultAgent;
   return {
     localKey: context.localKey ?? allocLocalKey(),
     stepType: WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
@@ -675,7 +669,7 @@ export function makeUpdatePrDescriptionStep(
     command: "",
     prompt: cfg?.prompt ?? DEFAULT_UPDATE_PR_DESCRIPTION_PROMPT,
     agent,
-    model: cfg?.model ?? (agent === LOCAL_LLM_AGENT ? defaultLocalModel : ""),
+    model: cfg?.model ?? "",
     effort: cfg?.effort ?? "",
     baseBranch: cfg?.base_branch ?? "",
     slackNotification: null,
@@ -1285,27 +1279,28 @@ function isStepValid(s: WorkflowStepAny): boolean {
   switch (s.stepType) {
     case "ai_agent":
       return (
-        String(s.agent ?? "").trim().length > 0 &&
+        isSupportedCodingAgent(s.agent) &&
         String(s.prompt ?? "").trim().length > 0
       );
     case "github_mcp":
       return String(s.tool ?? "").trim().length > 0;
     case "commit_push": {
       const msg = String(s.messageTemplate ?? "");
+      const agent = String(s.agent ?? "").trim();
+      if (agent.length > 0 && !isSupportedCodingAgent(agent)) return false;
       return (
         msg.trim().length > 0 &&
-        (!msg.includes("{ai_summary}") ||
-          String(s.agent ?? "").trim().length > 0)
+        (!msg.includes("{ai_summary}") || isSupportedCodingAgent(agent))
       );
     }
     case "create_pull_request":
       return (
-        String(s.agent ?? "").trim().length > 0 &&
+        isSupportedCodingAgent(s.agent) &&
         (String(s.templatePath ?? "").trim().length > 0 ||
           String(s.customTemplate ?? "").trim().length > 0)
       );
     case WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION:
-      return String(s.agent ?? "").trim().length > 0;
+      return isSupportedCodingAgent(s.agent);
     case WORKFLOW_STEP_TYPE.ISSUE_UPDATE:
       return validateIssueUpdate(s) === null;
     case WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION:
@@ -1470,7 +1465,7 @@ export function serializeStepDraftToNodeInput(
   }
 
   if (s.stepType === "commit_push") {
-    const agent = String(s.agent ?? "").trim() || "local";
+    const agent = String(s.agent ?? "").trim();
     return {
       ...base,
       node_type: WORKFLOW_GRAPH_NODE_TYPE.COMMIT_PUSH,
@@ -1485,7 +1480,7 @@ export function serializeStepDraftToNodeInput(
   }
 
   if (s.stepType === "create_pull_request") {
-    const agent = String(s.agent ?? "").trim() || "local";
+    const agent = String(s.agent ?? "").trim();
     return {
       ...base,
       node_type: WORKFLOW_GRAPH_NODE_TYPE.CREATE_PULL_REQUEST,
@@ -1503,7 +1498,7 @@ export function serializeStepDraftToNodeInput(
   }
 
   if (s.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION) {
-    const agent = String(s.agent ?? "").trim() || LOCAL_LLM_AGENT;
+    const agent = String(s.agent ?? "").trim();
     return {
       ...base,
       node_type: WORKFLOW_GRAPH_NODE_TYPE.UPDATE_PR_DESCRIPTION,
@@ -1721,11 +1716,7 @@ export function formatMakefileCommandPreview(
 export function formatSampleBranchPreview(
   branchTemplate: string | null | undefined,
 ): string {
-  return formatBranchFromTemplate(
-    branchTemplate,
-    SAMPLE_ISSUE,
-    SAMPLE_AI_BRANCH_TITLE,
-  );
+  return formatBranchFromTemplate(branchTemplate, SAMPLE_ISSUE);
 }
 
 export function formatCommitPreview(
@@ -1870,7 +1861,6 @@ export const EMPTY_PROJECT_CONTEXT: WorkflowProjectContext = {
 
 export function buildStepContext(
   detectedAgents: DetectedCodingAgent[],
-  llmModels: LlmModelInfo[],
   projectCtx: Partial<WorkflowProjectContext> | null | undefined,
   agentModels: DynamicModelsByAgent = {},
 ): WorkflowStepContext {
@@ -1878,7 +1868,6 @@ export function buildStepContext(
   const goTech = projectCtx?.techInfo?.go ?? null;
   return {
     detectedAgents,
-    llmModels,
     agentModels,
     prTemplates: projectCtx?.prTemplates ?? [],
     githubWorkflows: projectCtx?.githubWorkflows ?? [],
@@ -1993,19 +1982,16 @@ export function loadQuietly<T>(
 
 export interface GlobalWorkflowContextDeps {
   detectCodingAgents: () => Promise<DetectedCodingAgent[]>;
-  listLlmModels: () => Promise<LlmModelInfo[]>;
 }
 
 export function loadGlobalWorkflowContext({
   detectCodingAgents,
-  listLlmModels,
-}: GlobalWorkflowContextDeps): Promise<
-  [DetectedCodingAgent[], LlmModelInfo[]]
-> {
-  return Promise.all([
-    loadQuietly(detectCodingAgents(), [], "Failed to detect coding agents"),
-    loadQuietly(listLlmModels(), [], "Failed to list LLM models"),
-  ]);
+}: GlobalWorkflowContextDeps): Promise<DetectedCodingAgent[]> {
+  return loadQuietly(
+    detectCodingAgents(),
+    [],
+    "Failed to detect coding agents",
+  );
 }
 
 export interface ProjectWorkflowContextDeps {

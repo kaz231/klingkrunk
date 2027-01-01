@@ -13,38 +13,13 @@ use super::prompts::{
     build_update_pr_description_prompts, extract_json_object_from_ai_response,
     render_blackboard_placeholders, render_pr_placeholders, sanitize_pr_description_response,
 };
-use crate::domains::agents::{
-    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_CODEX, AGENT_ID_LOCAL,
-};
+use crate::domains::agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_CODEX};
 use crate::domains::git;
-use crate::domains::llm::{LLM_TASK_CREATE_PR, LLM_TASK_UPDATE_PR_DESCRIPTION};
 use crate::domains::workflows as workflow_spec;
 
-const MAX_LOCAL_LLM_PR_JSON_ATTEMPTS: usize = 2;
 const PR_FIELD_TITLE: &str = "title";
 const PR_FIELD_BODY: &str = "body";
 const PR_FIELD_SUMMARY: &str = "summary";
-
-fn pr_content_field_key(using_repo_template: bool) -> &'static str {
-    if using_repo_template {
-        PR_FIELD_BODY
-    } else {
-        PR_FIELD_SUMMARY
-    }
-}
-
-fn create_pr_json_schema(using_repo_template: bool) -> serde_json::Value {
-    let content_key = pr_content_field_key(using_repo_template);
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            PR_FIELD_TITLE: { "type": "string", "minLength": 1 },
-            content_key: { "type": "string", "minLength": 1 }
-        },
-        "required": [PR_FIELD_TITLE, content_key],
-        "additionalProperties": false
-    })
-}
 
 fn non_empty_string_field(parsed: &serde_json::Value, key: &str) -> Option<String> {
     parsed
@@ -92,31 +67,20 @@ fn run_oneshot_ai_prompt(
     step_key: &str,
     worktree_path: &str,
     step_label: &str,
-    local_task_type: &str,
     agent: &str,
     model: Option<&str>,
     effort: Option<&str>,
     system_prompt: &str,
     user_prompt: &str,
-    json_schema: Option<&serde_json::Value>,
     binary_override: Option<&std::path::Path>,
 ) -> Result<String, String> {
-    match agent {
-        AGENT_ID_LOCAL => match json_schema {
-            Some(schema) => runner.llm.generate_json_completion(
-                model,
-                local_task_type,
-                system_prompt,
-                user_prompt,
-                schema,
-            ),
-            None => runner.llm.generate_raw_completion(
-                model,
-                local_task_type,
-                system_prompt,
-                user_prompt,
-            ),
-        },
+    let trimmed_agent = agent.trim();
+    if trimmed_agent.is_empty() {
+        return Err(format!(
+            "{step_label} step has no coding agent configured. Select a supported coding agent in workflow settings."
+        ));
+    }
+    match trimmed_agent {
         AGENT_ID_CLAUDE => {
             let combined = format!("{system_prompt}\n\n{user_prompt}");
             run_claude_oneshot_prompt(
@@ -408,78 +372,43 @@ where
         )
     };
 
+    let display_agent = if cfg.agent.trim().is_empty() {
+        "unconfigured agent"
+    } else {
+        cfg.agent.trim()
+    };
     runner.emit_and_append_log(
         task_id,
         &item.step_key,
-        &format!(
-            "Generating PR title and description using {}...\n",
-            cfg.agent
-        ),
+        &format!("Generating PR title and description using {display_agent}...\n"),
     );
 
-    let pr_schema = create_pr_json_schema(using_repo_template);
-    let max_attempts = if cfg.agent == AGENT_ID_LOCAL {
-        MAX_LOCAL_LLM_PR_JSON_ATTEMPTS
-    } else {
-        1
+    let raw_ai = match run_oneshot_ai_prompt(
+        runner,
+        task_id,
+        &item.step_key,
+        worktree_path,
+        "Create Pull Request",
+        cfg.agent.as_str(),
+        cfg.model.as_deref(),
+        cfg.effort.as_deref(),
+        system_prompt,
+        &user_prompt,
+        binary_override,
+    ) {
+        Ok(text) => text,
+        Err(err) => return fail(&format!("Failed to generate PR content: {err}")),
     };
-    let mut active_user_prompt = user_prompt.clone();
-    let mut parsed_pr: Option<(String, String)> = None;
-    let mut last_parse_err = String::new();
 
-    for attempt in 1..=max_attempts {
-        let raw_ai = match run_oneshot_ai_prompt(
-            runner,
-            task_id,
-            &item.step_key,
-            worktree_path,
-            "Create Pull Request",
-            LLM_TASK_CREATE_PR,
-            cfg.agent.as_str(),
-            cfg.model.as_deref(),
-            cfg.effort.as_deref(),
-            system_prompt,
-            &active_user_prompt,
-            Some(&pr_schema),
-            binary_override,
-        ) {
-            Ok(text) => text,
-            Err(err) => return fail(&format!("Failed to generate PR content: {err}")),
-        };
-
-        match parse_create_pr_payload(
-            &raw_ai,
-            using_repo_template,
-            &cfg.custom_template,
-            &blackboard,
-            &scope,
-        ) {
-            Ok(pair) => {
-                parsed_pr = Some(pair);
-                break;
-            }
-            Err(err) => {
-                last_parse_err = err;
-                if attempt < max_attempts {
-                    let required_key = pr_content_field_key(using_repo_template);
-                    runner.emit_and_append_log(
-                        task_id,
-                        &item.step_key,
-                        &format!(
-                            "Local LLM returned invalid PR JSON on attempt {attempt}/{max_attempts} ({last_parse_err}); retrying...\n"
-                        ),
-                    );
-                    active_user_prompt = format!(
-                        "{user_prompt}\n\nIMPORTANT: Your previous response was invalid ({last_parse_err}). Respond ONLY with a single valid JSON object containing non-empty string keys \"{PR_FIELD_TITLE}\" and \"{required_key}\". Escape newlines inside strings as \\n and include no commentary or markdown fences."
-                    );
-                }
-            }
-        }
-    }
-
-    let (pr_title, pr_body) = match parsed_pr {
-        Some(pair) => pair,
-        None => return fail(&last_parse_err),
+    let (pr_title, pr_body) = match parse_create_pr_payload(
+        &raw_ai,
+        using_repo_template,
+        &cfg.custom_template,
+        &blackboard,
+        &scope,
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return fail(&err),
     };
 
     runner.emit_and_append_log(
@@ -675,10 +604,15 @@ fn run_update_pr_description_step_inner(
         &branch_diff,
     );
 
+    let display_agent = if cfg.agent.trim().is_empty() {
+        "unconfigured agent"
+    } else {
+        cfg.agent.trim()
+    };
     runner.emit_and_append_log(
         task_id,
         &item.step_key,
-        &format!("Generating updated PR description using {}...\n", cfg.agent),
+        &format!("Generating updated PR description using {display_agent}...\n"),
     );
     let raw_ai = match run_oneshot_ai_prompt(
         runner,
@@ -686,13 +620,11 @@ fn run_update_pr_description_step_inner(
         &item.step_key,
         worktree_path,
         "Update PR Description",
-        LLM_TASK_UPDATE_PR_DESCRIPTION,
         cfg.agent.as_str(),
         cfg.model.as_deref(),
         cfg.effort.as_deref(),
         system_prompt,
         &user_prompt,
-        None,
         binary_override,
     ) {
         Ok(text) => text,
@@ -786,7 +718,7 @@ mod tests {
     use super::super::engine::WorkflowExecutionStep;
     use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task_with_path};
     use super::{
-        AGENT_ID_ANTIGRAVITY, AGENT_ID_CODEX, AGENT_ID_LOCAL, run_create_pr_step_inner,
+        AGENT_ID_ANTIGRAVITY, AGENT_ID_CODEX, run_create_pr_step_inner,
         run_create_pr_step_with_repo_detector, run_update_pr_description_step_inner,
     };
     use crate::domains::git;
@@ -805,9 +737,46 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    fn write_mock_codex_oneshot_text(
+        dir: &Path,
+        name: &str,
+        agent_message_text: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script_path = dir.join(name);
+        let args_log = dir.join(format!("{name}.args.txt"));
+        let output_file = dir.join(format!("{name}.out.jsonl"));
+        let item_line = serde_json::to_string(&serde_json::json!({
+            "type": "item.completed",
+            "item": {
+                "id": "i1",
+                "type": "agent_message",
+                "text": agent_message_text,
+            }
+        }))
+        .unwrap();
+        let jsonl = format!(
+            "{{\"type\":\"thread.started\",\"thread_id\":\"thr-codex-pr\"}}\n{item_line}\n{{\"type\":\"turn.completed\"}}\n"
+        );
+        std::fs::write(&output_file, jsonl).unwrap();
+
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\ncat \"{}\"\n",
+            args_log.display(),
+            output_file.display(),
+        );
+        std::fs::write(&script_path, script).unwrap();
+        let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).unwrap();
+        (script_path, args_log)
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn create_pr_step_uses_llm_completer_updates_pr_url_triggers_refresh_and_emits_camel_case_event()
-     {
+    fn create_pr_step_updates_pr_url_triggers_refresh_and_emits_camel_case_event() {
         let payload = TaskPrUpdatedEvent {
             task_id: 9,
             pr_url: "https://github.com/acme/web/pull/1".to_string(),
@@ -868,7 +837,7 @@ mod tests {
             template_path: None,
             custom_template: "{title}\n\n{summary}".to_string(),
             prompt: "Summarize".to_string(),
-            agent: AGENT_ID_LOCAL.to_string(),
+            agent: AGENT_ID_CODEX.to_string(),
             model: None,
             effort: None,
             base_branch: Some("main".to_string()),
@@ -894,8 +863,13 @@ mod tests {
             failure_sub_workflow: Vec::new(),
         };
 
+        let (codex_bin, _) = write_mock_codex_oneshot_text(
+            tmp.path(),
+            "mock-codex-event.sh",
+            r#"{"title":"feat: PR title","summary":"PR summary"}"#,
+        );
         let mut imported_diff = None;
-        let ok = run_create_pr_step_with_repo_detector(
+        let ok = run_create_pr_step_inner(
             &h.runner,
             task_id,
             &item,
@@ -903,9 +877,9 @@ mod tests {
             &cfg,
             &mut imported_diff,
             |_| Some(("acme".to_string(), "web".to_string())),
+            Some(&codex_bin),
         );
         assert!(ok);
-        assert_eq!(h.llm.raw_calls.load(Ordering::SeqCst), 1);
         assert_eq!(h.pr_refresh.count.load(Ordering::SeqCst), 1);
 
         let pr_events = h.events.pr_updated.lock().unwrap();
@@ -975,57 +949,73 @@ mod tests {
             task.id
         };
 
-        let cfg = workflow_spec::CreatePullRequestStepConfig {
-            template_path: None,
-            custom_template: "{title}\n\n{summary}".to_string(),
-            prompt: "Summarize".to_string(),
-            agent: "unknown-agent".to_string(),
-            model: None,
-            effort: None,
-            base_branch: Some("main".to_string()),
-            draft: false,
-        };
-        let item = WorkflowExecutionStep {
-            step_key: "workflow_step_1".to_string(),
-            step_type: "create_pull_request".to_string(),
-            title: "Create PR".to_string(),
-            command: "create_pull_request".to_string(),
-            agent_config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: Some(cfg.clone()),
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            mergeability_check_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
-            failure_sub_workflow: Vec::new(),
-        };
+        for (agent, expected_err) in [
+            (
+                "",
+                "Create Pull Request step has no coding agent configured",
+            ),
+            (
+                "local",
+                "Unsupported AI agent for Create Pull Request: local",
+            ),
+            (
+                "unknown-agent",
+                "Unsupported AI agent for Create Pull Request: unknown-agent",
+            ),
+        ] {
+            let cfg = workflow_spec::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "{title}\n\n{summary}".to_string(),
+                prompt: "Summarize".to_string(),
+                agent: agent.to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+            };
+            let item = WorkflowExecutionStep {
+                step_key: "workflow_step_1".to_string(),
+                step_type: "create_pull_request".to_string(),
+                title: "Create PR".to_string(),
+                command: "create_pull_request".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: Some(cfg.clone()),
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                mergeability_check_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
+            };
 
-        let mut imported_diff = None;
-        let ok = run_create_pr_step_with_repo_detector(
-            &h.runner,
-            task_id,
-            &item,
-            work.to_str().unwrap(),
-            &cfg,
-            &mut imported_diff,
-            |_| Some(("acme".to_string(), "web".to_string())),
-        );
-        assert!(!ok);
+            let mut imported_diff = None;
+            let ok = run_create_pr_step_with_repo_detector(
+                &h.runner,
+                task_id,
+                &item,
+                work.to_str().unwrap(),
+                &cfg,
+                &mut imported_diff,
+                |_| Some(("acme".to_string(), "web".to_string())),
+            );
+            assert!(!ok);
 
-        let conn = h.conn.lock().unwrap();
-        let step = db::get_task_step(&conn, task_id, "workflow_step_1")
-            .unwrap()
-            .unwrap();
-        assert_eq!(step.status, "failed");
-        assert!(
-            step.logs
-                .contains("Unsupported AI agent for Create Pull Request: unknown-agent")
-        );
+            let conn = h.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, task_id, "workflow_step_1")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, "failed");
+            assert!(
+                step.logs.contains(expected_err),
+                "expected logs to contain '{expected_err}', got: {}",
+                step.logs
+            );
+        }
     }
 
     fn setup_create_pr_test_repo(
@@ -1086,7 +1076,7 @@ mod tests {
             template_path,
             custom_template: "# {title}\n\n{summary}".to_string(),
             prompt: "Summarize".to_string(),
-            agent: AGENT_ID_LOCAL.to_string(),
+            agent: AGENT_ID_CODEX.to_string(),
             model: None,
             effort: None,
             base_branch: Some("main".to_string()),
@@ -1114,91 +1104,26 @@ mod tests {
         (cfg, item)
     }
 
-    #[test]
-    fn create_pr_step_enforces_json_schema_and_recovers_on_retry_with_multiline_markdown() {
-        let h = build_test_runner_harness();
-        let (_tmp, work, task_id) = setup_create_pr_test_repo(&h);
-        let (cfg, item) = make_create_pr_step_config(None);
-
-        {
-            let mut queue = h.llm.raw_queue.lock().unwrap();
-            queue.push_back(Ok("Sure! Here is your PR summary:\n- Not JSON".to_string()));
-            queue.push_back(Ok(concat!(
-                "<think>formatting json</think>\n```json\n{\n",
-                "  \"title\": \"feat: support structured PR output\",\n",
-                "  \"summary\": \"## Summary\n- Enforced schema\n- Added retry\"\n",
-                "}\n```\nDone!"
-            )
-            .to_string()));
-        }
-
-        let mut imported_diff = None;
-        let ok = run_create_pr_step_with_repo_detector(
-            &h.runner,
-            task_id,
-            &item,
-            work.to_str().unwrap(),
-            &cfg,
-            &mut imported_diff,
-            |_| Some(("acme".to_string(), "web".to_string())),
-        );
-        assert!(ok);
-        assert_eq!(h.llm.raw_calls.load(Ordering::SeqCst), 2);
-
-        let recorded = h.llm.recorded_raw_requests.lock().unwrap();
-        assert_eq!(recorded.len(), 2);
-        let schema = recorded[0]
-            .2
-            .as_ref()
-            .expect("local LLM should receive JSON schema");
-        assert_eq!(schema["required"], serde_json::json!(["title", "summary"]));
-        assert_eq!(
-            schema["properties"]["title"],
-            serde_json::json!({ "type": "string", "minLength": 1 })
-        );
-        assert_eq!(
-            schema["properties"]["summary"],
-            serde_json::json!({ "type": "string", "minLength": 1 })
-        );
-        assert!(recorded[1].1.contains("IMPORTANT: Your previous response"));
-        drop(recorded);
-
-        let pr_calls = h.mcp.create_pr_calls.lock().unwrap();
-        assert_eq!(pr_calls.len(), 1);
-        assert_eq!(pr_calls[0].0, "feat: support structured PR output");
-        assert_eq!(
-            pr_calls[0].1,
-            "# feat: support structured PR output\n\n## Summary\n- Enforced schema\n- Added retry"
-        );
-        drop(pr_calls);
-
-        let conn = h.conn.lock().unwrap();
-        let step = db::get_task_step(&conn, task_id, "workflow_step_1")
-            .unwrap()
-            .unwrap();
-        assert_eq!(step.status, "completed");
-        assert!(
-            step.logs
-                .contains("Local LLM returned invalid PR JSON on attempt 1/2")
-        );
-    }
-
+    #[cfg(unix)]
     #[test]
     fn create_pr_step_extracts_multiline_markdown_from_body_and_repo_template() {
         let h = build_test_runner_harness();
-        let (_tmp, work, task_id) = setup_create_pr_test_repo(&h);
+        let (tmp, work, task_id) = setup_create_pr_test_repo(&h);
 
         // 1. Non-template mode accepts `body` fallback with multi-line Markdown.
         let (cfg, item) = make_create_pr_step_config(None);
-        *h.llm.raw_result.lock().unwrap() = Ok(concat!(
-            "{\n",
-            "  \"title\": \"fix: body fallback\",\n",
-            "  \"body\": \"## Context\nLine 1\n\n- Bullet 1\"\n",
-            "}"
-        )
-        .to_string());
+        let (codex_body_bin, _) = write_mock_codex_oneshot_text(
+            tmp.path(),
+            "mock-codex-body.sh",
+            concat!(
+                "{\n",
+                "  \"title\": \"fix: body fallback\",\n",
+                "  \"body\": \"## Context\nLine 1\n\n- Bullet 1\"\n",
+                "}"
+            ),
+        );
         let mut imported_diff = None;
-        assert!(run_create_pr_step_with_repo_detector(
+        assert!(run_create_pr_step_inner(
             &h.runner,
             task_id,
             &item,
@@ -1206,6 +1131,7 @@ mod tests {
             &cfg,
             &mut imported_diff,
             |_| Some(("acme".to_string(), "web".to_string())),
+            Some(&codex_body_bin),
         ));
         {
             let pr_calls = h.mcp.create_pr_calls.lock().unwrap();
@@ -1217,22 +1143,24 @@ mod tests {
             );
         }
 
-        // 2. Repo template mode uses `body` schema and extracts multi-line Markdown `body`.
+        // 2. Repo template mode extracts multi-line Markdown `body`.
         let template_rel = ".github/PULL_REQUEST_TEMPLATE.md";
         std::fs::create_dir_all(work.join(".github")).unwrap();
         std::fs::write(work.join(template_rel), "## What\n\n## Testing\n").unwrap();
         let (tmpl_cfg, tmpl_item) = make_create_pr_step_config(Some(template_rel.to_string()));
-        *h.llm.raw_result.lock().unwrap() = Ok(concat!(
-            "{\n",
-            "  \"title\": \"feat: template body\",\n",
-            "  \"body\": \"## What\nAdded parser\n\n## Testing\n- cargo test\"\n",
-            "}"
-        )
-        .to_string());
+        let (codex_tmpl_bin, _) = write_mock_codex_oneshot_text(
+            tmp.path(),
+            "mock-codex-tmpl.sh",
+            concat!(
+                "{\n",
+                "  \"title\": \"feat: template body\",\n",
+                "  \"body\": \"## What\nAdded parser\n\n## Testing\n- cargo test\"\n",
+                "}"
+            ),
+        );
         h.mcp.create_pr_calls.lock().unwrap().clear();
-        h.llm.recorded_raw_requests.lock().unwrap().clear();
 
-        assert!(run_create_pr_step_with_repo_detector(
+        assert!(run_create_pr_step_inner(
             &h.runner,
             task_id,
             &tmpl_item,
@@ -1240,19 +1168,8 @@ mod tests {
             &tmpl_cfg,
             &mut imported_diff,
             |_| Some(("acme".to_string(), "web".to_string())),
+            Some(&codex_tmpl_bin),
         ));
-        let recorded = h.llm.recorded_raw_requests.lock().unwrap();
-        let schema = recorded.last().unwrap().2.as_ref().unwrap();
-        assert_eq!(schema["required"], serde_json::json!(["title", "body"]));
-        assert_eq!(
-            schema["properties"]["title"],
-            serde_json::json!({ "type": "string", "minLength": 1 })
-        );
-        assert_eq!(
-            schema["properties"]["body"],
-            serde_json::json!({ "type": "string", "minLength": 1 })
-        );
-        drop(recorded);
 
         let pr_calls = h.mcp.create_pr_calls.lock().unwrap();
         assert_eq!(pr_calls.len(), 1);
@@ -1263,22 +1180,19 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn create_pr_step_logs_parse_error_length_and_response_when_local_llm_retry_fails() {
+    fn create_pr_step_logs_parse_error_length_and_response_when_json_invalid() {
         let h = build_test_runner_harness();
-        let (_tmp, work, task_id) = setup_create_pr_test_repo(&h);
+        let (tmp, work, task_id) = setup_create_pr_test_repo(&h);
         let (cfg, item) = make_create_pr_step_config(None);
 
-        let first_bad = r#"{"title":"incomplete""#;
-        let second_bad = r#"{"title": unquoted_value}"#;
-        {
-            let mut queue = h.llm.raw_queue.lock().unwrap();
-            queue.push_back(Ok(first_bad.to_string()));
-            queue.push_back(Ok(second_bad.to_string()));
-        }
+        let bad_json = r#"{"title": unquoted_value}"#;
+        let (codex_bad_bin, _) =
+            write_mock_codex_oneshot_text(tmp.path(), "mock-codex-bad.sh", bad_json);
 
         let mut imported_diff = None;
-        let ok = run_create_pr_step_with_repo_detector(
+        let ok = run_create_pr_step_inner(
             &h.runner,
             task_id,
             &item,
@@ -1286,9 +1200,9 @@ mod tests {
             &cfg,
             &mut imported_diff,
             |_| Some(("acme".to_string(), "web".to_string())),
+            Some(&codex_bad_bin),
         );
         assert!(!ok);
-        assert_eq!(h.llm.raw_calls.load(Ordering::SeqCst), 2);
         assert!(h.mcp.create_pr_calls.lock().unwrap().is_empty());
 
         let conn = h.conn.lock().unwrap();
@@ -1296,18 +1210,15 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(step.status, "failed");
-        assert!(
-            step.logs
-                .contains("Local LLM returned invalid PR JSON on attempt 1/2")
-        );
         assert!(step.logs.contains("expected value"));
         assert!(step.logs.contains(&format!(
             "response length: {} chars",
-            second_bad.chars().count()
+            bad_json.chars().count()
         )));
-        assert!(step.logs.contains(second_bad));
+        assert!(step.logs.contains(bad_json));
     }
 
+    #[cfg(unix)]
     #[test]
     fn update_pr_description_step_updates_pr_body_and_handles_all_error_paths() {
         use super::run_update_pr_description_step;
@@ -1346,7 +1257,7 @@ mod tests {
                 workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION,
                 "Update PR Description",
                 "in_progress",
-                Some("Update PR Description (Local LLM)"),
+                Some("Update PR Description (Codex)"),
                 "",
                 None,
                 true,
@@ -1368,7 +1279,7 @@ mod tests {
                 step_key: "review_1_step_2".to_string(),
                 step_type: workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
                 title: "Update PR Description".to_string(),
-                command: "Update PR Description (Local LLM)".to_string(),
+                command: "Update PR Description (Codex)".to_string(),
                 agent_config: None,
                 github_config: None,
                 commit_push_config: None,
@@ -1384,7 +1295,7 @@ mod tests {
                 failure_sub_workflow: Vec::new(),
             };
 
-        let cfg = make_cfg("local");
+        let cfg = make_cfg(AGENT_ID_CODEX);
         let item = make_item(&cfg);
 
         // 1. Missing linked PR fails clearly
@@ -1501,16 +1412,20 @@ mod tests {
                 head_ref: "feat/pr-update".to_string(),
                 state: "open".to_string(),
             });
-        *h.llm.raw_result.lock().unwrap() =
-            Ok("```markdown\n## Summary\nUpdated PR body with v2 fixes\n```".to_string());
+        let (codex_update_bin, _) = write_mock_codex_oneshot_text(
+            tmp.path(),
+            "mock-codex-update-err.sh",
+            "```markdown\n## Summary\nUpdated PR body with v2 fixes\n```",
+        );
         *h.mcp.update_pr_body_result.lock().unwrap() =
             Err("GitHub API update pull request failed (HTTP 500)".to_string());
-        assert!(!run_update_pr_description_step(
+        assert!(!run_update_pr_description_step_inner(
             &h.runner,
             task_id,
             &item,
             work.to_str().unwrap(),
-            &cfg
+            &cfg,
+            Some(&codex_update_bin),
         ));
         {
             let conn = h.conn.lock().unwrap();
@@ -1524,26 +1439,38 @@ mod tests {
             );
         }
 
-        // 5. Unsupported agent fails clearly
-        let bad_cfg = make_cfg("unknown-agent");
-        let bad_item = make_item(&bad_cfg);
-        assert!(!run_update_pr_description_step(
-            &h.runner,
-            task_id,
-            &bad_item,
-            work.to_str().unwrap(),
-            &bad_cfg
-        ));
-        {
-            let conn = h.conn.lock().unwrap();
-            let step = db::get_task_step(&conn, task_id, "review_1_step_2")
-                .unwrap()
-                .unwrap();
-            assert_eq!(step.status, "failed");
-            assert!(
-                step.logs
-                    .contains("Unsupported AI agent for Update PR Description: unknown-agent")
-            );
+        // 5. Missing or unsupported agent fails clearly
+        for (bad_agent, expected_err) in [
+            (
+                "",
+                "Update PR Description step has no coding agent configured",
+            ),
+            (
+                "local",
+                "Unsupported AI agent for Update PR Description: local",
+            ),
+            (
+                "unknown-agent",
+                "Unsupported AI agent for Update PR Description: unknown-agent",
+            ),
+        ] {
+            let bad_cfg = make_cfg(bad_agent);
+            let bad_item = make_item(&bad_cfg);
+            assert!(!run_update_pr_description_step(
+                &h.runner,
+                task_id,
+                &bad_item,
+                work.to_str().unwrap(),
+                &bad_cfg
+            ));
+            {
+                let conn = h.conn.lock().unwrap();
+                let step = db::get_task_step(&conn, task_id, "review_1_step_2")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(step.status, "failed");
+                assert!(step.logs.contains(expected_err));
+            }
         }
 
         // 6. Happy path updates PR body and logs progress & result
@@ -1552,12 +1479,13 @@ mod tests {
         h.mcp.update_pr_body_calls.lock().unwrap().clear();
         let prev_refresh = h.pr_refresh.count.load(Ordering::SeqCst);
 
-        assert!(run_update_pr_description_step(
+        assert!(run_update_pr_description_step_inner(
             &h.runner,
             task_id,
             &item,
             work.to_str().unwrap(),
-            &cfg
+            &cfg,
+            Some(&codex_update_bin),
         ));
         assert_eq!(h.pr_refresh.count.load(Ordering::SeqCst), prev_refresh + 1);
 
@@ -1592,7 +1520,7 @@ mod tests {
         );
         assert!(
             step.logs
-                .contains("Generating updated PR description using local")
+                .contains("Generating updated PR description using codex")
         );
         assert!(
             step.logs
@@ -1966,6 +1894,7 @@ printf '%s\n' '{{"type":"turn.completed"}}'
         assert_eq!(update_step.status, "completed");
     }
 
+    #[cfg(unix)]
     #[test]
     fn create_pr_step_uses_parent_subtask_branch_for_stacked_orchestrator_pr() {
         let tmp = crate::test_support::tempdir().unwrap();
@@ -2140,12 +2069,15 @@ printf '%s\n' '{{"type":"turn.completed"}}'
             task_b.id
         };
 
-        *h.llm.raw_result.lock().unwrap() =
-            Ok(r#"{"title":"feat: subtask b","summary":"Stacked PR"}"#.to_string());
+        let (codex_bin, _) = write_mock_codex_oneshot_text(
+            tmp.path(),
+            "mock-codex-stacked.sh",
+            r#"{"title":"feat: subtask b","summary":"Stacked PR"}"#,
+        );
 
         let (cfg, item) = make_create_pr_step_config(None);
         let mut diff_snapshot = None;
-        let ok = run_create_pr_step_with_repo_detector(
+        let ok = run_create_pr_step_inner(
             &h.runner,
             task_b_id,
             &item,
@@ -2153,6 +2085,7 @@ printf '%s\n' '{{"type":"turn.completed"}}'
             &cfg,
             &mut diff_snapshot,
             |_| Some(("acme".to_string(), "web".to_string())),
+            Some(&codex_bin),
         );
         assert!(ok);
 
@@ -2223,6 +2156,7 @@ printf '%s\n' '{{"type":"turn.completed"}}'
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn create_pr_step_uses_task_base_branch_with_origin_normalization_and_commit_log_and_falls_back_on_none()
      {
@@ -2337,11 +2271,17 @@ printf '%s\n' '{{"type":"turn.completed"}}'
             (task_with_base.id, task_without_base.id)
         };
 
+        let (codex_bin, args_log) = write_mock_codex_oneshot_text(
+            tmp.path(),
+            "mock-codex-base-branch.sh",
+            r#"{"title":"feat: PR title","summary":"PR summary"}"#,
+        );
+
         // 1. Task with `origin/release/v2` overrides cfg.base_branch = Some("main"),
         // normalizes to `release/v2`, and collects commits only since `release/v2`.
         let (cfg_with_main, item) = make_create_pr_step_config(None);
         let mut imported_diff = None;
-        let ok = run_create_pr_step_with_repo_detector(
+        let ok = run_create_pr_step_inner(
             &h.runner,
             task_with_base_id,
             &item,
@@ -2349,6 +2289,7 @@ printf '%s\n' '{{"type":"turn.completed"}}'
             &cfg_with_main,
             &mut imported_diff,
             |_| Some(("acme".to_string(), "web".to_string())),
+            Some(&codex_bin),
         );
         assert!(ok);
 
@@ -2358,22 +2299,20 @@ printf '%s\n' '{{"type":"turn.completed"}}'
             assert_eq!(pr_branch_calls[0].0, "feat/from-release");
             assert_eq!(pr_branch_calls[0].1, "release/v2");
 
-            let recorded = h.llm.recorded_raw_requests.lock().unwrap();
-            assert_eq!(recorded.len(), 1);
-            assert!(recorded[0].1.contains("Commits (release/v2..HEAD):"));
-            assert!(recorded[0].1.contains("feat: only on feature"));
-            assert!(!recorded[0].1.contains("release: base commit"));
+            let recorded = std::fs::read_to_string(&args_log).unwrap();
+            assert!(recorded.contains("Commits (release/v2..HEAD):"));
+            assert!(recorded.contains("feat: only on feature"));
+            assert!(!recorded.contains("release: base commit"));
         }
 
         // 2. Task with `base_branch: None` falls back to `cfg.base_branch`, then `"main"` when None.
         h.mcp.create_pr_branch_calls.lock().unwrap().clear();
-        h.llm.recorded_raw_requests.lock().unwrap().clear();
         let mut cfg_release_base = cfg_with_main.clone();
         cfg_release_base.base_branch = Some("origin/release/v2".to_string());
         let mut item_release_base = item.clone();
         item_release_base.create_pr_config = Some(cfg_release_base.clone());
 
-        let ok_cfg_fallback = run_create_pr_step_with_repo_detector(
+        let ok_cfg_fallback = run_create_pr_step_inner(
             &h.runner,
             task_without_base_id,
             &item_release_base,
@@ -2381,25 +2320,24 @@ printf '%s\n' '{{"type":"turn.completed"}}'
             &cfg_release_base,
             &mut imported_diff,
             |_| Some(("acme".to_string(), "web".to_string())),
+            Some(&codex_bin),
         );
         assert!(ok_cfg_fallback);
         {
             let pr_branch_calls = h.mcp.create_pr_branch_calls.lock().unwrap();
             assert_eq!(pr_branch_calls.len(), 1);
             assert_eq!(pr_branch_calls[0].1, "release/v2");
-            let recorded = h.llm.recorded_raw_requests.lock().unwrap();
-            assert_eq!(recorded.len(), 1);
-            assert!(recorded[0].1.contains("Commits (release/v2..HEAD):"));
+            let recorded = std::fs::read_to_string(&args_log).unwrap();
+            assert!(recorded.contains("Commits (release/v2..HEAD):"));
         }
 
         h.mcp.create_pr_branch_calls.lock().unwrap().clear();
-        h.llm.recorded_raw_requests.lock().unwrap().clear();
         let mut cfg_no_base = cfg_with_main.clone();
         cfg_no_base.base_branch = None;
         let mut item_no_base = item.clone();
         item_no_base.create_pr_config = Some(cfg_no_base.clone());
 
-        let ok_fallback = run_create_pr_step_with_repo_detector(
+        let ok_fallback = run_create_pr_step_inner(
             &h.runner,
             task_without_base_id,
             &item_no_base,
@@ -2407,16 +2345,16 @@ printf '%s\n' '{{"type":"turn.completed"}}'
             &cfg_no_base,
             &mut imported_diff,
             |_| Some(("acme".to_string(), "web".to_string())),
+            Some(&codex_bin),
         );
         assert!(ok_fallback);
 
         let pr_branch_calls = h.mcp.create_pr_branch_calls.lock().unwrap();
         assert_eq!(pr_branch_calls.len(), 1);
         assert_eq!(pr_branch_calls[0].1, "main");
-        let recorded = h.llm.recorded_raw_requests.lock().unwrap();
-        assert_eq!(recorded.len(), 1);
-        assert!(recorded[0].1.contains("Commits (main..HEAD):"));
-        assert!(recorded[0].1.contains("release: base commit"));
-        assert!(recorded[0].1.contains("feat: only on feature"));
+        let recorded = std::fs::read_to_string(&args_log).unwrap();
+        assert!(recorded.contains("Commits (main..HEAD):"));
+        assert!(recorded.contains("release: base commit"));
+        assert!(recorded.contains("feat: only on feature"));
     }
 }

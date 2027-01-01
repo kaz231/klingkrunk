@@ -54,11 +54,7 @@ fn build_workflow_graph() -> WorkflowGraphInput {
         },
         WorkflowNodeInput::script("lint", Some("Lint"), "pnpm run lint"),
         WorkflowNodeInput::script("typecheck", Some("Typecheck"), "pnpm run check"),
-        WorkflowNodeInput::script(
-            "cargo_test",
-            Some("Cargo test"),
-            "cargo test --no-default-features",
-        ),
+        WorkflowNodeInput::script("cargo_test", Some("Cargo test"), "cargo test --workspace"),
         WorkflowNodeInput::script("build", Some("Build"), "pnpm build"),
         WorkflowNodeInput::script("verify", Some("Verify"), "echo verified"),
         WorkflowNodeInput::script("cleanup", Some("Cleanup"), "echo done"),

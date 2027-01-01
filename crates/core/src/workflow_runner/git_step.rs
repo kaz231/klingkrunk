@@ -6,7 +6,7 @@ use super::prompts::{
     MAX_COMMIT_DIFF_CHARS, build_commit_summary_user_prompt, render_commit_message,
 };
 use crate::domains::agents::{
-    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_CODEX, AGENT_ID_LOCAL,
+    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_CODEX, sanitize_commit_summary,
 };
 use crate::domains::git;
 use crate::domains::workflows as workflow_spec;
@@ -65,7 +65,7 @@ pub(crate) fn ensure_ssh_agent_ready_for_remote(
 }
 
 fn sanitize_cli_commit_summary(cli_label: &str, stdout: &str) -> Result<String, String> {
-    let summary = crate::domains::llm::sanitize_commit_summary(stdout);
+    let summary = sanitize_commit_summary(stdout);
     if summary.is_empty() {
         return Err(format!("{cli_label} returned an empty commit summary"));
     }
@@ -256,28 +256,33 @@ fn run_commit_push_step_inner(
             &git_diff,
         );
 
+        let agent = cfg.agent.trim();
         runner.emit_and_append_log(
             task_id,
             &item.step_key,
-            &format!("Generating commit summary using {}...\n", cfg.agent),
+            &format!(
+                "Generating commit summary using {}...\n",
+                if agent.is_empty() {
+                    "unconfigured agent"
+                } else {
+                    agent
+                }
+            ),
         );
 
-        let summary_result = match cfg.agent.as_str() {
-            AGENT_ID_LOCAL => runner.llm.generate_commit_summary(
-                cfg.model.as_deref(),
-                "You generate concise single-line git commit summaries from git diffs and issue context. Output ONLY the commit summary line without quotes, markdown, or explanations.",
-                &user_prompt,
-            ),
-            AGENT_ID_CLAUDE => generate_commit_summary_with_claude(
-                runner,
-                task_id,
-                &item.step_key,
-                worktree_path,
-                cfg,
-                &user_prompt,
-            ),
-            AGENT_ID_ANTIGRAVITY => {
-                run_antigravity_oneshot_prompt(
+        let summary_result = if agent.is_empty() {
+            Err("Commit & Push step has no coding agent configured. Select a supported coding agent in workflow settings.".to_string())
+        } else {
+            match agent {
+                AGENT_ID_CLAUDE => generate_commit_summary_with_claude(
+                    runner,
+                    task_id,
+                    &item.step_key,
+                    worktree_path,
+                    cfg,
+                    &user_prompt,
+                ),
+                AGENT_ID_ANTIGRAVITY => run_antigravity_oneshot_prompt(
                     runner,
                     task_id,
                     &item.step_key,
@@ -285,18 +290,18 @@ fn run_commit_push_step_inner(
                     cfg.model.as_deref(),
                     &user_prompt,
                 )
-                .and_then(|stdout| sanitize_antigravity_commit_summary(&stdout))
+                .and_then(|stdout| sanitize_antigravity_commit_summary(&stdout)),
+                AGENT_ID_CODEX => generate_commit_summary_with_codex(
+                    runner,
+                    task_id,
+                    &item.step_key,
+                    worktree_path,
+                    cfg,
+                    &user_prompt,
+                    codex_binary,
+                ),
+                other => Err(format!("Unsupported AI agent for Commit & Push: {other}")),
             }
-            AGENT_ID_CODEX => generate_commit_summary_with_codex(
-                runner,
-                task_id,
-                &item.step_key,
-                worktree_path,
-                cfg,
-                &user_prompt,
-                codex_binary,
-            ),
-            other => Err(format!("Unsupported AI agent for Commit & Push: {other}")),
         };
 
         match summary_result {
@@ -421,12 +426,11 @@ mod tests {
         TestRunnerHarness, build_test_runner_harness, seed_setup_test_task_with_path,
     };
     use super::run_commit_push_step;
-    use crate::domains::agents::AGENT_ID_LOCAL;
+    use crate::domains::agents::AGENT_ID_CODEX;
     use crate::domains::git;
     use crate::domains::tasks as db;
     use crate::domains::workflows as workflow_spec;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::Ordering;
 
     fn run_git(dir: &Path, args: &[&str]) {
         let out = git::git_command(Some(dir)).args(args).output().unwrap();
@@ -490,8 +494,8 @@ mod tests {
         let cfg = workflow_spec::CommitPushStepConfig {
             message_template: "{task.key}: {ai_summary}".to_string(),
             summary_prompt: None,
-            agent: AGENT_ID_LOCAL.to_string(),
-            model: Some("qwen".to_string()),
+            agent: AGENT_ID_CODEX.to_string(),
+            model: Some("gpt-5-codex".to_string()),
             effort: None,
         };
         let item = WorkflowExecutionStep {
@@ -525,40 +529,35 @@ mod tests {
     }
 
     #[test]
-    fn commit_push_step_uses_llm_completer_commits_and_pushes_to_bare_remote() {
-        let fx = setup_commit_push_fixture(true);
-        // Create uncommitted change to trigger LLM summary + commit + push.
-        std::fs::write(fx.work.join("change.txt"), "hello\n").unwrap();
-        *fx.harness.llm.commit_result.lock().unwrap() = Ok("add change file".to_string());
+    fn commit_push_step_returns_clear_error_when_agent_missing_or_unsupported() {
+        for (agent, expected_msg) in [
+            ("", "Commit & Push step has no coding agent configured"),
+            ("local", "Unsupported AI agent for Commit & Push: local"),
+        ] {
+            let mut fx = setup_commit_push_fixture(true);
+            std::fs::write(fx.work.join("change.txt"), "hello\n").unwrap();
+            fx.cfg.agent = agent.to_string();
+            fx.item.commit_push_config = Some(fx.cfg.clone());
 
-        assert!(run_commit_push_step(
-            &fx.harness.runner,
-            fx.task_id,
-            &fx.item,
-            fx.work.to_str().unwrap(),
-            &fx.cfg
-        ));
-        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 1);
+            assert!(!run_commit_push_step(
+                &fx.harness.runner,
+                fx.task_id,
+                &fx.item,
+                fx.work.to_str().unwrap(),
+                &fx.cfg
+            ));
 
-        let conn = fx.harness.conn.lock().unwrap();
-        let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
-            .unwrap()
-            .unwrap();
-        assert_eq!(step.status, STEP_STATUS_COMPLETED);
-        drop(conn);
-
-        let log_out = git::git_command(Some(&fx.work))
-            .args(["log", "-1", "--pretty=%s"])
-            .output()
-            .unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&log_out.stdout).trim(),
-            "#101: add change file"
-        );
-        assert!(
-            git::is_branch_pushed_to_origin(fx.work.to_str().unwrap(), "main").unwrap(),
-            "branch should be pushed to bare file:// remote"
-        );
+            let conn = fx.harness.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, STEP_STATUS_FAILED);
+            assert!(
+                step.logs.contains(expected_msg),
+                "expected logs to contain '{expected_msg}', got: {}",
+                step.logs
+            );
+        }
     }
 
     #[test]
@@ -572,7 +571,6 @@ mod tests {
             fx.work.to_str().unwrap(),
             &fx.cfg
         ));
-        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 0);
 
         let conn = fx.harness.conn.lock().unwrap();
         let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")

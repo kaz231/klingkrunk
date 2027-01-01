@@ -89,11 +89,7 @@
       placeholder={"e.g. feat/{task.key}-{task.title}"}
       class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-sm text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     />
-    <PlaceholderWarning
-      value={branchTemplate}
-      tree={blackboardTree}
-      extraValidTokens={["ai-title"]}
-    />
+    <PlaceholderWarning value={branchTemplate} tree={blackboardTree} />
 
     <p class="mt-ui-1-5 text-caption text-text-muted">
       Preview for

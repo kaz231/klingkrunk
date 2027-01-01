@@ -4,7 +4,7 @@ use super::exit_envelope::{
     AgentTurnOutput, append_exit_envelope_instruction, run_agent_session_loop, stream_agent_command,
 };
 use crate::domains::agents::{
-    APPROVAL_AGENT_CODEX, CodexJsonlEvent, CodexReasoningEffort, CodexSandboxMode,
+    AGENT_ID_CODEX, APPROVAL_AGENT_CODEX, CodexJsonlEvent, CodexReasoningEffort, CodexSandboxMode,
     CodexStreamToolKind, CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS,
     PERMISSION_MODE_ACCEPT_EDITS_CLI, PERMISSION_MODE_BYPASS, PERMISSION_MODE_PLAN,
     PERMISSION_MODE_SKIP_PERMISSIONS_CLI, augmented_path_env, build_approval_env_vars,
@@ -293,9 +293,13 @@ pub(crate) fn run_codex_oneshot_prompt(
     effort: Option<&str>,
     prompt: &str,
 ) -> Result<String, String> {
-    let binary = resolve_codex_binary().ok_or_else(|| {
-        "Codex CLI (`codex`) was not found in PATH or standard install directories.".to_string()
-    })?;
+    let binary = runner
+        .hooks
+        .resolve_agent_binary(AGENT_ID_CODEX)
+        .or_else(resolve_codex_binary)
+        .ok_or_else(|| {
+            "Codex CLI (`codex`) was not found in PATH or standard install directories.".to_string()
+        })?;
     run_codex_oneshot_prompt_with_binary(
         runner,
         task_id,

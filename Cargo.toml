@@ -10,24 +10,6 @@ opt-level = 3
 panic = "abort"
 strip = true
 
-[profile.dev.package.mistralrs]
-opt-level = 3
-
-[profile.dev.package.mistralrs-core]
-opt-level = 3
-
-[profile.dev.package.mistralrs-quant]
-opt-level = 3
-
-[profile.dev.package.candle-core]
-opt-level = 3
-
-[profile.dev.package.candle-nn]
-opt-level = 3
-
-[profile.dev.package.tokenizers]
-opt-level = 3
-
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 await_holding_lock = "warn"

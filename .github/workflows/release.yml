@@ -260,13 +260,13 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run unit tests
-        run: cargo test --workspace --lib --no-default-features --locked
+        run: cargo test --workspace --lib --locked
 
       - name: Run integration tests
-        run: cargo test -p klingkrunk-app --no-default-features --locked --test db_integration --test git_worktree_integration --test mcp_and_poller_integration --test runtime_integration
+        run: cargo test -p klingkrunk-app --locked --test db_integration --test git_worktree_integration --test mcp_and_poller_integration --test runtime_integration
 
   rust-macos:
     name: Rust macOS (Clippy & macOS Adapter Tests)
@@ -301,10 +301,10 @@ jobs:
           workspaces: . -> target
 
       - name: Run Clippy (verifies macOS adapters and macos_notifications.m)
-        run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run macOS adapter tests
-        run: cargo test -p klingkrunk-app --lib --no-default-features --locked os::macos
+        run: cargo test -p klingkrunk-app --lib --locked os::macos
 
   release:
     name: Build macOS (Apple Silicon) & Publish Release

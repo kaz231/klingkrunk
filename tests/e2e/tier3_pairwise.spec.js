@@ -6,8 +6,6 @@ import {
   createGithubIssueDetail,
   createGitInfo,
   createJiraIssueDetail,
-  createLlmModel,
-  createLlmUsageLog,
   createPopulatedSeed,
   createPrDetails,
   createProject,
@@ -166,7 +164,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
 
     await app.workflows.nameInput.fill("CI & PR Pipeline");
     await app.workflows.defaultCheckbox.check();
-    await app.workflows.branchTemplateInput.fill("feat/{key}/{ai-title}");
+    await app.workflows.branchTemplateInput.fill("feat/{key}/{title}");
     await app.workflows.baseBranchSelect.selectOption("develop");
 
     // Step 1: js_install
@@ -224,7 +222,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
       projectId: 1,
       name: "CI & PR Pipeline",
       isDefault: true,
-      branchTemplate: "feat/{key}/{ai-title}",
+      branchTemplate: "feat/{key}/{title}",
       baseBranch: "develop",
     });
     const stepNodes = saveCalls[0].args.nodes.filter(
@@ -245,20 +243,13 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await expect(app.projects.heading).toBeVisible();
   });
 
-  test("Pair 3 (F3 + F4): Default workflow with {ai-title} template preselected in Create Task wizard and AI branch generation", async ({
+  test("Pair 3 (F3 + F4): Default workflow with {key}/{title} template preselected in Create Task wizard", async ({
     app,
   }) => {
     await app.boot(
       createPopulatedSeed({
         workflows: [],
-        llmModels: [createLlmModel({ status: "installed" })],
       }),
-      {
-        beforeGoto: () =>
-          app.overrideCommand("generate_branch_title", {
-            result: "oauth-query-fix",
-          }),
-      },
     );
 
     await app.sidebar.openProjects();
@@ -269,9 +260,9 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await expect(
       app.workflows.baseBranchSelect.locator("option[value='develop']"),
     ).toHaveCount(1);
-    await app.workflows.nameInput.fill("AI Branch Flow");
+    await app.workflows.nameInput.fill("Branch Flow");
     await app.workflows.defaultCheckbox.check();
-    await app.workflows.branchTemplateInput.fill("feat/{key}/{ai-title}");
+    await app.workflows.branchTemplateInput.fill("feat/{key}/{title}");
     await app.workflows.addStep("script");
     await app.workflows.drawer.getByLabel(/^Label/).fill("Run checks");
     await app.workflows.drawer.getByLabel("Command").fill("pnpm test");
@@ -285,30 +276,31 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await dialog.selectIssue("SF-101");
     await dialog.next();
 
-    // Step 2: verify default workflow, pipeline preview, AI branch title & sanitized worktree path
+    // Step 2: verify default workflow, pipeline preview, branch template & sanitized worktree path
     await expect(dialog.workflowStepHeading).toBeVisible();
     await expect(dialog.workflowSelect).toHaveValue("1");
     await expect(dialog.workflowSelect.locator("option[value='1']")).toHaveText(
-      "AI Branch Flow (Default)",
+      "Branch Flow (Default)",
     );
     await expect(dialog.root).toContainText("Worktree");
     await expect(dialog.root).toContainText("Run checks");
-    await expect(dialog.branchInput).toHaveValue("feat/SF-101/oauth-query-fix");
+    await expect(dialog.branchInput).toHaveValue(
+      "feat/SF-101/fix-authentication-redirect",
+    );
     await expect(dialog.root).toContainText(
-      "~/.sfapp/worktrees/klingkrunk/feat-SF-101-oauth-query-fix",
+      "~/.sfapp/worktrees/klingkrunk/feat-SF-101-fix-authentication-redirect",
     );
 
     await dialog.submit();
     await expect(dialog.root).toBeHidden();
 
-    expect(await app.getCalls("generate_branch_title")).toHaveLength(1);
     const createCalls = await app.getCalls("create_task");
     expect(createCalls).toHaveLength(1);
     expect(createCalls[0].args).toMatchObject({
       projectId: 1,
       workflowId: 1,
       issueKey: "SF-101",
-      worktreeName: "feat/SF-101/oauth-query-fix",
+      worktreeName: "feat/SF-101/fix-authentication-redirect",
     });
   });
 
@@ -351,8 +343,8 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
             template_path: "",
             custom_template: "",
             prompt: "Generate PR",
-            agent: "local",
-            model: "qwen3-4b-instruct-2507",
+            agent: "claude",
+            model: "sonnet",
             effort: null,
             base_branch: "main",
             draft: false,
@@ -880,7 +872,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await expect(app.timeline.emptyStateHeading).toBeVisible();
   });
 
-  test("Pair 9 (F9 + F1/F4/F8): Settings 3 tabs unlock GitHub Issues, Notifications toggle, LLM download + toast/footer & AI branch profiler", async ({
+  test("Pair 9 (F9 + F1/F4/F8): Settings tabs unlock GitHub Issues, Notifications toggle & task creation", async ({
     app,
   }) => {
     const project = createProject({ id: 1, issue_source: "github" });
@@ -893,15 +885,13 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
           createWorkflow({
             id: 1,
             project_id: 1,
-            branch_template: "feat/{key}-{ai-title}",
+            branch_template: "feat/{key}-{title}",
           }),
         ],
         githubIssues: [createGithubIssue({ number: 42 })],
         githubIssueDetails: {
           "acme/klingkrunk#42": createGithubIssueDetail({ number: 42 }),
         },
-        llmModels: [createLlmModel({ status: "not_installed" })],
-        llmUsageLogs: [],
         githubDeviceFlow: {
           interval: 1,
           status: "connected",
@@ -937,51 +927,6 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     expect(
       (await app.getCalls("set_pr_ready_notifications_enabled"))[0].args,
     ).toEqual({ enabled: false });
-
-    // LLMs tab -> Download + Footer + Toast (no clock advance after completed!)
-    await settings.openTab("LLMs");
-    await settings.downloadModelButton.click();
-    await expect
-      .poll(async () => (await app.getCalls("download_llm_model")).length)
-      .toBe(1);
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "downloading",
-      downloadedBytes: 1248640560,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(app.footer.root).toContainText(
-      "Downloading Qwen3-4B-Instruct-2507",
-    );
-    await expect(app.footer.root).toContainText("50%");
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "verifying",
-      downloadedBytes: 2497281120,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(app.footer.root).toContainText(
-      "Verifying Qwen3-4B-Instruct-2507...",
-    );
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "completed",
-      downloadedBytes: 2497281120,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(settings.root).toContainText("Installed");
-    await expect(app.toast.root).toContainText(
-      "Qwen3-4B-Instruct-2507 downloaded and verified.",
-    );
     await settings.close();
 
     // Standalone GitHub Issues unlocked -> search #42
@@ -990,34 +935,16 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await app.issues.searchGithub("#42");
     await expect(app.issues.githubResults).toContainText("#42");
 
-    // Create Task wizard -> uses project's GitHub issue source -> AI branch title
+    // Create Task wizard -> uses project's GitHub issue source -> branch template
     await app.sidebar.openNewTask();
     const createDialog = app.createTaskDialog;
     await createDialog.selectIssue("#42");
     await createDialog.next();
     await expect(createDialog.workflowSelect).toHaveValue("1");
-    await expect(
-      createDialog.root.getByText(/no local LLM is installed/),
-    ).toHaveCount(0);
     await expect(createDialog.branchInput).toHaveValue(
       "feat/gh-42-add-oauth-retry-backoff",
     );
     await createDialog.submit();
     await expect(createDialog.root).toBeHidden();
-
-    // Reopen Settings -> LLMs tab -> verify Profiler & Usage recorded run & live refresh
-    await app.sidebar.openSettings();
-    await settings.openTab("LLMs");
-    await expect(settings.root).toContainText("add-oauth-retry-backoff");
-
-    const extraRun = createLlmUsageLog({
-      id: 2,
-      outputText: "live-profiler-update",
-    });
-    await app.overrideCommand("list_llm_usage_logs", {
-      result: [extraRun],
-    });
-    await app.emitEvent("llm-usage-recorded", null);
-    await expect(settings.root).toContainText("live-profiler-update");
   });
 });

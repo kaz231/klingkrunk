@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import type { LlmModelInfo } from "$lib/features/connectors";
 import {
   WORKFLOW_GRAPH_NODE_TYPE,
   WORKFLOW_NODE_EVENT,
@@ -19,14 +18,12 @@ import {
   DEFAULT_BRANCH_TEMPLATE,
   DEFAULT_COMMIT_SUMMARY_PROMPT,
   DEFAULT_CUSTOM_PR_TEMPLATE,
-  DEFAULT_LOCAL_MODEL_ID,
   DEFAULT_PR_PROMPT,
   DEFAULT_SLACK_TEMPLATE,
   GITHUB_MCP_TOOLS,
   GITHUB_NATIVE_ISSUE_STATUSES,
   GITHUB_REVIEW_EVENTS,
   PERMISSION_MODES,
-  SAMPLE_AI_BRANCH_TITLE,
   SAMPLE_ISSUE,
   appendBranchPlaceholder,
   applyJsInstallCwdChange,
@@ -149,9 +146,7 @@ describe("stepSchema constants & event helpers", () => {
       key: "PROJ-123",
       summary: "Add user login flow",
     });
-    expect(SAMPLE_AI_BRANCH_TITLE).toBe("implement-user-login-flow");
     expect(DEFAULT_BRANCH_TEMPLATE).toBe("{key}-{title}");
-    expect(DEFAULT_LOCAL_MODEL_ID).toBe("qwen3-4b-instruct-2507");
     expect(CLAUDE_MODELS.map((m) => m.value)).toEqual([
       "",
       "sonnet",
@@ -323,7 +318,6 @@ describe("step factories & defaultPrBaseBranch", () => {
   it("initializes all step types from context and config", () => {
     const context: WorkflowStepContext = {
       detectedAgents: [{ id: "claude", name: "Claude Code" }],
-      llmModels: [{ id: "custom-gguf" } as LlmModelInfo],
       prTemplates: [{ name: "Default", relative_path: ".github/pr.md" }],
       remoteBranches: ["develop", "master"],
       primaryJsPm: "pnpm",
@@ -364,16 +358,28 @@ describe("step factories & defaultPrBaseBranch", () => {
     });
     expect(makeCommitPushStep("CP", null, context)).toMatchObject({
       stepType: "commit_push",
-      agent: "local",
-      model: "custom-gguf",
+      agent: "claude",
+      model: "",
     });
     expect(makeCreatePrStep("PR", null, context)).toMatchObject({
       stepType: "create_pull_request",
       templatePath: ".github/pr.md",
       baseBranch: "master",
-      agent: "local",
-      model: "custom-gguf",
+      agent: "claude",
+      model: "",
       draft: false,
+    });
+    expect(
+      makeCommitPushStep("CP", null, { detectedAgents: [] }),
+    ).toMatchObject({
+      stepType: "commit_push",
+      agent: "",
+      model: "",
+    });
+    expect(makeCreatePrStep("PR", null, { detectedAgents: [] })).toMatchObject({
+      stepType: "create_pull_request",
+      agent: "",
+      model: "",
     });
     expect(
       makeCreatePrStep("PR", { template_path: null }, context).templatePath,
@@ -1054,8 +1060,8 @@ describe("CWD helpers, previews, form state, and context loaders", () => {
     ).toBe(
       "PROJ-123 (proj-123): feat: add user login flow - Add user login flow",
     );
-    expect(formatSampleBranchPreview("{key}-{ai-title}")).toBe(
-      "PROJ-123-implement-user-login-flow",
+    expect(formatSampleBranchPreview("feat/{key}-{title}")).toBe(
+      "feat/PROJ-123-add-user-login-flow",
     );
   });
 
@@ -1097,9 +1103,8 @@ describe("CWD helpers, previews, form state, and context loaders", () => {
     const globalCtx = await loadGlobalWorkflowContext({
       detectCodingAgents: () =>
         Promise.resolve([{ id: "claude", name: "Claude Code" }]),
-      listLlmModels: () => Promise.reject(new Error("no llm")),
     });
-    expect(globalCtx).toEqual([[{ id: "claude", name: "Claude Code" }], []]);
+    expect(globalCtx).toEqual([{ id: "claude", name: "Claude Code" }]);
     const projCtx = await loadProjectWorkflowContext(
       { id: 1, path: "" },
       {
@@ -1113,7 +1118,7 @@ describe("CWD helpers, previews, form state, and context loaders", () => {
     warnSpy.mockRestore();
 
     expect(
-      buildStepContext([{ id: "claude", name: "Claude Code" }], [], {
+      buildStepContext([{ id: "claude", name: "Claude Code" }], {
         prTemplates: [],
         remoteBranches: ["main"],
       }),

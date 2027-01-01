@@ -50,21 +50,6 @@ import {
 
 const baseContext: WorkflowStepContext = {
   detectedAgents: [{ id: "claude", name: "Claude Code" }],
-  llmModels: [
-    {
-      id: "qwen3-4b-instruct-2507",
-      name: "Qwen 3",
-      description: "",
-      filename: "",
-      expectedSizeBytes: 0,
-      sha256: "",
-      status: "installed",
-      installedBytes: 0,
-      downloadedBytes: 0,
-      totalBytes: 0,
-      localPath: "",
-    },
-  ],
   prTemplates: [{ name: "Default", relative_path: ".github/PR.md" }],
   remoteBranches: ["main", "develop"],
 };

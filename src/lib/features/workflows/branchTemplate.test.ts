@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import {
   MAX_BRANCH_LENGTH,
   slugifyTitle,
-  templateUsesAiTitle,
   formatBranchFromTemplate,
 } from "./branchTemplate.js";
 
@@ -44,20 +43,6 @@ describe("slugifyTitle", () => {
     expect(slugifyTitle("hello world", 0)).toBe("");
     expect(slugifyTitle("hello world", -5)).toBe("");
     expect(slugifyTitle("hello world", Number.NaN)).toBe("");
-  });
-});
-
-describe("templateUsesAiTitle", () => {
-  it("detects exact {ai-title} placeholder", () => {
-    expect(templateUsesAiTitle("{ai-title}")).toBe(true);
-    expect(templateUsesAiTitle("feat/{key}-{ai-title}")).toBe(true);
-    expect(templateUsesAiTitle("{title}")).toBe(false);
-    expect(templateUsesAiTitle("{key}")).toBe(false);
-    expect(templateUsesAiTitle("{AI-TITLE}")).toBe(false);
-    expect(templateUsesAiTitle("{ai_title}")).toBe(false);
-    expect(templateUsesAiTitle("")).toBe(false);
-    expect(templateUsesAiTitle(null)).toBe(false);
-    expect(templateUsesAiTitle(undefined)).toBe(false);
   });
 });
 
@@ -119,22 +104,6 @@ describe("formatBranchFromTemplate", () => {
     expect(formatBranchFromTemplate("   \t\n", issue)).toBe("SF-1-init");
     expect(formatBranchFromTemplate(null, issue)).toBe("SF-1-init");
     expect(formatBranchFromTemplate(undefined, issue)).toBe("SF-1-init");
-  });
-
-  it("uses {ai-title} when valid and falls back to {title} on null, empty, whitespace, or punctuation-only", () => {
-    const issue = { key: "SF-2", summary: "Fallback Summary" };
-    expect(
-      formatBranchFromTemplate(
-        "feat/{key}-{ai-title}",
-        issue,
-        "Short AI Title",
-      ),
-    ).toBe("feat/SF-2-short-ai-title");
-    for (const badAi of [null, undefined, "", "   ", "???"]) {
-      expect(
-        formatBranchFromTemplate("feat/{key}-{ai-title}", issue, badAi),
-      ).toBe("feat/SF-2-fallback-summary");
-    }
   });
 
   it("cleans up dangling '-', '/', '.', and '//' when key or summary is empty", () => {
@@ -259,7 +228,7 @@ describe("formatBranchFromTemplate", () => {
         summary: "",
       }),
     ).toBe("feat/foo-lock/bar");
-    expect(formatBranchFromTemplate("[*_.LOCK{", null, "")).toBe("_-lock");
+    expect(formatBranchFromTemplate("[*_.LOCK{", null)).toBe("_-lock");
   });
 
   it("sanitizes C1 control characters (U+0080..U+009F) in slugs and branch names", () => {

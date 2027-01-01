@@ -11,6 +11,7 @@ use super::types::{
     VALID_ISSUE_UPDATE_CONDITIONS, WorkflowEdgeInput, WorkflowGraphInput, WorkflowLoopGroupInput,
     WorkflowNodeInput, WorkflowNodeType,
 };
+use crate::domains::agents::CodingAgentId;
 use crate::text::trim_non_empty;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -449,6 +450,16 @@ fn validate_script_node(
     Ok(out)
 }
 
+fn validate_supported_agent(agent: &str, node_desc: &str) -> Result<String, String> {
+    let parsed = CodingAgentId::parse(agent).ok_or_else(|| {
+        format!(
+            "{node_desc} uses unsupported agent '{}'. Select a supported coding agent (claude, antigravity, codex).",
+            agent.trim()
+        )
+    })?;
+    Ok(parsed.as_str().to_string())
+}
+
 fn validate_ai_agent_node(
     node: &WorkflowNodeInput,
     base: NodeBase,
@@ -463,15 +474,16 @@ fn validate_ai_agent_node(
         .config
         .as_ref()
         .ok_or_else(|| format!("AI Agent node {} configuration is missing", idx + 1))?;
-    let agent = cfg.agent.trim();
-    if agent.is_empty() {
+    let raw_agent = cfg.agent.trim();
+    if raw_agent.is_empty() {
         return Err(format!("AI Agent node {} must select an agent", idx + 1));
     }
+    let agent = validate_supported_agent(raw_agent, &format!("AI Agent node {}", idx + 1))?;
     if cfg.prompt.trim().is_empty() {
         return Err(format!("AI Agent node {} prompt cannot be empty", idx + 1));
     }
     let normalized_cfg = AiAgentConfig {
-        agent: agent.to_string(),
+        agent,
         model: trim_non_empty(cfg.model.as_deref()),
         effort: trim_non_empty(cfg.effort.as_deref()),
         permission_mode: if cfg.permission_mode.trim().is_empty() {
@@ -568,21 +580,22 @@ fn validate_commit_push_node(
             idx + 1
         ));
     }
-    let agent = cfg.agent.trim();
-    if message_template.contains("{ai_summary}") && agent.is_empty() {
+    let raw_agent = cfg.agent.trim();
+    if message_template.contains("{ai_summary}") && raw_agent.is_empty() {
         return Err(format!(
             "Commit & Push node {} must select an AI agent when using {{ai_summary}}",
             idx + 1
         ));
     }
+    let agent = if raw_agent.is_empty() {
+        String::new()
+    } else {
+        validate_supported_agent(raw_agent, &format!("Commit & Push node {}", idx + 1))?
+    };
     let normalized_cfg = CommitPushStepConfig {
         message_template: message_template.to_string(),
         summary_prompt: trim_non_empty(cfg.summary_prompt.as_deref()),
-        agent: if agent.is_empty() {
-            "local".to_string()
-        } else {
-            agent.to_string()
-        },
+        agent,
         model: trim_non_empty(cfg.model.as_deref()),
         effort: trim_non_empty(cfg.effort.as_deref()),
     };
@@ -608,13 +621,15 @@ fn validate_create_pr_node(
             idx + 1
         )
     })?;
-    let agent = cfg.agent.trim();
-    if agent.is_empty() {
+    let raw_agent = cfg.agent.trim();
+    if raw_agent.is_empty() {
         return Err(format!(
-            "Create Pull Request node {} must select an Agent or LLM",
+            "Create Pull Request node {} must select a coding agent",
             idx + 1
         ));
     }
+    let agent =
+        validate_supported_agent(raw_agent, &format!("Create Pull Request node {}", idx + 1))?;
     let template_path = trim_non_empty(cfg.template_path.as_deref());
     let custom_template = cfg.custom_template.trim().to_string();
     if template_path.is_none() && custom_template.is_empty() {
@@ -627,7 +642,7 @@ fn validate_create_pr_node(
         template_path,
         custom_template,
         prompt: cfg.prompt.trim().to_string(),
-        agent: agent.to_string(),
+        agent,
         model: trim_non_empty(cfg.model.as_deref()),
         effort: trim_non_empty(cfg.effort.as_deref()),
         base_branch: trim_non_empty(cfg.base_branch.as_deref()),
@@ -758,16 +773,20 @@ fn validate_update_pr_description_node(
             idx + 1
         )
     })?;
-    let agent = cfg.agent.trim();
-    if agent.is_empty() {
+    let raw_agent = cfg.agent.trim();
+    if raw_agent.is_empty() {
         return Err(format!(
-            "Update PR Description node {} must select an Agent or LLM",
+            "Update PR Description node {} must select a coding agent",
             idx + 1
         ));
     }
+    let agent = validate_supported_agent(
+        raw_agent,
+        &format!("Update PR Description node {}", idx + 1),
+    )?;
     let normalized_cfg = UpdatePrDescriptionStepConfig {
         prompt: cfg.prompt.trim().to_string(),
-        agent: agent.to_string(),
+        agent,
         model: trim_non_empty(cfg.model.as_deref()),
         effort: trim_non_empty(cfg.effort.as_deref()),
         base_branch: trim_non_empty(cfg.base_branch.as_deref()),
@@ -2239,5 +2258,111 @@ mod tests {
         );
         assert!(parse_script_retry_limit(Some(&serde_json::json!(-1)), "Script node 1").is_err());
         assert!(parse_script_retry_limit(Some(&serde_json::json!("3")), "Script node 1").is_err());
+    }
+
+    #[test]
+    fn validate_workflow_graph_rejects_local_and_unsupported_agents_while_allowing_empty_static_commit_push()
+     {
+        let graph_with = |node: WorkflowNodeInput| WorkflowGraphInput {
+            nodes: vec![
+                WorkflowNodeInput::start("start"),
+                node,
+                WorkflowNodeInput::end("end", None),
+            ],
+            edges: vec![
+                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "step"),
+                WorkflowEdgeInput::new("step", WorkflowNodeEvent::Completed, "end"),
+            ],
+            loop_groups: Vec::new(),
+        };
+
+        // commit_push without {ai_summary} allows empty agent
+        let static_cp = WorkflowNodeInput {
+            node_key: "step".to_string(),
+            node_type: STEP_TYPE_COMMIT_PUSH.to_string(),
+            commit_push_config: Some(CommitPushStepConfig {
+                message_template: "{key}: static message".to_string(),
+                summary_prompt: None,
+                agent: "".to_string(),
+                model: None,
+                effort: None,
+            }),
+            ..WorkflowNodeInput::default()
+        };
+        let normalized = validate_workflow_graph(&graph_with(static_cp)).unwrap();
+        assert_eq!(
+            normalized.nodes[1]
+                .commit_push_config
+                .as_ref()
+                .unwrap()
+                .agent,
+            ""
+        );
+
+        // commit_push with agent: "local" or unsupported agent is rejected even without {ai_summary}
+        for bad_agent in ["local", "unknown-llm"] {
+            let cp = WorkflowNodeInput {
+                node_key: "step".to_string(),
+                node_type: STEP_TYPE_COMMIT_PUSH.to_string(),
+                commit_push_config: Some(CommitPushStepConfig {
+                    message_template: "{key}: static message".to_string(),
+                    summary_prompt: None,
+                    agent: bad_agent.to_string(),
+                    model: None,
+                    effort: None,
+                }),
+                ..WorkflowNodeInput::default()
+            };
+            assert!(
+                validate_workflow_graph(&graph_with(cp))
+                    .unwrap_err()
+                    .contains("unsupported agent")
+            );
+        }
+
+        // create_pull_request, update_pr_description, and ai_agent reject "local", "", and unsupported agents
+        for bad_agent in ["local", "unsupported"] {
+            let pr = WorkflowNodeInput {
+                node_key: "step".to_string(),
+                node_type: STEP_TYPE_CREATE_PULL_REQUEST.to_string(),
+                create_pr_config: Some(CreatePullRequestStepConfig {
+                    custom_template: "## Summary".to_string(),
+                    agent: bad_agent.to_string(),
+                    ..Default::default()
+                }),
+                ..WorkflowNodeInput::default()
+            };
+            assert!(validate_workflow_graph(&graph_with(pr)).is_err());
+
+            let upd = WorkflowNodeInput {
+                node_key: "step".to_string(),
+                node_type: STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
+                update_pr_description_config: Some(UpdatePrDescriptionStepConfig {
+                    prompt: "Update".to_string(),
+                    agent: bad_agent.to_string(),
+                    model: None,
+                    effort: None,
+                    base_branch: None,
+                }),
+                ..WorkflowNodeInput::default()
+            };
+            assert!(validate_workflow_graph(&graph_with(upd)).is_err());
+
+            let ai = WorkflowNodeInput {
+                node_key: "step".to_string(),
+                node_type: STEP_TYPE_AI_AGENT.to_string(),
+                config: Some(AiAgentConfig {
+                    agent: bad_agent.to_string(),
+                    model: None,
+                    effort: None,
+                    permission_mode: "default".to_string(),
+                    sandbox: false,
+                    interactive: false,
+                    prompt: "Run".to_string(),
+                }),
+                ..WorkflowNodeInput::default()
+            };
+            assert!(validate_workflow_graph(&graph_with(ai)).is_err());
+        }
     }
 }

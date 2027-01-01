@@ -891,7 +891,7 @@ mod tests {
             node_key: "pr".to_string(),
             node_type: STEP_TYPE_CREATE_PULL_REQUEST.to_string(),
             create_pr_config: Some(CreatePullRequestStepConfig {
-                agent: "local".to_string(),
+                agent: "claude".to_string(),
                 template_path: Some("../../etc/passwd".to_string()),
                 ..CreatePullRequestStepConfig::default()
             }),

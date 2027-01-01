@@ -1,5 +1,4 @@
 <script lang="ts">
-  import type { LlmModelInfo } from "$lib/features/connectors";
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import {
     agentSupportsEffort,
@@ -7,13 +6,11 @@
     formatAgentLabel,
     getEffortOptionsForAgent,
     isCodingAgentWithModels,
-    LOCAL_LLM_AGENT,
     type DynamicModelsByAgent,
   } from "$lib/shared/utils/codingAgents.js";
   import type { BlackboardTreeNode } from "../blackboardContext.js";
   import {
     DEFAULT_COMMIT_SUMMARY_PROMPT,
-    DEFAULT_LOCAL_MODEL_ID,
     formatCommitPreview,
   } from "../stepSchema.js";
   import type { CommitPushStepDraft, DetectedCodingAgent } from "../types.js";
@@ -25,7 +22,6 @@
     blackboardTree?: BlackboardTreeNode[];
     projectId?: number | null;
     detectedAgents?: DetectedCodingAgent[];
-    llmModels?: LlmModelInfo[];
     agentModels?: DynamicModelsByAgent;
     onUpdate: (patch: Partial<CommitPushStepDraft>) => void;
   }
@@ -35,16 +31,12 @@
     blackboardTree = [],
     projectId = null,
     detectedAgents = [],
-    llmModels = [],
     agentModels = {},
     onUpdate,
   }: Props = $props();
 
   let usesAiSummary = $derived(
     (step.messageTemplate ?? "").includes("{ai_summary}"),
-  );
-  let selectedLocalModel = $derived(
-    llmModels.find((m) => m.id === (step.model || llmModels[0]?.id)),
   );
   let showCodingAgentModels = $derived(isCodingAgentWithModels(step.agent));
   let showEffort = $derived(agentSupportsEffort(step.agent));
@@ -54,15 +46,7 @@
   let effortOptions = $derived(getEffortOptionsForAgent(step.agent));
 
   function handleAgentChange(agent: string) {
-    if (agent === LOCAL_LLM_AGENT) {
-      onUpdate({
-        agent,
-        model: llmModels[0]?.id ?? DEFAULT_LOCAL_MODEL_ID,
-        effort: "",
-      });
-    } else {
-      onUpdate({ agent, model: "", effort: "" });
-    }
+    onUpdate({ agent, model: "", effort: "" });
   }
 </script>
 
@@ -97,11 +81,13 @@
       onchange={(e) => handleAgentChange(e.currentTarget.value)}
       class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     >
-      <option value={LOCAL_LLM_AGENT}>Local LLM</option>
+      <option value="">
+        {usesAiSummary ? "Select an agent..." : "None (static message only)"}
+      </option>
       {#each detectedAgents as ag (ag.id)}
         <option value={ag.id}>{ag.name}</option>
       {/each}
-      {#if step.agent && step.agent !== LOCAL_LLM_AGENT && !detectedAgents.some((a) => a.id === step.agent)}
+      {#if step.agent && !detectedAgents.some((a) => a.id === step.agent)}
         <option value={step.agent}>
           {formatAgentLabel(step.agent)} (not detected)
         </option>
@@ -151,37 +137,7 @@
 </div>
 
 {#if usesAiSummary}
-  {#if step.agent === LOCAL_LLM_AGENT}
-    <div class="grid gap-ui-3 sm:grid-cols-2">
-      <div>
-        <label
-          for="wf-cp-local-model-{step.localKey}"
-          class="block text-ui-xs font-medium text-text-secondary"
-        >
-          Local Model
-        </label>
-        <select
-          id="wf-cp-local-model-{step.localKey}"
-          value={step.model}
-          onchange={(e) => onUpdate({ model: e.currentTarget.value })}
-          class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
-        >
-          {#each llmModels as m (m.id)}
-            <option value={m.id}>
-              {m.name}
-              {m.status === "installed" ? "" : "(not downloaded)"}
-            </option>
-          {/each}
-        </select>
-        {#if selectedLocalModel && selectedLocalModel.status !== "installed"}
-          <p class="mt-ui-1 text-caption text-status-warning-text">
-            Model not downloaded yet. Download it in Settings &gt; LLMs before
-            running.
-          </p>
-        {/if}
-      </div>
-    </div>
-  {:else if showCodingAgentModels}
+  {#if showCodingAgentModels}
     <div class="grid gap-ui-3 sm:grid-cols-2">
       <div>
         <label

@@ -10,8 +10,6 @@ import type {
   GithubIssueSummary,
   JiraIssueDetail,
   JiraIssueSummary,
-  LlmModelInfo,
-  LlmUsageLog,
   SlackAccountStatus,
 } from "./types.js";
 
@@ -172,40 +170,4 @@ export function disconnectSlackAccount(
     connectorId,
     force,
   });
-}
-
-export function listLlmModels(): Promise<LlmModelInfo[]> {
-  return transport.request<LlmModelInfo[]>("list_llm_models");
-}
-
-export function downloadLlmModel(modelId: string): Promise<void> {
-  return transport.request<void>("download_llm_model", { modelId });
-}
-
-export function cancelLlmDownload(modelId: string): Promise<void> {
-  return transport.request<void>("cancel_llm_download", { modelId });
-}
-
-export function deleteLlmModel(modelId: string): Promise<void> {
-  return transport.request<void>("delete_llm_model", { modelId });
-}
-
-export function generateBranchTitle(
-  title: string,
-  description = "",
-): Promise<string> {
-  return transport.request<string>("generate_branch_title", {
-    title,
-    description,
-  });
-}
-
-export function listLlmUsageLogs(
-  limit: number | null = 30,
-): Promise<LlmUsageLog[]> {
-  return transport.request<LlmUsageLog[]>("list_llm_usage_logs", { limit });
-}
-
-export function clearLlmUsageLogs(): Promise<void> {
-  return transport.request<void>("clear_llm_usage_logs");
 }

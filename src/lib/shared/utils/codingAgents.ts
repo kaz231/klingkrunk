@@ -8,8 +8,6 @@ export const CODING_AGENT = Object.freeze({
 
 export type CodingAgentId = (typeof CODING_AGENT)[keyof typeof CODING_AGENT];
 
-export const LOCAL_LLM_AGENT = "local" as const;
-
 export const PERMISSION_MODE = Object.freeze({
   DEFAULT: "default",
   ACCEPT_EDITS: "acceptEdits",
@@ -119,6 +117,19 @@ export function isAntigravityAgent(
 
 export function isCodexAgent(agentId: string | null | undefined): boolean {
   return agentId === CODING_AGENT.CODEX;
+}
+
+export function isSupportedCodingAgent(
+  agentId: string | null | undefined,
+): boolean {
+  const normalized = String(agentId ?? "")
+    .trim()
+    .toLowerCase();
+  return (
+    isClaudeAgent(normalized) ||
+    isAntigravityAgent(normalized) ||
+    isCodexAgent(normalized)
+  );
 }
 
 export function isCodingAgentWithModels(

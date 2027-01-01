@@ -1155,7 +1155,7 @@ mod tests {
                     "node_type": "commit_push",
                     "commit_push_config": {
                         "message_template": "{task.key}: {ai_summary}",
-                        "agent": "local"
+                        "agent": "claude"
                     }
                 },
                 {
@@ -1163,14 +1163,14 @@ mod tests {
                     "node_type": "create_pull_request",
                     "create_pr_config": {
                         "custom_template": "## Summary\n{summary}",
-                        "agent": "local"
+                        "agent": "claude"
                     }
                 },
                 {
                     "node_key": "update_pr",
                     "node_type": "update_pr_description",
                     "update_pr_description_config": {
-                        "agent": "local"
+                        "agent": "claude"
                     }
                 },
                 {
@@ -1402,7 +1402,7 @@ mod tests {
                     commit_push_config: Some(CommitPushStepConfig {
                         message_template: "{task.key}: {ai_summary}".to_string(),
                         summary_prompt: None,
-                        agent: "local".to_string(),
+                        agent: "claude".to_string(),
                         model: None,
                         effort: None,
                     }),
@@ -1410,7 +1410,7 @@ mod tests {
                         template_path: None,
                         custom_template: "## Summary".to_string(),
                         prompt: "Summarize".to_string(),
-                        agent: "local".to_string(),
+                        agent: "claude".to_string(),
                         model: None,
                         effort: None,
                         base_branch: Some("main".to_string()),
@@ -1418,7 +1418,7 @@ mod tests {
                     }),
                     update_pr_description_config: Some(UpdatePrDescriptionStepConfig {
                         prompt: "Update".to_string(),
-                        agent: "local".to_string(),
+                        agent: "claude".to_string(),
                         model: None,
                         effort: None,
                         base_branch: None,

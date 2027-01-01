@@ -12,7 +12,6 @@ export type {
 } from "./asyncAction.js";
 export {
   CODING_AGENT,
-  LOCAL_LLM_AGENT,
   PERMISSION_MODE,
   CLAUDE_MODELS,
   CLAUDE_EFFORTS,
@@ -26,6 +25,7 @@ export {
   isClaudeAgent,
   isAntigravityAgent,
   isCodexAgent,
+  isSupportedCodingAgent,
   isCodingAgentWithModels,
   agentSupportsEffort,
   agentSupportsSandbox,

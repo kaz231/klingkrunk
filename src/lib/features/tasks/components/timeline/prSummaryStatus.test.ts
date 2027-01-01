@@ -121,7 +121,7 @@ describe("prSummaryStatus", () => {
     expect(formatPrStepTitle("Create PR (Draft -> master, Claude Code)")).toBe(
       "Create PR",
     );
-    expect(formatPrStepTitle("Create PR (Open -> main, Local LLM)")).toBe(
+    expect(formatPrStepTitle("Create PR (Open -> main, Codex)")).toBe(
       "Create PR",
     );
     expect(

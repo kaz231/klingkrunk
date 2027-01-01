@@ -1,4 +1,3 @@
-import { listLlmModels, type LlmModelInfo } from "$lib/features/connectors";
 import * as projectsApi from "$lib/features/projects";
 import type { Project } from "$lib/features/projects";
 import {
@@ -30,7 +29,6 @@ export function createProjectWorkflowsStore({
 }: ProjectWorkflowsStoreOptions) {
   let workflows = $state<Workflow[]>([]);
   let detectedAgents = $state<DetectedCodingAgent[]>([]);
-  let llmModels = $state<LlmModelInfo[]>([]);
   let agentModels = $state<DynamicModelsByAgent>({});
   let projectCtx = $state<WorkflowProjectContext>({
     ...schema.EMPTY_PROJECT_CONTEXT,
@@ -49,12 +47,7 @@ export function createProjectWorkflowsStore({
 
   const mutating = $derived(saving || deleting || duplicating);
   const stepContext = $derived({
-    ...schema.buildStepContext(
-      detectedAgents,
-      llmModels,
-      projectCtx,
-      agentModels,
-    ),
+    ...schema.buildStepContext(detectedAgents, projectCtx, agentModels),
     techInfo: projectCtx.techInfo,
   });
   const validationError = $derived(schema.getWorkflowValidationError(form));
@@ -67,12 +60,10 @@ export function createProjectWorkflowsStore({
     schema
       .loadGlobalWorkflowContext({
         detectCodingAgents: workflowsApi.detectCodingAgents,
-        listLlmModels,
       })
-      .then(([agents, models]) => {
+      .then((agents) => {
         if (disposed || cancelled) return;
         detectedAgents = agents;
-        llmModels = models;
         loadDynamicAgentModels(
           agents,
           workflowsApi.listCodingAgentModels,

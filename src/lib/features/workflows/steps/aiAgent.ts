@@ -1,4 +1,7 @@
-import { formatAgentLabel } from "$lib/shared/utils/codingAgents.js";
+import {
+  formatAgentLabel,
+  isSupportedCodingAgent,
+} from "$lib/shared/utils/codingAgents.js";
 import { BADGE_VARIANT } from "$lib/ui/components/Badge.svelte";
 import AiAgentStepFields from "../components/AiAgentStepFields.svelte";
 import type {
@@ -14,7 +17,7 @@ import {
 
 function isValid(step: WorkflowStepAny): boolean {
   return (
-    String(step?.agent ?? "").trim().length > 0 &&
+    isSupportedCodingAgent(step?.agent) &&
     String(step?.prompt ?? "").trim().length > 0
   );
 }

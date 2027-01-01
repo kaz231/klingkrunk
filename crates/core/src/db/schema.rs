@@ -203,21 +203,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
         );
 
-        CREATE TABLE IF NOT EXISTS llm_usage_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            model_id TEXT NOT NULL,
-            task_type TEXT NOT NULL,
-            cold_load INTEGER NOT NULL DEFAULT 0,
-            model_load_ms INTEGER NOT NULL DEFAULT 0,
-            inference_ms INTEGER NOT NULL DEFAULT 0,
-            total_ms INTEGER NOT NULL DEFAULT 0,
-            prompt_chars INTEGER NOT NULL DEFAULT 0,
-            prompt_tokens INTEGER,
-            completion_tokens INTEGER,
-            output_text TEXT,
-            error TEXT,
-            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-        );
+        DROP TABLE IF EXISTS llm_usage_logs;
 
         CREATE TABLE IF NOT EXISTS pr_status_cache (
             task_id INTEGER PRIMARY KEY,
@@ -385,6 +371,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     migrate_workflow_edges_check_constraint(conn)?;
     migrate_workflow_steps_tree(conn)?;
     migrate_legacy_workflows_to_graphs(conn)?;
+    migrate_remove_local_llm_data(conn)?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_tasks_project_id ON tasks(project_id);
          CREATE INDEX IF NOT EXISTS idx_tasks_archived_pr_url ON tasks(archived_at, pr_url);
@@ -808,6 +795,70 @@ fn migrate_workflow_edges_check_constraint(conn: &Connection) -> Result<(), rusq
             Err(err)
         }
     }
+}
+
+fn migrate_remove_local_llm_data(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch("SAVEPOINT sp_remove_local_llm;")?;
+    match migrate_remove_local_llm_data_inner(conn) {
+        Ok(()) => {
+            conn.execute_batch("RELEASE SAVEPOINT sp_remove_local_llm;")?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT sp_remove_local_llm; RELEASE SAVEPOINT sp_remove_local_llm;",
+            );
+            Err(err)
+        }
+    }
+}
+
+fn migrate_remove_local_llm_data_inner(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE workflows
+         SET branch_template = REPLACE(branch_template, '{ai-title}', '{title}')
+         WHERE branch_template LIKE '%{ai-title}%'",
+        [],
+    )?;
+
+    let mut stmt = conn.prepare(
+        "SELECT id, config_json
+         FROM workflow_nodes
+         WHERE config_json IS NOT NULL AND config_json LIKE '%local%'",
+    )?;
+    let rows: Vec<(i64, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+
+    for (node_id, raw_cfg) in rows {
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw_cfg) else {
+            continue;
+        };
+        let Some(obj) = val.as_object_mut() else {
+            continue;
+        };
+        let is_local = obj
+            .get("agent")
+            .and_then(|v| v.as_str())
+            .is_some_and(|a| a.trim().eq_ignore_ascii_case("local"));
+        if !is_local {
+            continue;
+        }
+        obj.insert(
+            "agent".to_string(),
+            serde_json::Value::String(String::new()),
+        );
+        obj.insert("model".to_string(), serde_json::Value::Null);
+        obj.insert("effort".to_string(), serde_json::Value::Null);
+        if let Ok(updated) = serde_json::to_string(&val) {
+            conn.execute(
+                "UPDATE workflow_nodes SET config_json = ?1 WHERE id = ?2",
+                rusqlite::params![updated, node_id],
+            )?;
+        }
+    }
+
+    Ok(())
 }
 
 fn ensure_column_exists(
@@ -1525,8 +1576,8 @@ mod tests {
         let cp_cfg = CommitPushStepConfig {
             message_template: "{task.key}: {ai_summary}".to_string(),
             summary_prompt: Some("Summarize".to_string()),
-            agent: "local".to_string(),
-            model: Some("qwen".to_string()),
+            agent: "claude".to_string(),
+            model: Some("haiku".to_string()),
             effort: None,
         };
         let jsi_cfg = JsInstallStepConfig {
@@ -1569,8 +1620,8 @@ mod tests {
         };
         let upd_pr_cfg = UpdatePrDescriptionStepConfig {
             prompt: "Refresh PR".to_string(),
-            agent: "local".to_string(),
-            model: Some("qwen".to_string()),
+            agent: "claude".to_string(),
+            model: Some("haiku".to_string()),
             effort: None,
             base_branch: Some("main".to_string()),
         };
@@ -2001,7 +2052,7 @@ mod tests {
         let rev_step1 = conn.last_insert_rowid();
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, parent_step_id, step_order, step_type, label, config_json)
-             VALUES (30, ?1, 2, 'update_pr_description', 'Sync PR Desc', '{\"prompt\":\"Update\",\"agent\":\"local\"}')",
+             VALUES (30, ?1, 2, 'update_pr_description', 'Sync PR Desc', '{\"prompt\":\"Update\",\"agent\":\"claude\"}')",
             params![rev_container],
         )
         .unwrap();
@@ -2083,7 +2134,7 @@ mod tests {
         let inline_pr_cfg = serde_json::json!({
             "custom_template": "Body",
             "prompt": "PR",
-            "agent": "local",
+            "agent": "claude",
             "review_sub_workflow": [
                 {
                     "step_type": "ai_agent",
@@ -2390,7 +2441,7 @@ mod tests {
             node_type: "create_pull_request".to_string(),
             create_pr_config: Some(CreatePullRequestStepConfig {
                 custom_template: "PR body".to_string(),
-                agent: "local".to_string(),
+                agent: "claude".to_string(),
                 draft: true,
                 ..Default::default()
             }),
@@ -2418,5 +2469,133 @@ mod tests {
                 && e.event == WorkflowNodeEvent::PrReadyForReview
                 && e.target_node_key == "on_ready"
         }));
+    }
+
+    #[test]
+    fn init_schema_drops_llm_usage_logs_and_migrates_ai_title_and_local_agent_idempotently() {
+        let conn = Connection::open_in_memory().unwrap();
+        let proj_id = seed_legacy_workflow_db(&conn);
+
+        conn.execute_batch(
+            "CREATE TABLE llm_usage_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                model_id TEXT NOT NULL,
+                task_type TEXT NOT NULL
+            );
+            INSERT INTO llm_usage_logs (model_id, task_type) VALUES ('qwen', 'branch_title');
+            CREATE TABLE workflow_loop_groups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workflow_id INTEGER NOT NULL,
+                group_key TEXT NOT NULL,
+                label TEXT,
+                iteration_limit INTEGER NOT NULL CHECK(iteration_limit >= 0),
+                entry_node_key TEXT NOT NULL,
+                UNIQUE(workflow_id, group_key),
+                FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
+            );
+            CREATE TABLE workflow_nodes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workflow_id INTEGER NOT NULL,
+                node_key TEXT NOT NULL,
+                node_type TEXT NOT NULL,
+                label TEXT,
+                command TEXT NOT NULL DEFAULT '',
+                config_json TEXT,
+                slack_notification_json TEXT,
+                issue_update_json TEXT,
+                loop_group_key TEXT,
+                UNIQUE(workflow_id, node_key),
+                FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE,
+                FOREIGN KEY (workflow_id, loop_group_key) REFERENCES workflow_loop_groups(workflow_id, group_key) ON DELETE SET NULL
+            );",
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO workflows (id, project_id, name, is_default, branch_template)
+             VALUES (60, ?1, 'AI Title WF', 1, 'feat/{key}-{ai-title}-{ai-title}'),
+                    (61, ?1, 'Static WF', 0, 'fix/{key}-{title}')",
+            params![proj_id],
+        )
+        .unwrap();
+
+        conn.execute_batch(
+            "INSERT INTO workflow_nodes (workflow_id, node_key, node_type, label, command, config_json)
+             VALUES
+               (60, 'start', 'start', NULL, '', NULL),
+               (60, 'cp_local', 'commit_push', 'Commit', '', '{\"message_template\":\"{ai_summary}\",\"agent\":\"local\",\"model\":\"qwen3-4b-instruct-2507\",\"effort\":\"high\"}'),
+               (60, 'pr_local', 'create_pull_request', 'Open PR', '', '{\"custom_template\":\"Body\",\"prompt\":\"\",\"agent\":\"local\",\"model\":\"qwen3\",\"effort\":\"low\",\"draft\":false}'),
+               (60, 'upd_local', 'update_pr_description', 'Update PR', '', '{\"prompt\":\"\",\"agent\":\"local\",\"model\":\"qwen3\",\"effort\":\"medium\"}'),
+               (60, 'pr_claude', 'create_pull_request', 'Claude PR', '', '{\"custom_template\":\"Body\",\"prompt\":\"\",\"agent\":\"claude\",\"model\":\"sonnet\",\"effort\":\"high\",\"draft\":false}'),
+               (60, 'end', 'end', NULL, '', NULL),
+               (61, 'start', 'start', NULL, '', NULL),
+               (61, 'end', 'end', NULL, '', NULL);",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let llm_table_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'llm_usage_logs'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(llm_table_exists, 0);
+
+        let migrated_tpl: String = conn
+            .query_row(
+                "SELECT branch_template FROM workflows WHERE id = 60",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(migrated_tpl, "feat/{key}-{title}-{title}");
+
+        let untouched_tpl: String = conn
+            .query_row(
+                "SELECT branch_template FROM workflows WHERE id = 61",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(untouched_tpl, "fix/{key}-{title}");
+
+        for node_key in ["cp_local", "pr_local", "upd_local"] {
+            let cfg_raw: String = conn
+                .query_row(
+                    "SELECT config_json FROM workflow_nodes WHERE workflow_id = 60 AND node_key = ?1",
+                    params![node_key],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let val: serde_json::Value = serde_json::from_str(&cfg_raw).unwrap();
+            assert_eq!(val.get("agent").and_then(|v| v.as_str()), Some(""));
+            assert!(val.get("model").is_some_and(serde_json::Value::is_null));
+            assert!(val.get("effort").is_some_and(serde_json::Value::is_null));
+        }
+
+        let claude_cfg_raw: String = conn
+            .query_row(
+                "SELECT config_json FROM workflow_nodes WHERE workflow_id = 60 AND node_key = 'pr_claude'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let claude_val: serde_json::Value = serde_json::from_str(&claude_cfg_raw).unwrap();
+        assert_eq!(
+            claude_val.get("agent").and_then(|v| v.as_str()),
+            Some("claude")
+        );
+        assert_eq!(
+            claude_val.get("model").and_then(|v| v.as_str()),
+            Some("sonnet")
+        );
+        assert_eq!(
+            claude_val.get("effort").and_then(|v| v.as_str()),
+            Some("high")
+        );
     }
 }

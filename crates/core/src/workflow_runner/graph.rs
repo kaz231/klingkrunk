@@ -1266,7 +1266,7 @@ mod tests {
                 template_path: None,
                 custom_template: "{summary}".to_string(),
                 prompt: "Write PR".to_string(),
-                agent: "local".to_string(),
+                agent: "codex".to_string(),
                 model: None,
                 effort: None,
                 base_branch: Some("main".to_string()),
@@ -1734,6 +1734,53 @@ mod tests {
         repo_dir
     }
 
+    #[cfg(unix)]
+    fn write_fake_codex_pr_hooks(
+        dir: &std::path::Path,
+    ) -> Arc<dyn super::super::ClaudeHooksPreparer> {
+        use std::os::unix::fs::PermissionsExt;
+        struct StubCodexHooks {
+            bin: PathBuf,
+        }
+        impl super::super::ClaudeHooksPreparer for StubCodexHooks {
+            fn prepare_claude_hooks(
+                &self,
+                _task_id: i64,
+                _step_key: &str,
+            ) -> (u16, Option<PathBuf>) {
+                (0, None)
+            }
+            fn collect_worktree_transcripts(
+                &self,
+                _task_id: i64,
+                _step_key: &str,
+                _worktree_path: &str,
+                _since: std::time::SystemTime,
+            ) -> Vec<crate::domains::telemetry::CollectedWorktreeTranscript> {
+                Vec::new()
+            }
+            fn resolve_agent_binary(&self, agent: &str) -> Option<PathBuf> {
+                (agent == "codex").then(|| self.bin.clone())
+            }
+        }
+        let bin = dir.join("fake_codex_pr.sh");
+        fs::write(
+            &bin,
+            concat!(
+                "#!/bin/sh\n",
+                "printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"thr-pr\"}'\n",
+                "printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"id\":\"i1\",\"type\":\"agent_message\",\"text\":\"{\\\"title\\\":\\\"feat: PR\\\",\\\"summary\\\":\\\"Summary\\\"}\"}}'\n",
+                "printf '%s\\n' '{\"type\":\"turn.completed\"}'\n",
+            ),
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&bin, perms).unwrap();
+        Arc::new(StubCodexHooks { bin })
+    }
+
+    #[cfg(unix)]
     #[test]
     fn graph_routes_all_four_pr_lifecycle_events_into_matching_edges() {
         let tmp = crate::test_support::tempdir().unwrap();
@@ -1743,6 +1790,7 @@ mod tests {
         let recording_sink = Arc::new(RecordingGraphEventSink::new());
         let mut runner = harness.runner.clone();
         runner.events = Arc::clone(&recording_sink) as _;
+        runner.hooks = write_fake_codex_pr_hooks(tmp.path());
 
         let task = {
             let conn = harness.conn.lock().unwrap();
@@ -2043,6 +2091,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn graph_pr_ready_for_review_executes_repeated_runs_and_records_blackboard_context() {
         let tmp = crate::test_support::tempdir().unwrap();
@@ -2051,6 +2100,7 @@ mod tests {
         let mut harness = build_test_runner_harness();
         let recording_sink = Arc::new(RecordingGraphEventSink::new());
         harness.runner.events = Arc::clone(&recording_sink) as _;
+        harness.runner.hooks = write_fake_codex_pr_hooks(tmp.path());
 
         let task = {
             let conn = harness.conn.lock().unwrap();

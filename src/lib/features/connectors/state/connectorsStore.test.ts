@@ -3,7 +3,6 @@ import { flushSync } from "svelte";
 import type {
   ConnectorStatus,
   GithubCredentialsExpiredEvent,
-  LlmDownloadProgressEvent,
 } from "../types.js";
 
 const connectorsApiMock = vi.hoisted(() => ({
@@ -12,43 +11,23 @@ const connectorsApiMock = vi.hoisted(() => ({
   listSlackAccounts: vi.fn(),
 }));
 
-const llmApiMock = vi.hoisted(() => ({
-  cancelLlmDownload: vi.fn(),
-  listLlmModels: vi.fn(),
-}));
-
 const eventsApiMock = vi.hoisted(() => {
-  let downloadHandler: ((payload: LlmDownloadProgressEvent) => void) | null =
-    null;
   let githubExpiredHandler:
     ((payload: GithubCredentialsExpiredEvent) => void) | null = null;
-  const unsubFn = vi.fn();
   const unsubGithubFn = vi.fn();
   return {
-    unsubFn,
     unsubGithubFn,
-    onLlmDownloadProgress: vi.fn(
-      (handler: (payload: LlmDownloadProgressEvent) => void) => {
-        downloadHandler = handler;
-        return unsubFn;
-      },
-    ),
     onGithubCredentialsExpired: vi.fn(
       (handler: (payload: GithubCredentialsExpiredEvent) => void) => {
         githubExpiredHandler = handler;
         return unsubGithubFn;
       },
     ),
-    emitDownloadProgress(payload: LlmDownloadProgressEvent) {
-      downloadHandler?.(payload);
-    },
     emitGithubCredentialsExpired(payload: GithubCredentialsExpiredEvent) {
       githubExpiredHandler?.(payload);
     },
     reset() {
-      downloadHandler = null;
       githubExpiredHandler = null;
-      unsubFn.mockClear();
       unsubGithubFn.mockClear();
     },
   };
@@ -56,10 +35,8 @@ const eventsApiMock = vi.hoisted(() => {
 
 vi.mock("../api.js", () => ({
   ...connectorsApiMock,
-  ...llmApiMock,
 }));
 vi.mock("../subscriptions.js", () => ({
-  onLlmDownloadProgress: eventsApiMock.onLlmDownloadProgress,
   onGithubCredentialsExpired: eventsApiMock.onGithubCredentialsExpired,
 }));
 
@@ -84,7 +61,6 @@ describe("connectorsStore", () => {
     });
     connectorsApiMock.listGithubAccounts.mockResolvedValue([]);
     connectorsApiMock.listSlackAccounts.mockResolvedValue([]);
-    llmApiMock.listLlmModels.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -100,7 +76,6 @@ describe("connectorsStore", () => {
       { id: "gh-2", status: "connected" },
     ]);
     connectorsApiMock.listSlackAccounts.mockResolvedValueOnce([{ id: "sl-1" }]);
-    llmApiMock.listLlmModels.mockResolvedValueOnce([{ id: "qwen" }]);
 
     const store = createConnectorsStore();
     expect(store.atlassianConnected).toBe(false);
@@ -109,13 +84,12 @@ describe("connectorsStore", () => {
     const dispose = store.init();
     // Repeated init() is idempotent
     expect(store.init()).toBe(dispose);
-    expect(eventsApiMock.onLlmDownloadProgress).toHaveBeenCalledTimes(1);
+    expect(eventsApiMock.onGithubCredentialsExpired).toHaveBeenCalledTimes(1);
 
     await vi.waitFor(() => {
       expect(store.atlassianConnected).toBe(true);
       expect(store.githubConnected).toBe(true);
       expect(store.slackAccounts).toEqual([{ id: "sl-1" }]);
-      expect(store.llmModels).toEqual([{ id: "qwen" }]);
     });
 
     store.setConnectorStatus({
@@ -125,7 +99,6 @@ describe("connectorsStore", () => {
     expect(store.atlassianConnected).toBe(false);
 
     dispose();
-    expect(eventsApiMock.unsubFn).toHaveBeenCalledTimes(1);
     expect(eventsApiMock.unsubGithubFn).toHaveBeenCalledTimes(1);
   });
 
@@ -147,117 +120,17 @@ describe("connectorsStore", () => {
     expect(onProjectsRefresh).toHaveBeenCalledTimes(2);
   });
 
-  it("tracks LLM download progress transitions, toasts, and cancellation", async () => {
-    const onToast = vi.fn();
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const store = createConnectorsStore({ onToast });
-    store.init();
-
-    // Cancel no-ops when no active download
-    await store.cancelBackgroundDownload();
-    expect(llmApiMock.cancelLlmDownload).not.toHaveBeenCalled();
-
-    eventsApiMock.emitDownloadProgress({
-      modelId: "m1",
-      modelName: "Qwen",
-      status: "downloading",
-      downloadedBytes: 50,
-      totalBytes: 100,
-      error: null,
-    });
-    expect(store.llmDownload?.status).toBe("downloading");
-
-    llmApiMock.cancelLlmDownload.mockResolvedValueOnce(undefined);
-    await store.cancelBackgroundDownload();
-    expect(llmApiMock.cancelLlmDownload).toHaveBeenCalledWith("m1");
-
-    eventsApiMock.emitDownloadProgress({
-      modelId: "m1",
-      modelName: "Qwen",
-      status: "verifying",
-      downloadedBytes: 100,
-      totalBytes: 100,
-      error: null,
-    });
-    expect(store.llmDownload?.status).toBe("verifying");
-
-    eventsApiMock.emitDownloadProgress({
-      modelId: "m1",
-      modelName: "Qwen",
-      status: "completed",
-      downloadedBytes: 100,
-      totalBytes: 100,
-      error: null,
-    });
-    expect(store.llmDownload).toBeNull();
-    expect(onToast).toHaveBeenCalledWith(
-      "Qwen downloaded and verified.",
-      "success",
-    );
-
-    eventsApiMock.emitDownloadProgress({
-      modelId: "m1",
-      modelName: "Qwen",
-      status: "cancelled",
-      downloadedBytes: 0,
-      totalBytes: 100,
-      error: null,
-    });
-    expect(store.llmDownload).toBeNull();
-    expect(onToast).toHaveBeenCalledTimes(1);
-
-    eventsApiMock.emitDownloadProgress({
-      modelId: "m1",
-      modelName: "Qwen",
-      status: "error",
-      downloadedBytes: 10,
-      totalBytes: 100,
-      error: "Network timeout",
-    });
-    expect(store.llmDownload).toBeNull();
-    expect(onToast).toHaveBeenCalledWith("Network timeout", "error");
-
-    eventsApiMock.emitDownloadProgress({
-      modelId: "m1",
-      modelName: "Qwen",
-      status: "error",
-      downloadedBytes: 10,
-      totalBytes: 100,
-      error: "",
-    });
-    expect(onToast).toHaveBeenLastCalledWith(
-      "Failed to download Qwen.",
-      "error",
-    );
-
-    llmApiMock.cancelLlmDownload.mockRejectedValueOnce(new Error("fail"));
-    eventsApiMock.emitDownloadProgress({
-      modelId: "m2",
-      modelName: "Llama",
-      status: "downloading",
-      downloadedBytes: 1,
-      totalBytes: 10,
-      error: null,
-    });
-    await store.cancelBackgroundDownload();
-    expect(warnSpy).toHaveBeenCalled();
-
-    store.dispose();
-  });
-
   it("ignores post-dispose async resolutions/rejections and stale init cycles", async () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const statusDef1 = deferred();
     const ghDef1 = deferred();
     const slackDef1 = deferred();
-    const llmDef1 = deferred();
 
     connectorsApiMock.getAtlassianConnectorStatus.mockReturnValueOnce(
       statusDef1.promise,
     );
     connectorsApiMock.listGithubAccounts.mockReturnValueOnce(ghDef1.promise);
     connectorsApiMock.listSlackAccounts.mockReturnValueOnce(slackDef1.promise);
-    llmApiMock.listLlmModels.mockReturnValueOnce(llmDef1.promise);
 
     const store = createConnectorsStore();
     store.init();
@@ -266,14 +139,12 @@ describe("connectorsStore", () => {
     statusDef1.resolve({ status: "connected" });
     ghDef1.resolve([{ id: "gh-stale", status: "connected" }]);
     slackDef1.reject(new Error("slack post-dispose"));
-    llmDef1.resolve([{ id: "m-stale" }]);
     await Promise.resolve();
     await Promise.resolve();
 
     expect(store.connectorStatus).toBeNull();
     expect(store.githubAccounts).toEqual([]);
     expect(store.slackAccounts).toEqual([]);
-    expect(store.llmModels).toEqual([]);
     expect(warnSpy).not.toHaveBeenCalled();
 
     // init() -> dispose() -> init() out-of-order resolution preserves newer cycle
@@ -284,7 +155,6 @@ describe("connectorsStore", () => {
       .mockReturnValueOnce(statusNew.promise);
     connectorsApiMock.listGithubAccounts.mockResolvedValue([]);
     connectorsApiMock.listSlackAccounts.mockResolvedValue([]);
-    llmApiMock.listLlmModels.mockResolvedValue([]);
 
     const store2 = createConnectorsStore();
     store2.init();
@@ -348,28 +218,14 @@ describe("connectorsStore", () => {
     ]);
   });
 
-  it("resets llmDownload on init() and ignores setConnectorStatus after dispose()", () => {
+  it("ignores setConnectorStatus after dispose()", () => {
     const store = createConnectorsStore();
     store.init();
-    eventsApiMock.emitDownloadProgress({
-      modelId: "m1",
-      modelName: "Qwen",
-      status: "downloading",
-      downloadedBytes: 25,
-      totalBytes: 100,
-      error: null,
-    });
-    expect(store.llmDownload?.status).toBe("downloading");
-
     store.dispose();
     store.setConnectorStatus({
       status: "connected",
     } as unknown as ConnectorStatus);
     expect(store.connectorStatus).toBeNull();
-
-    store.init();
-    expect(store.llmDownload).toBeNull();
-    store.dispose();
   });
 
   it("reloads GitHub accounts and forwards expired credential events to onGithubCredentialsExpired", async () => {

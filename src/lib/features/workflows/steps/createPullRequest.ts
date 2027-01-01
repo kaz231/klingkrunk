@@ -1,3 +1,4 @@
+import { isSupportedCodingAgent } from "$lib/shared/utils/codingAgents.js";
 import { BADGE_VARIANT } from "$lib/ui/components/Badge.svelte";
 import CreatePrStepFields from "../components/CreatePrStepFields.svelte";
 import type {
@@ -8,8 +9,9 @@ import type {
 import { WORKFLOW_STEP_TYPE, type StepDefinition } from "./shared.js";
 
 function isValid(step: WorkflowStepAny): boolean {
+  const agent = String(step?.agent ?? "").trim();
   return (
-    String(step?.agent ?? "").trim().length > 0 &&
+    isSupportedCodingAgent(agent) &&
     (String(step?.templatePath ?? "").trim().length > 0 ||
       String(step?.customTemplate ?? "").trim().length > 0)
   );
@@ -29,7 +31,6 @@ export const createPullRequestStep: StepDefinition = Object.freeze({
     project: WorkflowProjectLike = null,
   ) => ({
     detectedAgents: context.detectedAgents ?? [],
-    llmModels: context.llmModels ?? [],
     agentModels: context.agentModels ?? {},
     prTemplates: context.prTemplates ?? [],
     remoteBranches: context.remoteBranches ?? [],

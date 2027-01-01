@@ -1,6 +1,5 @@
 import { logger } from "$lib/transport/index.js";
 import {
-  generateBranchTitle,
   getAtlassianIssue,
   getGithubIssue,
   searchAtlassianIssues,
@@ -112,17 +111,6 @@ export interface FetchProviderIssueDetailResult {
   detail: CreateTaskIssueDetail | null;
   cacheKey: string;
   fromCache: boolean;
-}
-
-export interface GenerateAiBranchSlugParams {
-  issue: CreateTaskIssueSummary;
-  issueProvider: string;
-  detectedGithubRepo?: [string, string] | null;
-  selectedProject?: { id: number } | null;
-  selectedGithubConnectorId?: string;
-  issueDetailCache: Record<string, CreateTaskIssueDetail>;
-  onDetailCached?: (cacheKey: string, detail: CreateTaskIssueDetail) => void;
-  isStale?: () => boolean;
 }
 
 export interface SubmitCreateTaskParams {
@@ -377,49 +365,6 @@ export async function fetchProviderIssueDetail({
   }
 
   return { detail, cacheKey, fromCache: false };
-}
-
-/**
- * Best-effort detail lookup followed by AI branch title generation.
- */
-export async function generateAiBranchSlug({
-  issue,
-  issueProvider,
-  detectedGithubRepo,
-  selectedProject,
-  selectedGithubConnectorId,
-  issueDetailCache,
-  onDetailCached,
-  isStale,
-}: GenerateAiBranchSlugParams): Promise<string | null> {
-  let detail: CreateTaskIssueDetail | null = null;
-  try {
-    const fetched = await fetchProviderIssueDetail({
-      issue,
-      issueProvider,
-      detectedGithubRepo,
-      selectedProject,
-      selectedGithubConnectorId,
-      issueDetailCache,
-    });
-    detail = fetched.detail;
-    if (!fetched.fromCache && detail && !isStale?.()) {
-      onDetailCached?.(fetched.cacheKey, detail);
-    }
-  } catch (err) {
-    logger.warn(
-      "features.tasks",
-      "Failed to fetch full issue detail for AI branch title; falling back to summary",
-      { project_id: selectedProject?.id ?? null },
-      err,
-    );
-  }
-  if (isStale?.()) return null;
-
-  return await generateBranchTitle(
-    detail?.summary ?? issue.summary ?? "",
-    detail?.description ?? "",
-  );
 }
 
 /**

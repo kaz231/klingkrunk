@@ -6,14 +6,14 @@ This document records the measured performance baselines, regression thresholds,
 
 - **Hardware / OS**: Apple M3 Pro (12 cores), 36 GiB RAM, macOS 15.8.3 (`arm64`)
 - **Toolchain**: `rustc 1.100.0 (0ef1bc386 2026-11-09)`, Node `v24.18.0`, `pnpm 11.21.0`
-- **Cargo Mode**: `--no-default-features` (omits `mistralrs` / `local-llm` for fast verification; Clippy runs across `--all-targets` under both default and `--no-default-features`)
+- **Cargo Mode**: Default features (`cargo clippy --workspace --all-targets`)
 - **Playwright Mode**: Measured in sandboxed Chromium with `PLAYWRIGHT_SANDBOX_STATIC=1` (serving the compiled `dist/` bundle directly via `installSandboxDistRoute`). Unsetting `PLAYWRIGHT_SANDBOX_STATIC` runs the same suites against host `vite preview` on `127.0.0.1:4173`.
 
 ## 2. Verification Layer Wall-Clock Budgets
 
 | Script               | Command                                                   |                 Hard Budget |                                    Measured Baseline | Scope & Passing Counts                                                                                                                                                                              | Alert / Regression Threshold                               |
 | -------------------- | --------------------------------------------------------- | --------------------------: | ---------------------------------------------------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `verify:fast`        | `pnpm run verify:fast`                                    |                   `< 15.0s` |               `13.57s` (`user 37.82s`, `sys 12.00s`) | ESLint (`0` warnings), Prettier, `svelte-check`, Vitest (`36` files / `312` tests), `cargo fmt --check`, `cargo clippy --all-targets`, `cargo test --lib --no-default-features` (`264` tests)       | Fails gate at `>= 15.0s`                                   |
+| `verify:fast`        | `pnpm run verify:fast`                                    |                   `< 15.0s` |               `13.57s` (`user 37.82s`, `sys 12.00s`) | ESLint (`0` warnings), Prettier, `svelte-check`, Vitest (`36` files / `312` tests), `cargo fmt --check`, `cargo clippy --all-targets`, `cargo test --workspace --lib` (`264` tests)                 | Fails gate at `>= 15.0s`                                   |
 | `verify:integration` | `PLAYWRIGHT_SANDBOX_STATIC=1 pnpm run verify:integration` |                   `< 60.0s` |              `30.94s` (`user 142.36s`, `sys 37.91s`) | `4` Rust integration targets (`18` tests: `db` `0.02s`, `git_worktree` `1.40s`, `mcp_and_poller` `0.03s`, `runtime` `0.34s`), `vite build` (`0.48s`), Playwright Tiers 0–4 (`131` tests in `21.2s`) | Fails gate at `>= 60.0s` or `!= 131` E2E tests             |
 | `verify:perf`        | `PLAYWRIGHT_SANDBOX_STATIC=1 pnpm run verify:perf`        | Unbounded (benchmark suite) | `98.79s` (warm incremental build `17.98s` + benches) | Criterion `db_bench` + `parsers_bench`, Vitest micro-benches (`2.20s`), `vite build` (`0.50s`), Playwright `perf.spec.js` (`1.4s`)                                                                  | Investigate any `> 2x` regression on individual benchmarks |
 
@@ -95,5 +95,5 @@ pnpm run verify:perf
 PLAYWRIGHT_SANDBOX_STATIC=1 pnpm run verify:perf
 
 # Verify release diagnostics instrumentation compiles cleanly
-cargo check -p klingkrunk-app --no-default-features --features profile-diagnostics
+cargo check -p klingkrunk-app --features profile-diagnostics
 ```

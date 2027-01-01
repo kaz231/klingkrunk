@@ -751,7 +751,7 @@ mod tests {
             label: Some("Update PR Description".to_string()),
             update_pr_description_config: Some(UpdatePrDescriptionStepConfig {
                 prompt: "Refresh PR".to_string(),
-                agent: "local".to_string(),
+                agent: "codex".to_string(),
                 model: None,
                 effort: None,
                 base_branch: Some("main".to_string()),

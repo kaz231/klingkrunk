@@ -85,10 +85,8 @@
   projects={projectsStore.projects}
   connectorStatus={connectorsStore.connectorStatus}
   githubAccounts={connectorsStore.githubAccounts}
-  llmModels={connectorsStore.llmModels}
   prefill={shell.createTaskPrefill}
   onOpenConnectors={() => shell.openSettings(SETTINGS_SECTION.CONNECTORS)}
-  onOpenLlmSettings={() => shell.openSettings(SETTINGS_SECTION.LLMS)}
   onAddProject={projectsStore.handleAddProject}
   onCreated={tasksStore.handleTaskCreated}
   onClose={shell.closeCreateTask}
@@ -107,13 +105,10 @@
   connectorStatus={connectorsStore.connectorStatus}
   githubAccounts={connectorsStore.githubAccounts}
   slackAccounts={connectorsStore.slackAccounts}
-  llmModels={connectorsStore.llmModels}
-  llmDownload={connectorsStore.llmDownload}
   updater={shell.desktop.updater}
   onConnectorChange={(status) => connectorsStore.setConnectorStatus(status)}
   onGithubAccountsChange={connectorsStore.handleGithubAccountsChanged}
   onSlackAccountsChange={connectorsStore.handleSlackAccountsChanged}
-  onLlmChange={connectorsStore.loadLlmModels}
   onClose={shell.closeSettings}
 />
 

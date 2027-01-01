@@ -34,12 +34,12 @@ use super::slack_step::{
     run_standalone_slack_notification_step,
 };
 use super::{
-    ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_ACTION_FAILURE_PREFIX,
-    STEP_CONFLICT_PREFIX, STEP_FAILURE_PREFIX, STEP_LOOP_GROUP_PREFIX, STEP_MERGED_PREFIX,
-    STEP_PROJECT_SETUP, STEP_READY_FOR_REVIEW_PREFIX, STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX,
-    TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge,
-    WorkflowRepo, action_failure_step_key, conflict_step_key, failure_entry_step_key,
-    failure_sub_step_key, merged_step_key, review_step_key,
+    ClaudeHooksPreparer, PrRefreshTrigger, STEP_ACTION_FAILURE_PREFIX, STEP_CONFLICT_PREFIX,
+    STEP_FAILURE_PREFIX, STEP_LOOP_GROUP_PREFIX, STEP_MERGED_PREFIX, STEP_PROJECT_SETUP,
+    STEP_READY_FOR_REVIEW_PREFIX, STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX, TaskStepLogEvent,
+    TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo,
+    action_failure_step_key, conflict_step_key, failure_entry_step_key, failure_sub_step_key,
+    merged_step_key, review_step_key,
 };
 use crate::domains::workflows as workflow_spec;
 use crate::domains::{git, projects, tasks, telemetry};
@@ -2300,7 +2300,6 @@ pub struct WorkflowRunner {
     pub events: Arc<dyn WorkflowEventSink>,
     pub log_flusher: Option<Arc<StepLogFlusher>>,
     pub terminal: Arc<dyn TerminalSpawner>,
-    pub llm: Arc<dyn LlmCompleter>,
     pub pr_refresh: Arc<dyn PrRefreshTrigger>,
     pub mcp: Arc<dyn WorkflowMcpBridge>,
     pub hooks: Arc<dyn ClaudeHooksPreparer>,
@@ -4332,7 +4331,7 @@ mod tests {
         cp.commit_push_config = Some(workflow_spec::CommitPushStepConfig {
             message_template: "msg".to_string(),
             summary_prompt: None,
-            agent: "local".to_string(),
+            agent: "claude".to_string(),
             model: None,
             effort: None,
         });
@@ -5952,8 +5951,8 @@ mod tests {
     fn workflow_runner_aborts_sequence_when_task_deleted_mid_workflow_or_db_poisoned() {
         use super::super::WorkflowRunner;
         use super::super::test_fixtures::{
-            FakeClaudeHooksPreparer, FakeEventSink, FakeLlmCompleter, FakeMcpBridge,
-            FakePrRefreshTrigger, FakeTerminalSpawner,
+            FakeClaudeHooksPreparer, FakeEventSink, FakeMcpBridge, FakePrRefreshTrigger,
+            FakeTerminalSpawner,
         };
 
         let tmp = crate::test_support::tempdir().unwrap();
@@ -6047,7 +6046,6 @@ mod tests {
             events: Arc::new(FakeEventSink::new()),
             log_flusher: None,
             terminal: Arc::new(FakeTerminalSpawner::succeeding(true)),
-            llm: Arc::new(FakeLlmCompleter::new(Ok("ok".into()), Ok("ok".into()))),
             pr_refresh: Arc::new(FakePrRefreshTrigger::new()),
             mcp: Arc::clone(&mcp) as Arc<dyn super::super::WorkflowMcpBridge>,
             hooks: Arc::new(FakeClaudeHooksPreparer {
@@ -6140,7 +6138,6 @@ mod tests {
             events: Arc::new(FakeEventSink::new()),
             log_flusher: None,
             terminal: Arc::new(FakeTerminalSpawner::succeeding(true)),
-            llm: Arc::new(FakeLlmCompleter::new(Ok("ok".into()), Ok("ok".into()))),
             pr_refresh: Arc::new(FakePrRefreshTrigger::new()),
             mcp: Arc::new(FakeMcpBridge::new()),
             hooks: Arc::new(FakeClaudeHooksPreparer {
@@ -6330,7 +6327,7 @@ mod tests {
                 template_path: None,
                 custom_template: "## Summary\n{summary}".to_string(),
                 prompt: "Write PR".to_string(),
-                agent: "local".to_string(),
+                agent: "claude".to_string(),
                 model: None,
                 effort: None,
                 base_branch: Some("main".to_string()),
@@ -6700,8 +6697,8 @@ mod tests {
                 commit_push_config: Some(workflow_spec::CommitPushStepConfig {
                     message_template: "{issue_key}: {ai_summary}".to_string(),
                     summary_prompt: None,
-                    agent: crate::domains::agents::AGENT_ID_LOCAL.to_string(),
-                    model: Some("qwen".to_string()),
+                    agent: crate::domains::agents::AGENT_ID_CLAUDE.to_string(),
+                    model: Some("haiku".to_string()),
                     effort: None,
                 }),
                 create_pr_config: None,
@@ -6744,10 +6741,6 @@ mod tests {
 
         h.runner.execute_workflow_sequence(task_id, wt, steps);
 
-        assert_eq!(
-            h.llm.commit_calls.load(std::sync::atomic::Ordering::SeqCst),
-            0
-        );
         assert!(
             !sentinel.exists(),
             "later workflow step must not execute after empty commit_push"
@@ -7304,7 +7297,7 @@ mod tests {
                     template_path: None,
                     custom_template: "Body".to_string(),
                     prompt: "Write PR".to_string(),
-                    agent: "local".to_string(),
+                    agent: "claude".to_string(),
                     model: None,
                     effort: None,
                     base_branch: Some("main".to_string()),
@@ -7504,7 +7497,7 @@ mod tests {
                     template_path: None,
                     custom_template: "PR template".to_string(),
                     prompt: "Create PR".to_string(),
-                    agent: "local".to_string(),
+                    agent: "claude".to_string(),
                     model: None,
                     effort: None,
                     base_branch: Some("main".to_string()),
@@ -7648,7 +7641,7 @@ mod tests {
                 template_path: None,
                 custom_template: "Body".to_string(),
                 prompt: "Write PR".to_string(),
-                agent: "local".to_string(),
+                agent: "claude".to_string(),
                 model: None,
                 effort: None,
                 base_branch: Some("main".to_string()),
@@ -7856,7 +7849,7 @@ mod tests {
                     template_path: None,
                     custom_template: "Body".to_string(),
                     prompt: "Write PR".to_string(),
-                    agent: "local".to_string(),
+                    agent: "claude".to_string(),
                     model: None,
                     effort: None,
                     base_branch: Some("main".to_string()),
@@ -7990,7 +7983,7 @@ mod tests {
                     template_path: None,
                     custom_template: "PR template".to_string(),
                     prompt: "Create PR".to_string(),
-                    agent: "local".to_string(),
+                    agent: "claude".to_string(),
                     model: None,
                     effort: None,
                     base_branch: Some("main".to_string()),
@@ -8347,7 +8340,7 @@ mod tests {
                     template_path: None,
                     custom_template: "Body".to_string(),
                     prompt: "Write PR".to_string(),
-                    agent: "local".to_string(),
+                    agent: "claude".to_string(),
                     model: None,
                     effort: None,
                     base_branch: Some("main".to_string()),

@@ -17,10 +17,6 @@ export class SettingsDialog {
       level: 3,
       name: "Notifications",
     });
-    this.llmsHeading = this.root.getByRole("heading", {
-      level: 3,
-      name: "LLMs",
-    });
     this.osHeading = this.root.getByRole("heading", {
       level: 3,
       name: "OS",
@@ -44,22 +40,8 @@ export class SettingsDialog {
     this.atlassianCard = this.root.getByTestId("connector-card-atlassian");
     this.githubCard = this.root.getByTestId("connector-card-github");
     this.slackCard = this.root.getByTestId("connector-card-slack");
-    this.avgInferenceStat = this.root.getByTestId("llm-stat-avg-inference");
-    this.avgTotalStat = this.root.getByTestId("llm-stat-avg-total");
     this.sendTestNotificationButton = this.root.getByRole("button", {
       name: "Send test notification",
-    });
-    this.downloadModelButton = this.root.getByRole("button", {
-      name: "Download",
-    });
-    this.cancelDownloadButton = this.root.getByRole("button", {
-      name: "Cancel",
-    });
-    this.clearUsageLogsButton = this.root.getByRole("button", {
-      name: "Clear",
-    });
-    this.deleteModelButton = this.root.getByRole("button", {
-      name: "Delete",
     });
   }
 
@@ -73,10 +55,6 @@ export class SettingsDialog {
 
   osSwitch(name) {
     return this.root.getByRole("switch", { name });
-  }
-
-  llmModelHeading(name) {
-    return this.root.getByRole("heading", { name, exact: true });
   }
 
   async openTab(name) {

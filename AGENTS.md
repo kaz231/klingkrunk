@@ -10,14 +10,12 @@ Run scoped checks while iterating; run `verify:fast` before finishing:
 
 - Frontend single test: `pnpm vitest run path/to/file.test.ts`
 - Design system / modified-files strict lint (0 ESLint errors or warnings): `pnpm run lint:ui`
-- Rust single unit test: `cargo test --workspace --lib --no-default-features <test_name>` (or scope with `-p klingkrunk-core` / `-p klingkrunk-app`)
-- Rust single integration suite: `cargo test -p klingkrunk-app --no-default-features --test <suite>`
+- Rust single unit test: `cargo test --workspace --lib <test_name>` (or scope with `-p klingkrunk-core` / `-p klingkrunk-app`)
+- Rust single integration suite: `cargo test -p klingkrunk-app --test <suite>`
 - Playwright single spec: `pnpm build && pnpm exec playwright test tests/e2e/<file>.spec.js` (prefix `PLAYWRIGHT_SANDBOX_STATIC=1` only if loopback TCP is blocked)
 - Fast gate (required before finishing): `pnpm run verify:fast`
 - Integration gate (DB, git/worktree, MCP/poller, runtime, E2E): `pnpm run verify:integration`
 - Perf gate (Criterion, Vitest bench, Playwright budgets): `pnpm run verify:perf`
-
-Always pass `--no-default-features` to `cargo test`/`cargo bench` unless editing `local-llm` (`mistralrs`), which compiles `candle`/Metal at `opt-level = 3`.
 
 ## Architecture & Invariants
 
@@ -32,7 +30,7 @@ Always pass `--no-default-features` to `cargo test`/`cargo bench` unless editing
 - **Backend architecture & boundaries (Cargo workspace: `crates/core/` + `src-tauri/`)**:
   - **Core crate (`crates/core/src/`)**: Tauri-free `klingkrunk-core` library crate owning shared infrastructure (`backoff`, `cli`, `db`, `diagnostics`, `exit_envelope`, `http`, `local_ipc`, `logging`, `os`, `paths`, `process_registry`, `text`, `workflow_runner`, `test_support`) and `domains`. `crates/core/src/lib.rs` declares only core modules and `domains` with no legacy `pub use` re-exports.
   - **Core `db/`**: `crates/core/src/db/` contains only `mod.rs`, `state.rs`, and `schema.rs` (connection config, `DbState`, schema & migrations) — never place domain repositories or re-exports in `db/`.
-  - **Domain catalogs (`crates/core/src/domains/`)**: Feature logic and table repositories (`*repository.rs`) live in Tauri-free domain catalogs under `crates/core/src/domains/` (`agents`, `connectors` [`atlassian`, `github`, `mcp`, `slack`], `git`, `issues`, `llm`, `orchestrators`, `projects`, `pull_requests`, `settings`, `tasks`, `telemetry`, `terminal`, `workflows`). Keep internal submodules private behind each catalog's `mod.rs` public facade.
+  - **Domain catalogs (`crates/core/src/domains/`)**: Feature logic and table repositories (`*repository.rs`) live in Tauri-free domain catalogs under `crates/core/src/domains/` (`agents`, `connectors` [`atlassian`, `github`, `mcp`, `slack`], `git`, `issues`, `orchestrators`, `projects`, `pull_requests`, `settings`, `tasks`, `telemetry`, `terminal`, `workflows`). Keep internal submodules private behind each catalog's `mod.rs` public facade.
   - **App shell (`src-tauri/src/`)**: Thin `klingkrunk-app` desktop shell (`src-tauri/src/lib.rs` declares only `app`, `diagnostics`, `os`, and `pub fn run()` with no legacy `pub use` re-exports). `src-tauri/src/app/` (`adapters/`, `commands/`, `notifications.rs`, `paths.rs`, `tray.rs`, `window_state.rs`) is the only backend layer allowed to import `tauri` or `tauri_plugin_*`, use `AppHandle` / `tauri::State`, or define `#[tauri::command]` handlers; it consumes only `tauri`, `klingkrunk_core`, and desktop `os/` adapters (enforced by automated boundary tests in `src-tauri/src/diagnostics.rs`).
 - **Service vs. feature separation (Rust & TS)**: Keep reusable infrastructure/domain services (`domains/agents/runner.rs`, `src/lib/transport/`, `src/lib/desktop/`, `src/lib/shared/`) separate from feature-specific slices (`domains/issues/draft.rs`, `src/lib/features/issue-specs/`). Import across features only via each slice's public `index.ts` barrel.
 - **External API & MCP parsing (Rust & TS)**: Parse external MCP/API responses against explicit, versioned schemas mapping only needed fields (e.g., `serde::Deserialize` DTOs for Atlassian MCP v2 in Rust; typed schemas/shape checks in TS). On unexpected payloads, log the raw response and return/throw an error instead of heuristic substring/fallback parsing.

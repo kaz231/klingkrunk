@@ -1,38 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, ToSql, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmUsageLog {
-    pub id: i64,
-    pub model_id: String,
-    pub task_type: String,
-    pub cold_load: bool,
-    pub model_load_ms: i64,
-    pub inference_ms: i64,
-    pub total_ms: i64,
-    pub prompt_chars: i64,
-    pub prompt_tokens: Option<i64>,
-    pub completion_tokens: Option<i64>,
-    pub output_text: Option<String>,
-    pub error: Option<String>,
-    pub created_at: String,
-}
-
-pub struct NewLlmUsageLog<'a> {
-    pub model_id: &'a str,
-    pub task_type: &'a str,
-    pub cold_load: bool,
-    pub model_load_ms: i64,
-    pub inference_ms: i64,
-    pub total_ms: i64,
-    pub prompt_chars: i64,
-    pub prompt_tokens: Option<i64>,
-    pub completion_tokens: Option<i64>,
-    pub output_text: Option<&'a str>,
-    pub error: Option<&'a str>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SkillUsage {
     pub name: String,
@@ -344,69 +312,6 @@ pub fn reset_steps_telemetry(
     Ok(())
 }
 
-pub fn insert_llm_usage_log(
-    conn: &Connection,
-    entry: &NewLlmUsageLog<'_>,
-) -> Result<(), rusqlite::Error> {
-    conn.execute(
-        "INSERT INTO llm_usage_logs (
-            model_id, task_type, cold_load, model_load_ms, inference_ms, total_ms,
-            prompt_chars, prompt_tokens, completion_tokens, output_text, error
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![
-            entry.model_id,
-            entry.task_type,
-            if entry.cold_load { 1 } else { 0 },
-            entry.model_load_ms,
-            entry.inference_ms,
-            entry.total_ms,
-            entry.prompt_chars,
-            entry.prompt_tokens,
-            entry.completion_tokens,
-            entry.output_text,
-            entry.error,
-        ],
-    )?;
-    Ok(())
-}
-
-pub fn list_llm_usage_logs(
-    conn: &Connection,
-    limit: i64,
-) -> Result<Vec<LlmUsageLog>, rusqlite::Error> {
-    let mut stmt = conn.prepare(
-        "SELECT id, model_id, task_type, cold_load, model_load_ms, inference_ms, total_ms,
-                prompt_chars, prompt_tokens, completion_tokens, output_text, error, created_at
-         FROM llm_usage_logs
-         ORDER BY id DESC
-         LIMIT ?1",
-    )?;
-    let rows = stmt.query_map([limit], |row| {
-        Ok(LlmUsageLog {
-            id: row.get(0)?,
-            model_id: row.get(1)?,
-            task_type: row.get(2)?,
-            cold_load: row.get::<_, i64>(3)? != 0,
-            model_load_ms: row.get(4)?,
-            inference_ms: row.get(5)?,
-            total_ms: row.get(6)?,
-            prompt_chars: row.get(7)?,
-            prompt_tokens: row.get(8)?,
-            completion_tokens: row.get(9)?,
-            output_text: row.get(10)?,
-            error: row.get(11)?,
-            created_at: row.get(12)?,
-        })
-    })?;
-
-    rows.collect()
-}
-
-pub fn clear_llm_usage_logs(conn: &Connection) -> Result<(), rusqlite::Error> {
-    conn.execute("DELETE FROM llm_usage_logs", [])?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,42 +407,6 @@ mod tests {
                 .diff_snapshot
                 .contains("diff --git a/a")
         );
-    }
-
-    #[test]
-    fn test_llm_usage_logs_crud() {
-        let conn = Connection::open_in_memory().unwrap();
-        init_schema(&conn).unwrap();
-
-        insert_llm_usage_log(
-            &conn,
-            &NewLlmUsageLog {
-                model_id: "qwen3-4b-instruct-2507",
-                task_type: "branch_title",
-                cold_load: true,
-                model_load_ms: 1450,
-                inference_ms: 620,
-                total_ms: 2070,
-                prompt_chars: 180,
-                prompt_tokens: Some(48),
-                completion_tokens: Some(7),
-                output_text: Some("fix-login-timeout"),
-                error: None,
-            },
-        )
-        .unwrap();
-
-        let logs = list_llm_usage_logs(&conn, 20).unwrap();
-        assert_eq!(logs.len(), 1);
-        assert!(logs[0].cold_load);
-        assert_eq!(logs[0].model_load_ms, 1450);
-        assert_eq!(logs[0].inference_ms, 620);
-        assert_eq!(logs[0].prompt_tokens, Some(48));
-        assert_eq!(logs[0].completion_tokens, Some(7));
-        assert_eq!(logs[0].output_text.as_deref(), Some("fix-login-timeout"));
-
-        clear_llm_usage_logs(&conn).unwrap();
-        assert!(list_llm_usage_logs(&conn, 20).unwrap().is_empty());
     }
 
     #[test]
@@ -745,60 +614,5 @@ mod tests {
                 .abs()
                 < 1e-9
         );
-    }
-
-    #[test]
-    fn list_llm_usage_logs_ordering_limit_and_error_fields() {
-        let conn = Connection::open_in_memory().unwrap();
-        init_schema(&conn).unwrap();
-
-        insert_llm_usage_log(
-            &conn,
-            &NewLlmUsageLog {
-                model_id: "m1",
-                task_type: "t1",
-                cold_load: false,
-                model_load_ms: 0,
-                inference_ms: 100,
-                total_ms: 100,
-                prompt_chars: 10,
-                prompt_tokens: Some(5),
-                completion_tokens: Some(2),
-                output_text: Some("ok"),
-                error: None,
-            },
-        )
-        .unwrap();
-        insert_llm_usage_log(
-            &conn,
-            &NewLlmUsageLog {
-                model_id: "m2",
-                task_type: "t2",
-                cold_load: true,
-                model_load_ms: 200,
-                inference_ms: 0,
-                total_ms: 200,
-                prompt_chars: 20,
-                prompt_tokens: None,
-                completion_tokens: None,
-                output_text: None,
-                error: Some("oom"),
-            },
-        )
-        .unwrap();
-
-        assert!(list_llm_usage_logs(&conn, 0).unwrap().is_empty());
-
-        let top_one = list_llm_usage_logs(&conn, 1).unwrap();
-        assert_eq!(top_one.len(), 1);
-        assert_eq!(top_one[0].model_id, "m2");
-        assert!(top_one[0].prompt_tokens.is_none());
-        assert!(top_one[0].completion_tokens.is_none());
-        assert!(top_one[0].output_text.is_none());
-        assert_eq!(top_one[0].error.as_deref(), Some("oom"));
-
-        let all = list_llm_usage_logs(&conn, 10).unwrap();
-        assert_eq!(all.len(), 2);
-        assert!(all[0].id > all[1].id);
     }
 }

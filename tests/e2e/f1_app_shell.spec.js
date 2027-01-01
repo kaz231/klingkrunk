@@ -2,7 +2,6 @@ import {
   createAtlassianStatus,
   createEmptySeed,
   createGithubAccount,
-  createLlmModel,
   createPopulatedSeed,
   createProject,
   createTask,
@@ -37,7 +36,6 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
           "get_atlassian_connector_status",
           "list_github_accounts",
           "list_slack_accounts",
-          "list_llm_models",
           "get_pr_poll_status",
         ].every((cmd) => cmds.has(cmd));
       })
@@ -498,13 +496,8 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
     await expect(app.sidebar.projectsCount).toHaveText("7");
   });
 
-  test("T1.5 StatusFooter pr-poll-status transitions and llm-download-progress Cancel", async ({
-    app,
-  }) => {
-    const seed = createPopulatedSeed({
-      llmModels: [createLlmModel({ status: "not_installed" })],
-    });
-    await app.boot(seed);
+  test("T1.5 StatusFooter pr-poll-status transitions", async ({ app }) => {
+    await app.boot(createPopulatedSeed());
 
     await app.emitEvent("pr-poll-status", {
       status: "idle",
@@ -542,34 +535,6 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
     });
     await expect(app.footer.text("GitHub: Rate limited")).toBeVisible();
     await expect(app.footer.text(/retry in \d+s/)).toBeVisible();
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "downloading",
-      downloadedBytes: 1248640560,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(
-      app.footer.text("Downloading Qwen3-4B-Instruct-2507"),
-    ).toBeVisible();
-    await expect(app.footer.text("50%")).toBeVisible();
-
-    await expect(app.footer.cancelDownloadButton).toBeEnabled();
-    await app.footer.cancelDownload();
-
-    await expect
-      .poll(async () => (await app.getCalls("cancel_llm_download")).length)
-      .toBe(1);
-    const cancelCalls = await app.getCalls("cancel_llm_download");
-    expect(cancelCalls[0].args).toEqual({
-      modelId: "qwen3-4b-instruct-2507",
-    });
-    await expect(
-      app.footer.text("Downloading Qwen3-4B-Instruct-2507"),
-    ).toHaveCount(0);
-    await expect(app.toast.root).toHaveCount(0);
   });
 
   test("T1.6 Global external link capture invokes open_external_url for https:// and http:// links", async ({
@@ -648,61 +613,6 @@ test.describe("Tier 2 — F1 App Shell Boundary & Error Cases", () => {
     await expect(appB.sidebar.emptyStateMessage).toBeVisible();
     await expect(appB.sidebar.archivedToggle).toHaveCount(0);
     await expect(appB.pageHeading("Archived only task")).toBeVisible();
-  });
-
-  test("T2.2 llm-download-progress verifying state, error toast, completed toast, and 4500ms auto-dismiss", async ({
-    app,
-  }) => {
-    await app.page.clock.install();
-    await app.boot(
-      createPopulatedSeed({
-        llmModels: [createLlmModel({ status: "not_installed" })],
-      }),
-    );
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "verifying",
-      downloadedBytes: 2497281120,
-      totalBytes: 2497281120,
-      error: null,
-    });
-
-    await expect(
-      app.footer.text("Verifying Qwen3-4B-Instruct-2507..."),
-    ).toBeVisible();
-    await expect(app.footer.text("100%")).toBeVisible();
-    await expect(app.footer.text(/\//)).toHaveCount(0);
-    await expect(app.footer.cancelDownloadButton).toBeDisabled();
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "error",
-      downloadedBytes: 0,
-      totalBytes: 2497281120,
-      error: "Checksum mismatch",
-    });
-
-    await expect(app.toast.root).toContainText("Checksum mismatch");
-    await expect(app.toast.root).toHaveAttribute("data-variant", "error");
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "completed",
-      downloadedBytes: 2497281120,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(app.toast.root).toContainText(
-      "Qwen3-4B-Instruct-2507 downloaded and verified.",
-    );
-    await expect(app.toast.root).toHaveAttribute("data-variant", "success");
-
-    await app.page.clock.fastForward(4600);
-    await expect(app.toast.root).toHaveCount(0);
   });
 
   test("T2.3 StatusFooter rate_limited boundaries (null, expired, >=60s) and 0 PRs pluralization", async ({
@@ -836,7 +746,6 @@ test.describe("Tier 2 — F1 App Shell Boundary & Error Cases", () => {
           );
           await app.failCommand("list_github_accounts", "GitHub down");
           await app.failCommand("list_slack_accounts", "Slack down");
-          await app.failCommand("list_llm_models", "LLM list down");
           await app.failCommand("get_pr_poll_status", "Poller down");
           await app.failCommand("open_external_url", "Opener unavailable");
         },
