@@ -8,9 +8,9 @@ pub use branches::{
     GitInfo, MergeabilityCheckOutcome, PullStatus, PullSyncErrorKind, check_mergeability,
     commit_with_message, ensure_branch_pushed_without_unpushed_commits,
     ensure_husky_worktree_support, fetch_origin, fetch_origin_branch, get_git_info,
-    get_head_commit, get_pull_status, has_staged_changes, is_branch_pushed_to_origin,
-    list_local_branches, list_remote_branches, pull_current_branch, push_head_with_upstream,
-    stage_all, switch_local_branch,
+    get_head_commit, get_pull_status, has_staged_changes, has_unpushed_commits,
+    is_branch_pushed_to_origin, list_local_branches, list_remote_branches, pull_current_branch,
+    push_head_with_upstream, stage_all, switch_local_branch,
 };
 pub use command::{
     HERMETIC_GIT_ENV, check_ssh_agent_ready, enable_hermetic_git_for_process, git_command,
