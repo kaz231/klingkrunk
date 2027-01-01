@@ -1017,6 +1017,25 @@ impl WorkflowRunner {
         start_node_override: Option<&str>,
         initial_override_step_key: Option<String>,
     ) -> WorkflowGraphRunSummary {
+        self.execute_workflow_graph_inner_with_base(
+            task_id,
+            worktree_path,
+            persisted,
+            start_node_override,
+            initial_override_step_key,
+            None,
+        )
+    }
+
+    pub(crate) fn execute_workflow_graph_inner_with_base(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        persisted: PersistedWorkflowGraph,
+        start_node_override: Option<&str>,
+        initial_override_step_key: Option<String>,
+        base_commit_override: Option<String>,
+    ) -> WorkflowGraphRunSummary {
         self.execute_workflow_graph_with_overrides(
             task_id,
             worktree_path,
@@ -1024,6 +1043,7 @@ impl WorkflowRunner {
             start_node_override,
             initial_override_step_key,
             None,
+            base_commit_override,
         )
     }
 
@@ -1043,9 +1063,11 @@ impl WorkflowRunner {
             Some(entry_node_key),
             None,
             Some((group_key.to_string(), loop_step_key)),
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_workflow_graph_with_overrides(
         &self,
         task_id: i64,
@@ -1054,14 +1076,16 @@ impl WorkflowRunner {
         start_node_override: Option<&str>,
         initial_override_step_key: Option<String>,
         initial_override_loop_step: Option<(String, String)>,
+        base_commit_override: Option<String>,
     ) -> WorkflowGraphRunSummary {
         let recorded_base_commit = self
             .repo
             .get_earliest_task_base_commit(task_id)
             .ok()
             .flatten();
-        let workflow_base_commit =
-            recorded_base_commit.or_else(|| git::get_head_commit(worktree_path));
+        let workflow_base_commit = recorded_base_commit
+            .or(base_commit_override)
+            .or_else(|| git::get_head_commit(worktree_path));
         let _ = self.load_or_init_blackboard(task_id, worktree_path);
 
         let existing_steps = self.repo.list_task_steps(task_id).unwrap_or_default();

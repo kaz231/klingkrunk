@@ -97,6 +97,77 @@ pub fn push_head_with_upstream(folder_path: &str) -> Result<String, String> {
     run_git_checked(Path::new(folder_path), &["push", "-u", "origin", "HEAD"])
 }
 
+fn count_commits_in_range(path: &Path, range: &str) -> Result<usize, String> {
+    let raw = run_git_checked(path, &["rev-list", "--count", range])?;
+    raw.trim()
+        .parse::<usize>()
+        .map_err(|e| format!("Failed to parse commit count for '{range}': {e}"))
+}
+
+/// Returns `true` when the current local branch has commits that have not yet been pushed
+/// to `origin` or its configured upstream tracking branch.
+///
+/// When no remote-tracking branch exists for the current branch (for example, a newly created
+/// branch before its first push), `base_commit` is checked so an unchanged base branch is not
+/// mistaken for newly created unpushed commits.
+pub fn has_unpushed_commits(folder_path: &str, base_commit: Option<&str>) -> Result<bool, String> {
+    let path = ensure_git_work_tree(folder_path)?;
+
+    if resolve_git_commit(path, "HEAD").is_none() {
+        return Ok(false);
+    }
+
+    let Some(branch) = run_git(path, &["symbolic-ref", "--short", "HEAD"]) else {
+        return Err(
+            "HEAD is detached. Switch to a local branch before checking for unpushed commits."
+                .to_string(),
+        );
+    };
+
+    let origin_tracking_ref = format!("refs/remotes/origin/{branch}");
+    if resolve_git_commit(path, &origin_tracking_ref).is_some() {
+        let range = format!("{origin_tracking_ref}..HEAD");
+        return Ok(count_commits_in_range(path, &range)? > 0);
+    }
+
+    if let Some(upstream) = run_git(
+        path,
+        &[
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+        ],
+    ) {
+        let range = format!("{upstream}..HEAD");
+        return Ok(count_commits_in_range(path, &range)? > 0);
+    }
+
+    if let Some(raw_base) = base_commit.map(str::trim).filter(|s| !s.is_empty())
+        && validate_git_ref_input(raw_base, "base commit").is_ok()
+        && resolve_git_commit(path, raw_base).is_some()
+    {
+        let range = format!("{raw_base}..HEAD");
+        return Ok(count_commits_in_range(path, &range)? > 0);
+    }
+
+    let has_origin_refs =
+        run_git(path, &["for-each-ref", "--count=1", "refs/remotes/origin"]).is_some();
+    if has_origin_refs {
+        let raw = run_git_checked(
+            path,
+            &["rev-list", "--count", "HEAD", "--not", "--remotes=origin"],
+        )?;
+        let count = raw
+            .trim()
+            .parse::<usize>()
+            .map_err(|e| format!("Failed to parse unpushed commit count: {e}"))?;
+        return Ok(count > 0);
+    }
+
+    Ok(run_git(path, &["remote", "get-url", "origin"]).is_some())
+}
+
 /// If the worktree has `.husky/` hooks that reference `.husky/_/husky.sh` (which is gitignored)
 /// and `.husky/_/` is missing in the worktree, copies `.husky/_/` from the main repository if present.
 /// Returns `Some(message)` if copied so the caller can log it.
@@ -1460,5 +1531,97 @@ mod tests {
         fs::create_dir_all(&no_remote).unwrap();
         init_repo_with_commit(&no_remote, "main");
         assert!(fetch_origin_branch(no_remote.to_str().unwrap(), "main").is_err());
+    }
+
+    #[test]
+    fn test_has_unpushed_commits_across_tracking_and_base_commit_states() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let base = tmp.path();
+
+        // Missing or non-git directory returns error.
+        assert!(has_unpushed_commits(base.join("missing").to_str().unwrap(), None).is_err());
+        assert!(has_unpushed_commits(base.to_str().unwrap(), None).is_err());
+
+        // Local-only repo without remote or commits (unborn HEAD) returns false.
+        let unborn = base.join("unborn");
+        fs::create_dir_all(&unborn).unwrap();
+        git(&unborn, &["init", "-b", "main"]);
+        assert!(!has_unpushed_commits(unborn.to_str().unwrap(), None).unwrap());
+
+        // Local-only repo without origin remote returns false when unchanged from base_commit or no base_commit.
+        let local_only = base.join("local-only");
+        fs::create_dir_all(&local_only).unwrap();
+        init_repo_with_commit(&local_only, "main");
+        let local_init = get_head_commit(local_only.to_str().unwrap()).unwrap();
+        assert!(!has_unpushed_commits(local_only.to_str().unwrap(), None).unwrap());
+        assert!(!has_unpushed_commits(local_only.to_str().unwrap(), Some(&local_init)).unwrap());
+
+        // Repo with bare origin remote.
+        let bare = base.join("origin.git");
+        let work = base.join("work");
+        fs::create_dir_all(&bare).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        git(&bare, &["init", "--bare", "-b", "main"]);
+        init_repo_with_commit(&work, "main");
+        let remote_url = format!("file://{}", bare.display());
+        git(&work, &["remote", "add", "origin", &remote_url]);
+        let work_str = work.to_str().unwrap();
+        let init_sha = get_head_commit(work_str).unwrap();
+
+        // Before initial push: unchanged relative to base_commit => false; with None => true.
+        assert!(!has_unpushed_commits(work_str, Some(&init_sha)).unwrap());
+        assert!(has_unpushed_commits(work_str, None).unwrap());
+
+        // Push main to origin => now up to date (even when base_commit is None).
+        git(&work, &["push", "-u", "origin", "main"]);
+        assert!(!has_unpushed_commits(work_str, None).unwrap());
+        assert!(!has_unpushed_commits(work_str, Some(&init_sha)).unwrap());
+
+        // Local commit ahead of origin/main => true.
+        fs::write(work.join("one.txt"), "one\n").unwrap();
+        git(&work, &["add", "one.txt"]);
+        git(&work, &["commit", "-m", "local one"]);
+        let one_sha = get_head_commit(work_str).unwrap();
+        assert!(has_unpushed_commits(work_str, None).unwrap());
+        assert!(has_unpushed_commits(work_str, Some(&one_sha)).unwrap());
+
+        // Pushing brings main back in sync => false even when base_commit is earlier init_sha.
+        git(&work, &["push", "origin", "main"]);
+        assert!(!has_unpushed_commits(work_str, None).unwrap());
+        assert!(!has_unpushed_commits(work_str, Some(&init_sha)).unwrap());
+
+        // New feature branch branched off origin/main (no upstream, no origin/feat) => false while unchanged.
+        git(&work, &["checkout", "-b", "feat/new"]);
+        let feat_base = get_head_commit(work_str).unwrap();
+        assert!(!has_unpushed_commits(work_str, Some(&feat_base)).unwrap());
+        assert!(!has_unpushed_commits(work_str, None).unwrap());
+
+        // New commit on feat/new before first push => true (with or without base_commit).
+        fs::write(work.join("feat.txt"), "feat\n").unwrap();
+        git(&work, &["add", "feat.txt"]);
+        git(&work, &["commit", "-m", "feat commit"]);
+        assert!(has_unpushed_commits(work_str, Some(&feat_base)).unwrap());
+        assert!(has_unpushed_commits(work_str, None).unwrap());
+
+        // Detached HEAD returns an error.
+        git(&work, &["checkout", "--detach", "HEAD"]);
+        assert!(has_unpushed_commits(work_str, Some(&feat_base)).is_err());
+
+        // Custom upstream remote (not named origin) is detected via @{upstream}.
+        let alt_bare = base.join("alt.git");
+        fs::create_dir_all(&alt_bare).unwrap();
+        git(&alt_bare, &["init", "--bare", "-b", "alt-branch"]);
+        let alt_work = base.join("alt-work");
+        fs::create_dir_all(&alt_work).unwrap();
+        init_repo_with_commit(&alt_work, "alt-branch");
+        let alt_url = format!("file://{}", alt_bare.display());
+        git(&alt_work, &["remote", "add", "upstream", &alt_url]);
+        git(&alt_work, &["push", "-u", "upstream", "alt-branch"]);
+        let alt_str = alt_work.to_str().unwrap();
+        assert!(!has_unpushed_commits(alt_str, None).unwrap());
+        fs::write(alt_work.join("alt.txt"), "alt\n").unwrap();
+        git(&alt_work, &["add", "alt.txt"]);
+        git(&alt_work, &["commit", "-m", "alt commit"]);
+        assert!(has_unpushed_commits(alt_str, None).unwrap());
     }
 }

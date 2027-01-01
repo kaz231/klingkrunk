@@ -134,12 +134,37 @@ pub(crate) fn run_commit_push_step(
     task_id: i64,
     item: &WorkflowExecutionStep,
     worktree_path: &str,
+    workflow_base_commit: Option<&str>,
     cfg: &workflow_spec::CommitPushStepConfig,
 ) -> bool {
-    run_commit_push_step_inner(runner, task_id, item, worktree_path, cfg, None)
+    run_commit_push_step_inner(
+        runner,
+        task_id,
+        item,
+        worktree_path,
+        workflow_base_commit,
+        cfg,
+        None,
+    )
 }
 
-fn run_commit_push_step_inner(
+fn fail_commit_push_step(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    message: &str,
+) -> bool {
+    runner.emit_and_append_log(task_id, &item.step_key, message);
+    runner.finish_step(
+        task_id,
+        &item.step_key,
+        STEP_STATUS_FAILED,
+        Some(&item.command),
+    );
+    false
+}
+
+fn commit_staged_changes(
     runner: &WorkflowRunner,
     task_id: i64,
     item: &WorkflowExecutionStep,
@@ -147,51 +172,6 @@ fn run_commit_push_step_inner(
     cfg: &workflow_spec::CommitPushStepConfig,
     codex_binary: Option<&Path>,
 ) -> bool {
-    runner.emit_and_append_log(
-        task_id,
-        &item.step_key,
-        "Staging all changes (git add -A)...\n",
-    );
-    if let Err(err) = git::stage_all(worktree_path) {
-        runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-        runner.finish_step(
-            task_id,
-            &item.step_key,
-            STEP_STATUS_FAILED,
-            Some(&item.command),
-        );
-        return false;
-    }
-
-    let has_changes = match git::has_staged_changes(worktree_path) {
-        Ok(changed) => changed,
-        Err(err) => {
-            runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-            runner.finish_step(
-                task_id,
-                &item.step_key,
-                STEP_STATUS_FAILED,
-                Some(&item.command),
-            );
-            return false;
-        }
-    };
-
-    if !has_changes {
-        runner.emit_and_append_log(
-            task_id,
-            &item.step_key,
-            "No file changes found in worktree (no added, modified, or removed files). Stopping workflow without pushing.\n",
-        );
-        runner.finish_step(
-            task_id,
-            &item.step_key,
-            STEP_STATUS_FAILED,
-            Some(&item.command),
-        );
-        return false;
-    }
-
     if let Some(husky_msg) = git::ensure_husky_worktree_support(worktree_path) {
         runner.emit_and_append_log(task_id, &item.step_key, &husky_msg);
     }
@@ -199,32 +179,20 @@ fn run_commit_push_step_inner(
     let task = match runner.repo.get_task(task_id) {
         Ok(Some(t)) => t,
         Ok(None) => {
-            runner.emit_and_append_log(
+            return fail_commit_push_step(
+                runner,
                 task_id,
-                &item.step_key,
+                item,
                 &format!("Task {task_id} not found.\n"),
             );
-            runner.finish_step(
-                task_id,
-                &item.step_key,
-                STEP_STATUS_FAILED,
-                Some(&item.command),
-            );
-            return false;
         }
         Err(err) => {
-            runner.emit_and_append_log(
+            return fail_commit_push_step(
+                runner,
                 task_id,
-                &item.step_key,
+                item,
                 &format!("Failed to load task {task_id}: {err}\n"),
             );
-            runner.finish_step(
-                task_id,
-                &item.step_key,
-                STEP_STATUS_FAILED,
-                Some(&item.command),
-            );
-            return false;
         }
     };
 
@@ -236,14 +204,7 @@ fn run_commit_push_step_inner(
             match git::get_staged_status_and_diff(worktree_path, MAX_COMMIT_DIFF_CHARS) {
                 Ok(pair) => pair,
                 Err(err) => {
-                    runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-                    runner.finish_step(
-                        task_id,
-                        &item.step_key,
-                        STEP_STATUS_FAILED,
-                        Some(&item.command),
-                    );
-                    return false;
+                    return fail_commit_push_step(runner, task_id, item, &format!("{err}\n"));
                 }
             };
 
@@ -309,18 +270,12 @@ fn run_commit_push_step_inner(
                 summary
             }
             Err(err) => {
-                runner.emit_and_append_log(
+                return fail_commit_push_step(
+                    runner,
                     task_id,
-                    &item.step_key,
+                    item,
                     &format!("Failed to generate commit summary: {err}\n"),
                 );
-                runner.finish_step(
-                    task_id,
-                    &item.step_key,
-                    STEP_STATUS_FAILED,
-                    Some(&item.command),
-                );
-                return false;
             }
         }
     } else {
@@ -332,18 +287,7 @@ fn run_commit_push_step_inner(
             .trim()
             .to_string();
     if commit_message.is_empty() {
-        runner.emit_and_append_log(
-            task_id,
-            &item.step_key,
-            "Rendered commit message is empty.\n",
-        );
-        runner.finish_step(
-            task_id,
-            &item.step_key,
-            STEP_STATUS_FAILED,
-            Some(&item.command),
-        );
-        return false;
+        return fail_commit_push_step(runner, task_id, item, "Rendered commit message is empty.\n");
     }
 
     runner.emit_and_append_log(
@@ -356,30 +300,73 @@ fn run_commit_push_step_inner(
             if !out.is_empty() {
                 runner.emit_and_append_log(task_id, &item.step_key, &format!("{out}\n"));
             }
+            true
         }
+        Err(err) => fail_commit_push_step(runner, task_id, item, &format!("{err}\n")),
+    }
+}
+
+fn run_commit_push_step_inner(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    workflow_base_commit: Option<&str>,
+    cfg: &workflow_spec::CommitPushStepConfig,
+    codex_binary: Option<&Path>,
+) -> bool {
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        "Staging all changes (git add -A)...\n",
+    );
+    if let Err(err) = git::stage_all(worktree_path) {
+        return fail_commit_push_step(runner, task_id, item, &format!("{err}\n"));
+    }
+
+    let has_changes = match git::has_staged_changes(worktree_path) {
+        Ok(changed) => changed,
         Err(err) => {
-            runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-            runner.finish_step(
-                task_id,
-                &item.step_key,
-                STEP_STATUS_FAILED,
-                Some(&item.command),
-            );
+            return fail_commit_push_step(runner, task_id, item, &format!("{err}\n"));
+        }
+    };
+
+    if has_changes {
+        if !commit_staged_changes(runner, task_id, item, worktree_path, cfg, codex_binary) {
             return false;
+        }
+    } else {
+        match git::has_unpushed_commits(worktree_path, workflow_base_commit) {
+            Ok(true) => {
+                runner.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "No staged changes found in worktree, but found unpushed local commit(s) on current branch. Pushing existing commits...\n",
+                );
+            }
+            Ok(false) => {
+                return fail_commit_push_step(
+                    runner,
+                    task_id,
+                    item,
+                    "No file changes found in worktree and no unpushed local commits exist. Stopping workflow without pushing.\n",
+                );
+            }
+            Err(err) => {
+                return fail_commit_push_step(
+                    runner,
+                    task_id,
+                    item,
+                    &format!("Failed to check for unpushed local commits: {err}\n"),
+                );
+            }
         }
     }
 
     if let Err(err) =
         ensure_ssh_agent_ready_for_remote(runner, task_id, &item.step_key, worktree_path)
     {
-        runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-        runner.finish_step(
-            task_id,
-            &item.step_key,
-            STEP_STATUS_FAILED,
-            Some(&item.command),
-        );
-        return false;
+        return fail_commit_push_step(runner, task_id, item, &format!("{err}\n"));
     }
 
     runner.emit_and_append_log(
@@ -400,16 +387,7 @@ fn run_commit_push_step_inner(
             );
             true
         }
-        Err(err) => {
-            runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-            runner.finish_step(
-                task_id,
-                &item.step_key,
-                STEP_STATUS_FAILED,
-                Some(&item.command),
-            );
-            false
-        }
+        Err(err) => fail_commit_push_step(runner, task_id, item, &format!("{err}\n")),
     }
 }
 
@@ -536,6 +514,7 @@ mod tests {
             fx.task_id,
             &fx.item,
             fx.work.to_str().unwrap(),
+            None,
             &fx.cfg
         ));
         assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 1);
@@ -564,12 +543,14 @@ mod tests {
     #[test]
     fn commit_push_step_fails_without_pushing_when_worktree_has_no_changes() {
         let fx = setup_commit_push_fixture(false);
+        let base_commit = git::get_head_commit(fx.work.to_str().unwrap());
 
         assert!(!run_commit_push_step(
             &fx.harness.runner,
             fx.task_id,
             &fx.item,
             fx.work.to_str().unwrap(),
+            base_commit.as_deref(),
             &fx.cfg
         ));
         assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 0);
@@ -589,6 +570,226 @@ mod tests {
             !git::is_branch_pushed_to_origin(fx.work.to_str().unwrap(), "main").unwrap(),
             "push_head_with_upstream must be skipped when no file changes exist"
         );
+
+        // Even when origin/main is already pushed and workflow_base_commit is None,
+        // an unchanged worktree still fails without pushing.
+        let fx_pushed = setup_commit_push_fixture(true);
+        let head_before = git::get_head_commit(fx_pushed.work.to_str().unwrap()).unwrap();
+        assert!(!run_commit_push_step(
+            &fx_pushed.harness.runner,
+            fx_pushed.task_id,
+            &fx_pushed.item,
+            fx_pushed.work.to_str().unwrap(),
+            None,
+            &fx_pushed.cfg
+        ));
+        assert_eq!(fx_pushed.harness.llm.commit_calls.load(Ordering::SeqCst), 0);
+        let conn = fx_pushed.harness.conn.lock().unwrap();
+        let step = db::get_task_step(&conn, fx_pushed.task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, STEP_STATUS_FAILED);
+        assert!(step.logs.contains("No file changes found in worktree"));
+        assert!(!step.logs.contains("Pushing"));
+        drop(conn);
+        assert_eq!(
+            git::get_head_commit(fx_pushed.work.to_str().unwrap()).unwrap(),
+            head_before
+        );
+    }
+
+    #[test]
+    fn commit_push_step_retries_failed_push_with_existing_unpushed_commit() {
+        let fx = setup_commit_push_fixture(true);
+        let bare_url = format!("file://{}", fx._tmp.path().join("origin.git").display());
+        let broken_url = format!("file://{}", fx._tmp.path().join("missing.git").display());
+
+        // Break origin so the initial commit succeeds locally but the push fails.
+        run_git(&fx.work, &["remote", "set-url", "origin", &broken_url]);
+        std::fs::write(fx.work.join("retry.txt"), "retry payload\n").unwrap();
+        *fx.harness.llm.commit_result.lock().unwrap() = Ok("add retry file".to_string());
+
+        assert!(!run_commit_push_step(
+            &fx.harness.runner,
+            fx.task_id,
+            &fx.item,
+            fx.work.to_str().unwrap(),
+            None,
+            &fx.cfg
+        ));
+        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 1);
+
+        let committed_sha = git::get_head_commit(fx.work.to_str().unwrap()).unwrap();
+        {
+            let conn = fx.harness.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, STEP_STATUS_FAILED);
+            assert!(
+                step.logs
+                    .contains("Committing with message: #101: add retry file")
+            );
+        }
+
+        // Restore origin and retry Commit & Push with a clean worktree (unpushed commit only).
+        run_git(&fx.work, &["remote", "set-url", "origin", &bare_url]);
+        {
+            let conn = fx.harness.conn.lock().unwrap();
+            db::upsert_task_step(
+                &conn,
+                fx.task_id,
+                "workflow_step_1",
+                "Commit & Push",
+                "in_progress",
+                Some("commit_push"),
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+        }
+
+        assert!(run_commit_push_step(
+            &fx.harness.runner,
+            fx.task_id,
+            &fx.item,
+            fx.work.to_str().unwrap(),
+            None,
+            &fx.cfg
+        ));
+        // Must skip LLM summary generation and commit_with_message on retry.
+        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            git::get_head_commit(fx.work.to_str().unwrap()).unwrap(),
+            committed_sha
+        );
+
+        let conn = fx.harness.conn.lock().unwrap();
+        let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, STEP_STATUS_COMPLETED);
+        assert!(step.logs.contains("found unpushed local commit(s)"));
+        assert!(step.logs.contains("Pushing to origin"));
+        assert!(!step.logs.contains("Generating commit summary"));
+        assert!(!step.logs.contains("Committing with message"));
+        drop(conn);
+
+        assert!(!git::has_unpushed_commits(fx.work.to_str().unwrap(), None).unwrap());
+    }
+
+    #[test]
+    fn commit_push_step_retries_unpushed_commit_on_new_branch_without_upstream() {
+        let fx = setup_commit_push_fixture(true);
+        let work_str = fx.work.to_str().unwrap();
+        let bare_url = format!("file://{}", fx._tmp.path().join("origin.git").display());
+        let broken_url = format!("file://{}", fx._tmp.path().join("missing.git").display());
+
+        run_git(&fx.work, &["checkout", "-b", "feat/retry-unpushed"]);
+        let base_commit = git::get_head_commit(work_str);
+
+        // Unchanged new branch without staged changes or commits must still fail without pushing.
+        assert!(!run_commit_push_step(
+            &fx.harness.runner,
+            fx.task_id,
+            &fx.item,
+            work_str,
+            base_commit.as_deref(),
+            &fx.cfg
+        ));
+        assert!(
+            !git::is_branch_pushed_to_origin(work_str, "feat/retry-unpushed").unwrap(),
+            "unchanged feature branch must not be pushed"
+        );
+
+        // Simulate commit succeeding while push fails on the first attempt.
+        run_git(&fx.work, &["remote", "set-url", "origin", &broken_url]);
+        std::fs::write(fx.work.join("feature.txt"), "feature\n").unwrap();
+        *fx.harness.llm.commit_result.lock().unwrap() = Ok("add feature".to_string());
+        assert!(!run_commit_push_step(
+            &fx.harness.runner,
+            fx.task_id,
+            &fx.item,
+            work_str,
+            base_commit.as_deref(),
+            &fx.cfg
+        ));
+        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 1);
+
+        // Restore origin and retry with workflow_base_commit set.
+        run_git(&fx.work, &["remote", "set-url", "origin", &bare_url]);
+        assert!(run_commit_push_step(
+            &fx.harness.runner,
+            fx.task_id,
+            &fx.item,
+            work_str,
+            base_commit.as_deref(),
+            &fx.cfg
+        ));
+        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 1);
+        assert!(git::is_branch_pushed_to_origin(work_str, "feat/retry-unpushed").unwrap());
+        assert!(!git::has_unpushed_commits(work_str, base_commit.as_deref()).unwrap());
+    }
+
+    #[test]
+    fn commit_push_step_fails_and_logs_error_when_unpushed_check_or_retry_push_fails() {
+        // Case 1: unpushed commit exists, but retry push fails -> failed + error logged.
+        let fx = setup_commit_push_fixture(true);
+        let work_str = fx.work.to_str().unwrap();
+        let broken_url = format!("file://{}", fx._tmp.path().join("missing.git").display());
+        run_git(&fx.work, &["remote", "set-url", "origin", &broken_url]);
+        std::fs::write(fx.work.join("local.txt"), "local\n").unwrap();
+        run_git(&fx.work, &["add", "local.txt"]);
+        run_git(&fx.work, &["commit", "-m", "local unpushed commit"]);
+
+        assert!(!run_commit_push_step(
+            &fx.harness.runner,
+            fx.task_id,
+            &fx.item,
+            work_str,
+            None,
+            &fx.cfg
+        ));
+        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 0);
+        {
+            let conn = fx.harness.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, STEP_STATUS_FAILED);
+            assert!(step.logs.contains("found unpushed local commit(s)"));
+            assert!(step.logs.contains("Pushing to origin"));
+            assert!(step.logs.contains("git push -u origin HEAD"));
+        }
+
+        // Case 2: unpushed commit check itself errors (detached HEAD) -> failed + error logged.
+        let fx_detached = setup_commit_push_fixture(true);
+        let detached_str = fx_detached.work.to_str().unwrap();
+        run_git(&fx_detached.work, &["checkout", "--detach", "HEAD"]);
+        assert!(!run_commit_push_step(
+            &fx_detached.harness.runner,
+            fx_detached.task_id,
+            &fx_detached.item,
+            detached_str,
+            None,
+            &fx_detached.cfg
+        ));
+        assert_eq!(
+            fx_detached.harness.llm.commit_calls.load(Ordering::SeqCst),
+            0
+        );
+        let conn = fx_detached.harness.conn.lock().unwrap();
+        let step = db::get_task_step(&conn, fx_detached.task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, STEP_STATUS_FAILED);
+        assert!(
+            step.logs
+                .contains("Failed to check for unpushed local commits")
+        );
+        assert!(step.logs.contains("HEAD is detached"));
+        assert!(!step.logs.contains("Pushing"));
     }
 
     #[test]
@@ -641,6 +842,7 @@ printf '%s\n' '{{"type":"turn.completed"}}'
             fx.task_id,
             &fx.item,
             fx.work.to_str().unwrap(),
+            None,
             &fx.cfg,
             Some(&stub),
         ));
