@@ -413,9 +413,21 @@ export interface GraphNodeHandler<
 }
 
 /**
+ * Axis-aligned obstacle rectangle in canvas coordinates used for edge routing.
+ */
+export interface GraphObstacleRect {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
  * Geometry and payload inputs passed to an edge handler's path router.
  */
 export interface GraphEdgePathInput<TData = unknown> {
+  readonly edgeId?: string;
   readonly sourceX: number;
   readonly sourceY: number;
   readonly targetX: number;
@@ -423,6 +435,8 @@ export interface GraphEdgePathInput<TData = unknown> {
   readonly sourcePosition: Position;
   readonly targetPosition: Position;
   readonly data?: TData;
+  readonly routedPath?: GraphEdgePath;
+  readonly obstacles?: readonly GraphObstacleRect[];
 }
 
 /**

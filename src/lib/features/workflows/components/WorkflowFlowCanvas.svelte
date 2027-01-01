@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import {
     Background,
     BackgroundVariant,
@@ -11,6 +11,12 @@
     type NodeTypes,
   } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
+  import {
+    collectMeasuredNodeSizes,
+    ensureAvoidRouterReady,
+    onAvoidRouterReady,
+    routeGraphLayoutEdges,
+  } from "$lib/shared/graph";
   import {
     Button,
     BUTTON_SIZE,
@@ -57,12 +63,60 @@
 
   const parentCtx = getWorkflowFlowContext();
   const hoverState = createFlowHoverState();
+  let avoidVersion = $state(0);
+
+  const unsubscribeAvoid = onAvoidRouterReady(() => {
+    avoidVersion += 1;
+  });
+
+  onMount(() => {
+    void ensureAvoidRouterReady();
+  });
+
+  onDestroy(() => {
+    unsubscribeAvoid();
+  });
 
   let activeGraphService = $derived(
     graphServiceProp ?? parentCtx?.graphService ?? getWorkflowGraphService(),
   );
   let nodeTypes: NodeTypes = $derived(activeGraphService.getNodeTypes());
   let edgeTypes: EdgeTypes = $derived(activeGraphService.getEdgeTypes());
+
+  let canvasEl = $state<HTMLElement | null>(null);
+  let flowNodes = $state.raw<Node[]>([]);
+  let flowEdges = $state.raw<Edge[]>([]);
+  let nodeIdsKey = $derived(flowNodes.map((node) => node.id).join("|"));
+
+  let routedEdgePaths = $derived.by(() => {
+    void avoidVersion;
+    const registry = activeGraphService.getRegistry();
+    return routeGraphLayoutEdges({
+      nodes: graph.nodes.map((node) => ({
+        id: node.id,
+        position: node.position,
+        width: node.width,
+        height: node.height,
+        parentId: node.parentId ?? null,
+        isContainer:
+          registry.hasNodeHandler(node.type) &&
+          Boolean(registry.getNodeHandler(node.type).isContainer),
+      })),
+      edges: graph.edges.map((edge) => ({
+        id: edge.id,
+        source: edge.source,
+        target: edge.target,
+        sourceHandle: edge.sourceHandle,
+        targetHandle: edge.targetHandle,
+        sourceOffset: edge.data?.sourceOffset,
+        targetOffset: edge.data?.targetOffset,
+        stepPosition: edge.data?.stepPosition,
+        labelOffsetX: edge.data?.labelOffsetX,
+        labelOffsetY: edge.data?.labelOffsetY,
+      })),
+      measuredSizes: collectMeasuredNodeSizes(flowNodes),
+    });
+  });
 
   setWorkflowFlowContext({
     get graphService() {
@@ -83,6 +137,9 @@
     get hoveredEdgeIds() {
       return hoverState.hoveredEdgeIds;
     },
+    get routedEdgePaths() {
+      return routedEdgePaths;
+    },
     selectElement(elementId) {
       parentCtx?.selectElement?.(elementId);
     },
@@ -96,11 +153,6 @@
       hoverState.leaveEdgeLabel(edgeId);
     },
   });
-
-  let canvasEl = $state<HTMLElement | null>(null);
-  let flowNodes = $state.raw<Node[]>([]);
-  let flowEdges = $state.raw<Edge[]>([]);
-  let nodeIdsKey = $derived(flowNodes.map((node) => node.id).join("|"));
 
   $effect.pre(() => {
     void flowKey;

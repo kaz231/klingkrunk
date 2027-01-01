@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import {
     Background,
@@ -11,7 +11,14 @@
   } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
   import type { AgentApprovalEvent } from "$lib/features/approvals";
-  import type { GraphEdgeHighlightState, GraphSize } from "$lib/shared/graph";
+  import {
+    collectMeasuredNodeSizes,
+    ensureAvoidRouterReady,
+    onAvoidRouterReady,
+    routeGraphLayoutEdges,
+    type GraphEdgeHighlightState,
+    type GraphSize,
+  } from "$lib/shared/graph";
   import {
     BADGE_SIZE,
     BADGE_VARIANT,
@@ -150,6 +157,20 @@
   let model = $derived(graph.model);
 
   const hoverState = createFlowHoverState();
+  let avoidVersion = $state(0);
+
+  const unsubscribeAvoid = onAvoidRouterReady(() => {
+    avoidVersion += 1;
+  });
+
+  onMount(() => {
+    void ensureAvoidRouterReady();
+  });
+
+  onDestroy(() => {
+    unsubscribeAvoid();
+  });
+
   let canvasEl = $state<HTMLElement | null>(null);
   let flowNodes = $state.raw<Node[]>([]);
   let flowEdges = $state.raw<Edge[]>([]);
@@ -164,6 +185,34 @@
       sizes.set(node.id, { width: node.width, height: node.height });
     }
     return sizes;
+  });
+
+  let routedEdgePaths = $derived.by(() => {
+    void avoidVersion;
+    const registry = timelineGraphService.getRegistry();
+    return routeGraphLayoutEdges({
+      nodes: graph.nodes.map((node) => ({
+        id: node.id,
+        position: node.position,
+        width: node.width,
+        height: node.height,
+        parentId: node.parentId ?? null,
+        isContainer:
+          registry.hasNodeHandler(node.type) &&
+          Boolean(registry.getNodeHandler(node.type).isContainer),
+      })),
+      edges: graph.edges.map((edge) => ({
+        id: edge.id,
+        source: edge.source,
+        target: edge.target,
+        sourceHandle: edge.sourceHandle,
+        targetHandle: edge.targetHandle,
+        sourceOffset: edge.layoutMeta?.sourceOffset,
+        targetOffset: edge.layoutMeta?.targetOffset,
+        stepPosition: edge.layoutMeta?.stepPosition,
+      })),
+      measuredSizes: collectMeasuredNodeSizes(flowNodes, nodeSizes),
+    });
   });
 
   let edgeHighlights = $derived.by(() => {
@@ -264,6 +313,9 @@
     },
     get edgeHighlights() {
       return edgeHighlights;
+    },
+    get routedEdgePaths() {
+      return routedEdgePaths;
     },
     get hoveredNodeIds() {
       return hoverState.hoveredNodeIds;

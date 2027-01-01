@@ -2360,5 +2360,32 @@ test.describe("Tier 3 — Unified Graph Branches, Loop Groups & Validation", () 
     await app.workflows.canvas.locator(".svelte-flow__controls").hover();
     await expect(app.workflows.highlightedEdgeLabels()).toHaveCount(0);
     await expect(app.workflows.highlightedEdgePaths()).toHaveCount(0);
+
+    // 7. Loop-back edge routes around member nodes with rounded corners without overlapping step cards
+    const loopEdgePathD = await app.workflows.canvas
+      .locator(
+        '[data-testid="workflow-edge-path"][data-edge-source="node:step_2"][data-edge-target="node:step_1"] .svelte-flow__edge-path',
+      )
+      .first()
+      .getAttribute("d");
+    expect(loopEdgePathD).toMatch(/^M /);
+    expect(loopEdgePathD).toContain(" Q ");
+
+    const loopLabelBox = await loopBackLabel.boundingBox();
+    const step1Box = await app.workflows.stepNodes.nth(0).boundingBox();
+    const step2Box = await app.workflows.stepNodes.nth(1).boundingBox();
+    expect(loopLabelBox).toBeTruthy();
+    expect(step1Box).toBeTruthy();
+    expect(step2Box).toBeTruthy();
+    const loopCenterX = loopLabelBox.x + loopLabelBox.width / 2;
+    const loopCenterY = loopLabelBox.y + loopLabelBox.height / 2;
+    for (const box of [step1Box, step2Box]) {
+      const overlaps =
+        loopCenterX >= box.x &&
+        loopCenterX <= box.x + box.width &&
+        loopCenterY >= box.y &&
+        loopCenterY <= box.y + box.height;
+      expect(overlaps).toBe(false);
+    }
   });
 });

@@ -1,5 +1,9 @@
 import { getContext, setContext } from "svelte";
-import type { GraphInput, GraphService } from "$lib/shared/graph";
+import type {
+  GraphEdgePath,
+  GraphInput,
+  GraphService,
+} from "$lib/shared/graph";
 import type { WorkflowNodeHandlerContext } from "./nodes/shared.js";
 import type {
   WorkflowGraphEdgeDraft,
@@ -27,6 +31,7 @@ export interface WorkflowFlowContext {
   readonly selectedElementId: string | null;
   readonly hoveredNodeIds?: ReadonlySet<string>;
   readonly hoveredEdgeIds?: ReadonlySet<string>;
+  readonly routedEdgePaths?: ReadonlyMap<string, GraphEdgePath>;
   selectElement?: (elementId: string | null) => void;
   openAddOptions?: (sourceNodeId: string, defaultTriggerId?: string) => void;
   enterEdgeLabel?: (edgeId: string) => void;

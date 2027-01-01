@@ -1,8 +1,9 @@
-import { getSmoothStepPath, SmoothStepEdge } from "@xyflow/svelte";
 import { isRecord } from "$lib/shared/guards.js";
 import {
   createGraphValidationResult,
+  EDGE_ROUTER_CORNER_RADIUS,
   resolveDefaultEdgeHighlight,
+  routeSingleEdgeWithLibavoid,
   type GraphAction,
   type GraphEdgeCanvasComponent,
   type GraphEdgeHandler,
@@ -25,18 +26,83 @@ import {
   type TimelineGraphContext,
 } from "./types.js";
 
-function routeSmoothTimelineEdgePath<TData>(
+function resolveTimelineObstacleId<TData>(
+  edgeId: string | undefined,
+  data: TData | undefined,
+  role: "source" | "target",
+): string | undefined {
+  if (isRecord(data)) {
+    const key = role === "source" ? data.sourceNodeKey : data.targetNodeKey;
+    if (typeof key === "string" && key.trim()) {
+      return key.trim();
+    }
+  }
+  if (!edgeId) return undefined;
+  const arrowIdx = edgeId.indexOf("->");
+  if (arrowIdx === -1) return undefined;
+  if (role === "target") {
+    return edgeId.slice(arrowIdx + 2) || undefined;
+  }
+  const prefix = edgeId.slice(0, arrowIdx);
+  const lastColon = prefix.lastIndexOf(":");
+  return lastColon !== -1
+    ? prefix.slice(lastColon + 1) || undefined
+    : undefined;
+}
+
+function routeTimelineEdgePath<TData>(
   input: GraphEdgePathInput<TData>,
+  edgeType: TimelineEdgeType,
 ): GraphEdgePath {
-  const [path, labelX, labelY] = getSmoothStepPath({
-    sourceX: input.sourceX,
-    sourceY: input.sourceY,
-    targetX: input.targetX,
-    targetY: input.targetY,
-    sourcePosition: input.sourcePosition,
-    targetPosition: input.targetPosition,
-  });
-  return { path, labelX, labelY };
+  if (input.routedPath) {
+    return {
+      path: input.routedPath.path,
+      labelX: input.routedPath.labelX,
+      labelY: input.routedPath.labelY,
+    };
+  }
+
+  const obstacles = input.obstacles ?? [];
+  const rawSourceId = resolveTimelineObstacleId(
+    input.edgeId,
+    input.data,
+    "source",
+  );
+  const rawTargetId = resolveTimelineObstacleId(
+    input.edgeId,
+    input.data,
+    "target",
+  );
+  const sourceId =
+    rawSourceId && obstacles.some((o) => o.id === rawSourceId)
+      ? rawSourceId
+      : undefined;
+  const targetId =
+    rawTargetId && obstacles.some((o) => o.id === rawTargetId)
+      ? rawTargetId
+      : undefined;
+
+  const routed = routeSingleEdgeWithLibavoid(
+    {
+      id: input.edgeId ?? `timeline-edge:${edgeType}`,
+      sourceId,
+      targetId,
+      sourceX: input.sourceX,
+      sourceY: input.sourceY,
+      targetX: input.targetX,
+      targetY: input.targetY,
+      sourcePosition: input.sourcePosition,
+      targetPosition: input.targetPosition,
+      cornerRadius: EDGE_ROUTER_CORNER_RADIUS,
+    },
+    obstacles,
+  );
+
+  return {
+    path: routed.path,
+    labelX: routed.labelX,
+    labelY: routed.labelY,
+  };
 }
 
 /**
@@ -59,11 +125,11 @@ abstract class BaseTimelineEdgeHandler<
 > implements GraphEdgeHandler<TData, TimelineGraphContext, TType> {
   abstract readonly type: TType;
   abstract readonly metadata: GraphEdgeMetadata;
-  abstract readonly canvasComponent: GraphEdgeCanvasComponent;
+  readonly canvasComponent: GraphEdgeCanvasComponent = TimelineEventEdge;
   readonly allowParallel?: boolean;
 
   routePath(input: GraphEdgePathInput<TData>): GraphEdgePath {
-    return routeSmoothTimelineEdgePath(input);
+    return routeTimelineEdgePath(input, this.type);
   }
 
   getHighlightState(
@@ -98,7 +164,6 @@ export class TimelineSequenceEdgeHandler extends BaseTimelineEdgeHandler<
     description: "Sequential transition between main timeline steps",
     category: "flow",
   });
-  readonly canvasComponent: GraphEdgeCanvasComponent = SmoothStepEdge;
 
   getLayoutHints(): GraphEdgeLayoutHints {
     return {
@@ -122,7 +187,6 @@ export class TimelineEventEdgeHandler extends BaseTimelineEdgeHandler<
     description: "Event-labeled transition between workflow execution steps",
     category: "flow",
   });
-  readonly canvasComponent: GraphEdgeCanvasComponent = TimelineEventEdge;
 
   getTitle(data: TimelineEventEdgeData): string {
     const label =
@@ -159,7 +223,6 @@ export class TimelineNotificationEdgeHandler extends BaseTimelineEdgeHandler<
     description: "Connection from a timeline step to a sidekick node",
     category: "sidekick",
   });
-  readonly canvasComponent: GraphEdgeCanvasComponent = SmoothStepEdge;
 
   getLayoutHints(): GraphEdgeLayoutHints {
     return {
@@ -183,7 +246,6 @@ export class TimelineArchiveEdgeHandler extends BaseTimelineEdgeHandler<
     description: "Connection to the final task archive step",
     category: "flow",
   });
-  readonly canvasComponent: GraphEdgeCanvasComponent = SmoothStepEdge;
 
   getLayoutHints(): GraphEdgeLayoutHints {
     return {
