@@ -27,6 +27,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -41,6 +42,14 @@
         "MacOS/hook-shim": "../target/release/hook-shim",
         "MacOS/klingkrunk-mcp": "../target/release/klingkrunk-mcp"
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ2OUY0QUIyNDA1N0ZENTQKUldSVS9WZEFza3FmMW9DMlNoVCtpWElHcGZBcmp3MXdDUlNTM1NGUUlIS3N4Vlk3ZTRxcUEwSnAK",
+      "endpoints": [
+        "https://github.com/kaz231/klinkkrunk/releases/latest/download/latest.json"
+      ]
     }
   }
 }
