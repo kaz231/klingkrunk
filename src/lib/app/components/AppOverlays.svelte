@@ -109,6 +109,7 @@
   slackAccounts={connectorsStore.slackAccounts}
   llmModels={connectorsStore.llmModels}
   llmDownload={connectorsStore.llmDownload}
+  updater={shell.desktop.updater}
   onConnectorChange={(status) => connectorsStore.setConnectorStatus(status)}
   onGithubAccountsChange={connectorsStore.handleGithubAccountsChanged}
   onSlackAccountsChange={connectorsStore.handleSlackAccountsChanged}

@@ -40,6 +40,9 @@ const apiMocks = vi.hoisted(() => ({
   getPreventDisplaySleepEnabled: vi.fn(),
   setPreventDisplaySleepEnabled: vi.fn(),
   getAppVersion: vi.fn(),
+  checkForUpdate: vi.fn(),
+  installUpdateAndRelaunch: vi.fn(),
+  relaunchApp: vi.fn(),
   onLlmUsageRecorded: vi.fn(),
 }));
 
@@ -81,6 +84,9 @@ vi.mock("$lib/desktop/os.js", () => ({
 
 vi.mock("$lib/desktop/index.js", () => ({
   getAppVersion: apiMocks.getAppVersion,
+  checkForUpdate: apiMocks.checkForUpdate,
+  installUpdateAndRelaunch: apiMocks.installUpdateAndRelaunch,
+  relaunchApp: apiMocks.relaunchApp,
 }));
 
 // onLlmUsageRecorded is mocked in $lib/features/connectors above
@@ -127,6 +133,9 @@ beforeEach(() => {
   apiMocks.setPreventSystemSleepEnabled.mockResolvedValue(undefined);
   apiMocks.setPreventDisplaySleepEnabled.mockResolvedValue(undefined);
   apiMocks.getAppVersion.mockResolvedValue("0.1.0");
+  apiMocks.checkForUpdate.mockResolvedValue(null);
+  apiMocks.installUpdateAndRelaunch.mockResolvedValue(undefined);
+  apiMocks.relaunchApp.mockResolvedValue(undefined);
   apiMocks.listLlmUsageLogs.mockResolvedValue([]);
   apiMocks.clearLlmUsageLogs.mockResolvedValue(undefined);
   apiMocks.onLlmUsageRecorded.mockImplementation(() => () => {});

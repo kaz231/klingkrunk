@@ -12,6 +12,14 @@ import {
   type OpenDirectoryDialogOptions,
   type SaveFileDialogOptions,
 } from "./system.js";
+import {
+  checkForUpdate,
+  installUpdateAndRelaunch,
+  relaunchApp,
+  type AppUpdate,
+  type UpdateDownloadEvent,
+} from "./updater.js";
+import type { CheckOptions } from "@tauri-apps/plugin-updater";
 
 export interface VscodeCapabilities {
   readonly isAvailable: () => Promise<boolean>;
@@ -43,11 +51,21 @@ export interface BrowserCapabilities {
   readonly openUrl: (url: string) => Promise<void>;
 }
 
+export interface UpdaterCapabilities {
+  readonly check: (options?: CheckOptions) => Promise<AppUpdate | null>;
+  readonly installAndRelaunch: (
+    update: AppUpdate,
+    onEvent?: (event: UpdateDownloadEvent) => void,
+  ) => Promise<void>;
+  readonly relaunch: () => Promise<void>;
+}
+
 export interface DesktopCapabilities {
   readonly vscode: VscodeCapabilities;
   readonly fileManager: FileManagerCapabilities;
   readonly dialogs: DialogCapabilities;
   readonly browser: BrowserCapabilities;
+  readonly updater: UpdaterCapabilities;
 }
 
 /**
@@ -71,6 +89,11 @@ export function createDesktopCapabilities(): DesktopCapabilities {
     }),
     browser: Object.freeze({
       openUrl: openExternalUrl,
+    }),
+    updater: Object.freeze({
+      check: checkForUpdate,
+      installAndRelaunch: installUpdateAndRelaunch,
+      relaunch: relaunchApp,
     }),
   });
 }

@@ -222,7 +222,7 @@ describe("tauri.conf.json updater schema verification", () => {
       pubkey:
         "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ2OUY0QUIyNDA1N0ZENTQKUldSVS9WZEFza3FmMW9DMlNoVCtpWElHcGZBcmp3MXdDUlNTM1NGUUlIS3N4Vlk3ZTRxcUEwSnAK",
       endpoints: [
-        "https://github.com/kaz231/klinkkrunk/releases/latest/download/latest.json",
+        "https://github.com/kaz231/klingkrunk/releases/latest/download/latest.json",
       ],
     });
   });
