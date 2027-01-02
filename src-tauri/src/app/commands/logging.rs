@@ -1,5 +1,6 @@
 use klingkrunk_core::logging::{
-    LogEntry, LogLevel, LogMessage, LogSource, LogTarget, emit_entry, normalize_utc_timestamp,
+    LogEntry, LogLevel, LogMessage, LogSource, LogTarget, emit_entry, is_debug_logs_enabled,
+    normalize_utc_timestamp,
 };
 use serde_json::{Map, Value};
 
@@ -16,6 +17,9 @@ pub fn write_frontend_log(
     let parsed_level = LogLevel::parse(&level)?;
     let parsed_target = LogTarget::parse(&target)?;
     let parsed_message = LogMessage::parse(&message)?;
+    if parsed_level == LogLevel::Debug && !is_debug_logs_enabled() {
+        return Ok(());
+    }
     let normalized_ts = normalize_utc_timestamp(timestamp.as_deref());
     let entry = LogEntry::with_timestamp(
         normalized_ts,
@@ -32,7 +36,7 @@ pub fn write_frontend_log(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use klingkrunk_core::logging::{REDACTED_VALUE, capture_logs};
+    use klingkrunk_core::logging::{REDACTED_VALUE, capture_logs, with_scoped_debug_logs};
     use serde_json::json;
 
     #[test]
@@ -94,5 +98,47 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn write_frontend_log_filters_debug_entries_by_debug_logs_setting() {
+        let (disabled_res, disabled_entries) = with_scoped_debug_logs(false, || {
+            capture_logs(|| {
+                write_frontend_log(
+                    "debug".to_string(),
+                    "features.settings".to_string(),
+                    "Debug message should be dropped".to_string(),
+                    Some(json!({ "access_token": "secret" })),
+                    None,
+                )?;
+                write_frontend_log(
+                    "info".to_string(),
+                    "features.settings".to_string(),
+                    "Info message should remain".to_string(),
+                    None,
+                    None,
+                )
+            })
+        });
+        assert!(disabled_res.is_ok());
+        assert_eq!(disabled_entries.len(), 1);
+        assert_eq!(disabled_entries[0].level, LogLevel::Info);
+
+        let (enabled_res, enabled_entries) = with_scoped_debug_logs(true, || {
+            capture_logs(|| {
+                write_frontend_log(
+                    "debug".to_string(),
+                    "features.settings".to_string(),
+                    "Debug message should emit".to_string(),
+                    Some(json!({ "access_token": "secret" })),
+                    None,
+                )
+            })
+        });
+        assert!(enabled_res.is_ok());
+        assert_eq!(enabled_entries.len(), 1);
+        assert_eq!(enabled_entries[0].level, LogLevel::Debug);
+        assert_eq!(enabled_entries[0].source, LogSource::Frontend);
+        assert_eq!(enabled_entries[0].context["access_token"], REDACTED_VALUE);
     }
 }

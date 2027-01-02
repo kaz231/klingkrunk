@@ -21,6 +21,10 @@ export class SettingsDialog {
       level: 3,
       name: "OS",
     });
+    this.logsHeading = this.root.getByRole("heading", {
+      level: 3,
+      name: "Logs",
+    });
     this.aboutHeading = this.root.getByRole("heading", {
       level: 3,
       name: "About",
@@ -54,6 +58,10 @@ export class SettingsDialog {
   }
 
   osSwitch(name) {
+    return this.root.getByRole("switch", { name });
+  }
+
+  logsSwitch(name = "Toggle debug logs") {
     return this.root.getByRole("switch", { name });
   }
 

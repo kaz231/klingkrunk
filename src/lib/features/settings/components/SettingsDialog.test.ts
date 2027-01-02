@@ -32,6 +32,8 @@ const apiMocks = vi.hoisted(() => ({
   setPreventSystemSleepEnabled: vi.fn(),
   getPreventDisplaySleepEnabled: vi.fn(),
   setPreventDisplaySleepEnabled: vi.fn(),
+  getDebugLogsEnabled: vi.fn(),
+  setDebugLogsEnabled: vi.fn(),
   getAppVersion: vi.fn(),
   checkForUpdate: vi.fn(),
   installUpdateAndRelaunch: vi.fn(),
@@ -66,6 +68,11 @@ vi.mock("$lib/desktop/os.js", () => ({
   setPreventSystemSleepEnabled: apiMocks.setPreventSystemSleepEnabled,
   getPreventDisplaySleepEnabled: apiMocks.getPreventDisplaySleepEnabled,
   setPreventDisplaySleepEnabled: apiMocks.setPreventDisplaySleepEnabled,
+}));
+
+vi.mock("$lib/desktop/logs.js", () => ({
+  getDebugLogsEnabled: apiMocks.getDebugLogsEnabled,
+  setDebugLogsEnabled: apiMocks.setDebugLogsEnabled,
 }));
 
 vi.mock("$lib/desktop/index.js", () => ({
@@ -116,6 +123,8 @@ beforeEach(() => {
   apiMocks.getPreventDisplaySleepEnabled.mockResolvedValue(false);
   apiMocks.setPreventSystemSleepEnabled.mockResolvedValue(undefined);
   apiMocks.setPreventDisplaySleepEnabled.mockResolvedValue(undefined);
+  apiMocks.getDebugLogsEnabled.mockResolvedValue(false);
+  apiMocks.setDebugLogsEnabled.mockResolvedValue(undefined);
   apiMocks.getAppVersion.mockResolvedValue("0.1.0");
   apiMocks.checkForUpdate.mockResolvedValue(null);
   apiMocks.installUpdateAndRelaunch.mockResolvedValue(undefined);
@@ -171,6 +180,13 @@ describe("SettingsDialog", () => {
       screen.getByRole("button", { name: "OS" }).getAttribute("aria-current"),
     ).toBe("page");
     expect(screen.getByRole("heading", { name: "OS" })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Logs" }));
+    await flushUi();
+    expect(
+      screen.getByRole("button", { name: "Logs" }).getAttribute("aria-current"),
+    ).toBe("page");
+    expect(screen.getByRole("heading", { name: "Logs" })).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: "About" }));
     await flushUi();
@@ -430,6 +446,33 @@ describe("SettingsDialog", () => {
       "Save display sleep failed",
     );
     expect(displaySwitch.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("loads and toggles Logs debug setting and surfaces errors inline", async () => {
+    render(SettingsDialog, {
+      props: baseProps({ initialSection: SETTINGS_SECTION.LOGS }),
+    });
+    await flushUi();
+
+    const debugSwitch = screen.getByRole("switch", {
+      name: "Toggle debug logs",
+    });
+    expect(debugSwitch.getAttribute("aria-checked")).toBe("false");
+
+    await fireEvent.click(debugSwitch);
+    await flushUi();
+    expect(apiMocks.setDebugLogsEnabled).toHaveBeenCalledWith(true);
+    expect(debugSwitch.getAttribute("aria-checked")).toBe("true");
+
+    apiMocks.setDebugLogsEnabled.mockRejectedValueOnce(
+      "Save debug logs failed",
+    );
+    await fireEvent.click(debugSwitch);
+    await flushUi();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Save debug logs failed",
+    );
+    expect(debugSwitch.getAttribute("aria-checked")).toBe("true");
   });
 
   it("displays the app version in Settings > About and handles loading and error states", async () => {

@@ -1,22 +1,22 @@
 {
   "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "'/Applications/KlingKrunk.app/Contents/MacOS/hook-shim' --agent agy --event pre-tool-use",
+            "type": "command"
+          }
+        ],
+        "matcher": "AskUserQuestion|ask_question"
+      }
+    ],
     "Stop": [
       {
         "hooks": [
           {
-            "type": "command",
-            "command": "'/Applications/KlingKrunk.app/Contents/MacOS/hook-shim' --agent agy --event stop"
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "AskUserQuestion|ask_question",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "'/Applications/KlingKrunk.app/Contents/MacOS/hook-shim' --agent agy --event pre-tool-use"
+            "command": "'/Applications/KlingKrunk.app/Contents/MacOS/hook-shim' --agent agy --event stop",
+            "type": "command"
           }
         ]
       }
