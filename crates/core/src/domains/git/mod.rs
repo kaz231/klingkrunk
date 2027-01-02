@@ -8,13 +8,13 @@ pub use branches::{
     GitInfo, MergeabilityCheckOutcome, PullStatus, PullSyncErrorKind, check_mergeability,
     commit_with_message, ensure_branch_pushed_without_unpushed_commits,
     ensure_husky_worktree_support, fetch_origin, fetch_origin_branch, get_git_info,
-    get_head_commit, get_pull_status, has_staged_changes, is_branch_pushed_to_origin,
-    list_local_branches, list_remote_branches, pull_current_branch, push_head_with_upstream,
-    stage_all, switch_local_branch,
+    get_head_commit, get_pull_status, has_staged_changes, has_unpushed_commits,
+    is_branch_pushed_to_origin, list_local_branches, list_remote_branches, pull_current_branch,
+    push_head_with_upstream, stage_all, switch_local_branch,
 };
 pub use command::{
-    HERMETIC_GIT_ENV, check_ssh_agent_ready, enable_hermetic_git_for_process, git_command,
-    git_command_hermetic, origin_uses_ssh, resolve_ssh_auth_sock,
+    HERMETIC_GIT_ENV, enable_hermetic_git_for_process, git_command, git_command_hermetic,
+    origin_uses_ssh,
 };
 pub use diff::{
     capture_worktree_diff, get_commit_log_since_base, get_diff_since_base, get_pr_diff,

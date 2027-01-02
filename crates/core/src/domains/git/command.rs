@@ -81,28 +81,6 @@ pub fn git_command(cwd: Option<&Path>) -> Command {
     build_git_command(cwd, is_hermetic_git_enabled())
 }
 
-/// Resolves an active SSH_AUTH_SOCK, falling back to standard 1Password SSH agent sockets on macOS/Linux.
-pub fn resolve_ssh_auth_sock() -> Option<String> {
-    if let Ok(sock) = std::env::var("SSH_AUTH_SOCK") {
-        let trimmed = sock.trim();
-        if !trimmed.is_empty() && Path::new(trimmed).exists() {
-            return Some(trimmed.to_string());
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
-        let candidates = [
-            home.join("Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"),
-            home.join(".1password/agent.sock"),
-        ];
-        for c in candidates {
-            if c.exists() {
-                return Some(c.to_string_lossy().into_owned());
-            }
-        }
-    }
-    None
-}
-
 /// Returns true if the `origin` remote URL uses SSH rather than HTTP(S).
 pub fn origin_uses_ssh(folder_path: &str) -> bool {
     let Some(url) = run_git(Path::new(folder_path), &["remote", "get-url", "origin"]) else {
@@ -110,28 +88,6 @@ pub fn origin_uses_ssh(folder_path: &str) -> bool {
     };
     let lower = url.trim().to_lowercase();
     !lower.starts_with("http://") && !lower.starts_with("https://") && !lower.starts_with("file://")
-}
-
-/// Checks whether the SSH agent (`ssh-add -l`) currently has unlocked identities available.
-/// Returns `Ok(true)` if keys are listed, `Ok(false)` if locked/no identities, or `Err` on spawn failure.
-pub fn check_ssh_agent_ready() -> Result<(bool, String), String> {
-    let mut cmd = Command::new("ssh-add");
-    cmd.arg("-l").env("PATH", augmented_git_path_env());
-    if let Some(sock) = resolve_ssh_auth_sock() {
-        cmd.env("SSH_AUTH_SOCK", sock);
-    }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to run `ssh-add -l`: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let detail = match (stdout.is_empty(), stderr.is_empty()) {
-        (false, false) => format!("{stdout}\n{stderr}"),
-        (false, true) => stdout,
-        (true, false) => stderr,
-        (true, true) => String::new(),
-    };
-    Ok((output.status.success(), detail))
 }
 
 pub(crate) fn run_git(path: &Path, args: &[&str]) -> Option<String> {
@@ -200,21 +156,26 @@ fn format_git_command_output(
     }
 }
 
+fn build_git_command_with_env(
+    path: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    hermetic: bool,
+) -> Command {
+    let mut cmd = build_git_command(Some(path), hermetic);
+    cmd.args(args);
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    cmd
+}
+
 pub(crate) fn run_git_checked_with_env(
     path: &Path,
     args: &[&str],
     extra_env: &[(&str, &str)],
 ) -> Result<String, String> {
-    let mut cmd = git_command(Some(path));
-    cmd.args(args);
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    if !is_hermetic_git_enabled()
-        && let Some(sock) = resolve_ssh_auth_sock()
-    {
-        cmd.env("SSH_AUTH_SOCK", sock);
-    }
+    let mut cmd = build_git_command_with_env(path, args, extra_env, is_hermetic_git_enabled());
 
     let output = cmd.output().map_err(|e| {
         format!(
@@ -357,5 +318,82 @@ mod tests {
             .collect();
         assert!(!non_hermetic_envs.contains_key("GIT_CONFIG_GLOBAL"));
         assert!(!non_hermetic_envs.contains_key("GIT_CONFIG_SYSTEM"));
+        assert!(!non_hermetic_envs.contains_key("SSH_AUTH_SOCK"));
+    }
+
+    #[test]
+    fn test_build_git_command_with_env_does_not_override_ssh_auth_sock() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let cmd = build_git_command_with_env(
+            dir.path(),
+            &["push", "-u", "origin", "HEAD"],
+            &[("GIT_TERMINAL_PROMPT", "0")],
+            false,
+        );
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|s| s.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(!envs.contains_key("SSH_AUTH_SOCK"));
+        assert_eq!(
+            envs.get("GIT_TERMINAL_PROMPT").and_then(|v| v.as_deref()),
+            Some("0")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_run_git_checked_with_env_preserves_ssh_stderr_on_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::test_support::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        assert!(
+            git_command(Some(&repo))
+                .args(["init", "-b", "main"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            git_command(Some(&repo))
+                .args([
+                    "remote",
+                    "add",
+                    "origin",
+                    "ssh://git@example.com/acme/repo.git"
+                ])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+
+        let ssh_stub = dir.path().join("ssh-fail.sh");
+        std::fs::write(
+            &ssh_stub,
+            "#!/bin/sh\necho 'git@example.com: Permission denied (publickey).' >&2\nexit 255\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&ssh_stub).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&ssh_stub, perms).unwrap();
+
+        let err = run_git_checked_with_env(
+            &repo,
+            &["ls-remote", "--heads", "origin", "refs/heads/main"],
+            &[("GIT_SSH_COMMAND", ssh_stub.to_str().unwrap())],
+        )
+        .unwrap_err();
+        assert!(err.contains("Permission denied (publickey)."));
+        assert!(err.contains("Could not read from remote repository."));
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "klingkrunk-mcp-server"
-version = "0.1.1"
+version = "0.1.3"
 description = "MCP server with stdio transport for KlingKrunk local IPC"
 authors = ["you"]
 edition = "2024"

@@ -2564,6 +2564,11 @@ impl WorkflowRunner {
                     reset_keys.push(issue_key);
                 }
 
+                let preserved_base_commit = self
+                    .repo
+                    .get_earliest_task_base_commit(task_id)
+                    .ok()
+                    .flatten();
                 let mut to_prepare = Vec::new();
                 if let Some(reconstructed) = reconstruct_workflow_execution_step(step, None)? {
                     to_prepare.push(reconstructed);
@@ -2585,12 +2590,13 @@ impl WorkflowRunner {
                 let sleep_guard = self.acquire_sleep_guard();
                 std::thread::spawn(move || {
                     let _sleep_guard = sleep_guard;
-                    let summary = runner.execute_workflow_graph_inner(
+                    let summary = runner.execute_workflow_graph_inner_with_base(
                         task_id,
                         &worktree_path,
                         persisted,
                         Some(&node_key),
                         Some(step_key),
+                        preserved_base_commit,
                     );
                     runner
                         .events
@@ -2616,6 +2622,11 @@ impl WorkflowRunner {
             return Ok(Vec::new());
         }
 
+        let preserved_base_commit = self
+            .repo
+            .get_earliest_task_base_commit(task_id)
+            .ok()
+            .flatten();
         let prepared = prepare_workflow_steps(&to_run)?;
         let step_keys: Vec<String> = to_run.iter().map(|s| s.step_key.clone()).collect();
         let mut discard_keys: Vec<String> = Vec::with_capacity(prepared.len() * 2);
@@ -2641,7 +2652,12 @@ impl WorkflowRunner {
             let sleep_guard = self.acquire_sleep_guard();
             std::thread::spawn(move || {
                 let _sleep_guard = sleep_guard;
-                runner.execute_workflow_sequence_inner(task_id, &worktree_path, to_run);
+                runner.execute_workflow_sequence_inner_with_base(
+                    task_id,
+                    &worktree_path,
+                    to_run,
+                    preserved_base_commit,
+                );
             });
         }
 
@@ -3790,7 +3806,7 @@ impl WorkflowRunner {
             self.emit_step_updated(task_id, s.clone());
         }
 
-        let sub_ok = self.execute_workflow_sequence_steps(task_id, worktree_path, sub_steps);
+        let sub_ok = self.execute_workflow_sequence_steps(task_id, worktree_path, sub_steps, None);
         let final_status = if sub_ok {
             tasks::STEP_STATUS_COMPLETED
         } else {
@@ -3885,7 +3901,22 @@ impl WorkflowRunner {
         worktree_path: &str,
         steps: Vec<WorkflowExecutionStep>,
     ) -> bool {
-        let succeeded = self.execute_workflow_sequence_steps(task_id, worktree_path, steps);
+        self.execute_workflow_sequence_inner_with_base(task_id, worktree_path, steps, None)
+    }
+
+    pub(crate) fn execute_workflow_sequence_inner_with_base(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        steps: Vec<WorkflowExecutionStep>,
+        base_commit_override: Option<String>,
+    ) -> bool {
+        let succeeded = self.execute_workflow_sequence_steps(
+            task_id,
+            worktree_path,
+            steps,
+            base_commit_override,
+        );
         self.events
             .on_workflow_sequence_finished(task_id, succeeded);
         succeeded
@@ -3896,14 +3927,16 @@ impl WorkflowRunner {
         task_id: i64,
         worktree_path: &str,
         steps: Vec<WorkflowExecutionStep>,
+        base_commit_override: Option<String>,
     ) -> bool {
         let recorded_base_commit = self
             .repo
             .get_earliest_task_base_commit(task_id)
             .ok()
             .flatten();
-        let workflow_base_commit =
-            recorded_base_commit.or_else(|| git::get_head_commit(worktree_path));
+        let workflow_base_commit = recorded_base_commit
+            .or(base_commit_override)
+            .or_else(|| git::get_head_commit(worktree_path));
 
         let _ = self.load_or_init_blackboard(task_id, worktree_path);
 
@@ -4132,7 +4165,14 @@ impl WorkflowRunner {
             }
         } else if item.step_type == "commit_push" {
             if let Some(ref cfg) = item.commit_push_config {
-                run_commit_push_step(self, task_id, &item, worktree_path, cfg)
+                run_commit_push_step(
+                    self,
+                    task_id,
+                    &item,
+                    worktree_path,
+                    workflow_base_commit,
+                    cfg,
+                )
             } else {
                 self.emit_and_append_log(
                     task_id,
@@ -6760,6 +6800,161 @@ mod tests {
         assert_eq!(step2.status, "pending");
         assert!(step2.started_at.is_none());
         assert!(step2.completed_at.is_none());
+    }
+
+    #[test]
+    fn retry_workflow_steps_pushes_unpushed_commit_from_failed_commit_push_step() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let bare = tmp.path().join("origin.git");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+
+        let git_in = |dir: &std::path::Path, args: &[&str]| {
+            let out = crate::domains::git::git_command(Some(dir))
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        git_in(&bare, &["init", "--bare", "-b", "main"]);
+        git_in(&work, &["init", "-b", "main"]);
+        git_in(&work, &["config", "user.email", "test@example.com"]);
+        git_in(&work, &["config", "user.name", "Test User"]);
+        let bare_url = format!("file://{}", bare.display());
+        let broken_url = format!("file://{}", tmp.path().join("missing.git").display());
+        git_in(&work, &["remote", "add", "origin", &bare_url]);
+        std::fs::write(work.join("README.md"), "# Init\n").unwrap();
+        git_in(&work, &["add", "README.md"]);
+        git_in(&work, &["commit", "-m", "init"]);
+        git_in(&work, &["push", "-u", "origin", "main"]);
+
+        // Branch off main without upstream tracking (simulating a task branch before first push).
+        git_in(&work, &["checkout", "-b", "feat/retry-push"]);
+
+        let wt = work.to_str().unwrap();
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, wt).id
+        };
+
+        let sentinel = work.join("after_push.txt");
+        let steps = vec![
+            WorkflowExecutionStep {
+                step_key: "workflow_step_1".to_string(),
+                step_type: "commit_push".to_string(),
+                title: "Commit & Push".to_string(),
+                command: "commit_push".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: Some(workflow_spec::CommitPushStepConfig {
+                    message_template: "#101: add feature".to_string(),
+                    summary_prompt: None,
+                    agent: crate::domains::agents::AGENT_ID_CODEX.to_string(),
+                    model: Some("gpt-5-codex".to_string()),
+                    effort: None,
+                }),
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                mergeability_check_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
+            },
+            WorkflowExecutionStep {
+                step_key: "workflow_step_2".to_string(),
+                step_type: "script".to_string(),
+                title: "After Push".to_string(),
+                command: "touch after_push.txt".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                mergeability_check_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
+            },
+        ];
+
+        let prepared = prepare_workflow_steps(&steps).unwrap();
+        {
+            let mut conn = h.conn.lock().unwrap();
+            start_workflow_steps_tx(&mut conn, task_id, &prepared).unwrap();
+        }
+
+        // First attempt: file change commits locally, push fails due to broken remote.
+        git_in(&work, &["remote", "set-url", "origin", &broken_url]);
+        std::fs::write(work.join("feature.txt"), "feature\n").unwrap();
+        h.runner.execute_workflow_sequence(task_id, wt, steps);
+
+        assert!(!sentinel.exists());
+        {
+            let conn = h.conn.lock().unwrap();
+            assert_eq!(
+                tasks::get_task_step(&conn, task_id, "workflow_step_1")
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                super::super::claude::STEP_STATUS_FAILED
+            );
+        }
+
+        // Fix remote and retry from the failed Commit & Push step.
+        git_in(&work, &["remote", "set-url", "origin", &bare_url]);
+        h.runner
+            .retry_workflow_steps(task_id, wt.to_string(), Some("workflow_step_1".to_string()))
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let conn = h.conn.lock().unwrap();
+            let s1 = tasks::get_task_step(&conn, task_id, "workflow_step_1")
+                .unwrap()
+                .unwrap();
+            let s2 = tasks::get_task_step(&conn, task_id, "workflow_step_2")
+                .unwrap()
+                .unwrap();
+            if s1.status == super::super::claude::STEP_STATUS_COMPLETED
+                && s2.status == super::super::claude::STEP_STATUS_COMPLETED
+            {
+                break;
+            }
+            drop(conn);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        assert!(sentinel.exists());
+        assert!(
+            crate::domains::git::is_branch_pushed_to_origin(wt, "feat/retry-push").unwrap(),
+            "retried commit_push should push feat/retry-push to origin"
+        );
+        let conn = h.conn.lock().unwrap();
+        let step1 = tasks::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step1.status, super::super::claude::STEP_STATUS_COMPLETED);
+        assert!(step1.logs.contains("found unpushed local commit(s)"));
+        let step2 = tasks::get_task_step(&conn, task_id, "workflow_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step2.status, super::super::claude::STEP_STATUS_COMPLETED);
     }
 
     #[test]
