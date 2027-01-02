@@ -3,6 +3,7 @@ export type {
   ArchivedProjectTask,
   CreateTaskParams,
   OpenTaskPrEvent,
+  OpenTaskWorkflowEvent,
   PrCheckItem,
   PrCommentItem,
   PrPollStatusEvent,
@@ -55,6 +56,7 @@ export {
   onTaskPrUpdated,
   onPrUpdated,
   onOpenTaskPr,
+  onOpenTaskWorkflow,
   onPrPollStatus,
   onTaskCreated,
 } from "./subscriptions.js";

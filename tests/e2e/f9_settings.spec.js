@@ -205,7 +205,7 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
   }) => {
     await app.boot(
       createEmptySeed({
-        notifications: { prReady: true, prMerged: false },
+        notifications: { prReady: true, prMerged: false, approval: true },
       }),
     );
 
@@ -213,6 +213,9 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     const settings = app.settingsDialog;
     await settings.openTab("Notifications");
 
+    const approvalSwitch = settings.notificationSwitch(
+      "Toggle AI agent approval notifications",
+    );
     const readySwitch = settings.notificationSwitch(
       "Toggle PR ready-to-merge notifications",
     );
@@ -220,20 +223,25 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
       "Toggle PR merged notifications",
     );
 
+    await expect(approvalSwitch).toHaveAttribute("aria-checked", "true");
     await expect(readySwitch).toHaveAttribute("aria-checked", "true");
     await expect(mergedSwitch).toHaveAttribute("aria-checked", "false");
 
+    await approvalSwitch.click();
+    await expect(approvalSwitch).toHaveAttribute("aria-checked", "false");
+
     await readySwitch.click();
     await expect(readySwitch).toHaveAttribute("aria-checked", "false");
-    expect(
-      (await app.getCalls("set_pr_ready_notifications_enabled"))[0].args,
-    ).toEqual({ enabled: false });
 
     await mergedSwitch.click();
     await expect(mergedSwitch).toHaveAttribute("aria-checked", "true");
-    expect(
-      (await app.getCalls("set_pr_merged_notifications_enabled"))[0].args,
-    ).toEqual({ enabled: true });
+
+    const notificationCalls = await app.getCalls("set_notification_enabled");
+    expect(notificationCalls.map((call) => call.args)).toEqual([
+      { notification: "approval", enabled: false },
+      { notification: "pr_ready", enabled: false },
+      { notification: "pr_merged", enabled: true },
+    ]);
 
     await settings.sendTestNotificationButton.click();
     await expect
@@ -559,14 +567,15 @@ test.describe("Tier 2 — F9 Settings Dialog Boundary & Error Cases", () => {
       }),
       {
         beforeGoto: async () => {
-          await app.failCommand(
-            "set_pr_ready_notifications_enabled",
-            "Defaults write failed",
-          );
-          await app.failCommand(
-            "set_pr_merged_notifications_enabled",
-            "Plist locked",
-          );
+          await app.overrideCommand("set_notification_enabled", (args) => {
+            if (args?.notification === "pr_ready") {
+              throw new Error("Defaults write failed");
+            }
+            if (args?.notification === "pr_merged") {
+              throw new Error("Plist locked");
+            }
+            return null;
+          });
           await app.failCommand(
             "send_test_notification",
             "Notification permission denied",

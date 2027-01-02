@@ -4,7 +4,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef void (*SFNotificationCallback)(int64_t task_id, const char *action_id);
+typedef void (*SFNotificationCallback)(int64_t task_id,
+                                       const char *category_id,
+                                       const char *action_id);
 
 static SFNotificationCallback g_callback = NULL;
 
@@ -35,13 +37,17 @@ static SFNotificationDelegate *g_delegate = nil;
     didReceiveNotificationResponse:(UNNotificationResponse *)response
              withCompletionHandler:(void (^)(void))completionHandler {
   if (g_callback != NULL) {
-    NSDictionary *userInfo = response.notification.request.content.userInfo;
+    UNNotificationContent *content = response.notification.request.content;
+    NSDictionary *userInfo = content.userInfo;
     NSNumber *taskIdNum = userInfo[@"task_id"];
     int64_t taskId = [taskIdNum isKindOfClass:[NSNumber class]]
                          ? [taskIdNum longLongValue]
                          : 0;
+    const char *categoryCStr = [content.categoryIdentifier UTF8String];
     const char *actionCStr = [response.actionIdentifier UTF8String];
-    g_callback(taskId, actionCStr != NULL ? actionCStr : "");
+    g_callback(taskId,
+               categoryCStr != NULL ? categoryCStr : "",
+               actionCStr != NULL ? actionCStr : "");
   }
   completionHandler();
 }
@@ -68,6 +74,10 @@ bool sf_notifications_init(SFNotificationCallback callback) {
         [UNNotificationAction actionWithIdentifier:@"PR_ACTION_OPEN"
                                              title:@"Open in App"
                                            options:UNNotificationActionOptionForeground];
+    UNNotificationAction *openWorkflowAction =
+        [UNNotificationAction actionWithIdentifier:@"WORKFLOW_ACTION_OPEN"
+                                             title:@"Open Workflow"
+                                           options:UNNotificationActionOptionForeground];
     UNNotificationAction *dismissAction =
         [UNNotificationAction actionWithIdentifier:@"PR_ACTION_DISMISS"
                                              title:@"Dismiss"
@@ -85,8 +95,15 @@ bool sf_notifications_init(SFNotificationCallback callback) {
              intentIdentifiers:@[]
                        options:UNNotificationCategoryOptionNone];
 
+    UNNotificationCategory *approvalCategory = [UNNotificationCategory
+        categoryWithIdentifier:@"AGENT_APPROVAL_CATEGORY"
+                       actions:@[ openWorkflowAction, dismissAction ]
+             intentIdentifiers:@[]
+                       options:UNNotificationCategoryOptionNone];
+
     [center setNotificationCategories:[NSSet setWithObjects:prReadyCategory,
                                                             prMergedCategory,
+                                                            approvalCategory,
                                                             nil]];
 
     [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert |
@@ -188,6 +205,47 @@ void sf_notifications_send_pr_merged(int64_t task_id,
                           subtitle,
                           body,
                           pr_url);
+}
+
+void sf_notifications_send_approval_required(int64_t task_id,
+                                             const char *title,
+                                             const char *subtitle,
+                                             const char *body) {
+  if ([[NSBundle mainBundle] bundleIdentifier] == nil) {
+    return;
+  }
+
+  NSString *titleStr =
+      title ? [NSString stringWithUTF8String:title] : @"Agent Approval Required";
+  NSString *subtitleStr = subtitle ? [NSString stringWithUTF8String:subtitle] : @"";
+  NSString *bodyStr = body ? [NSString stringWithUTF8String:body] : @"";
+
+  UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+  content.title = titleStr;
+  if (subtitleStr.length > 0) {
+    content.subtitle = subtitleStr;
+  }
+  content.body = bodyStr;
+  content.sound = [UNNotificationSound defaultSound];
+  content.categoryIdentifier = @"AGENT_APPROVAL_CATEGORY";
+  content.userInfo = @{
+    @"task_id" : @(task_id),
+  };
+
+  NSString *identifier = [NSString stringWithFormat:@"agent-approval-%lld", task_id];
+  UNNotificationRequest *request =
+      [UNNotificationRequest requestWithIdentifier:identifier
+                                           content:content
+                                           trigger:nil];
+
+  UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+  [center addNotificationRequest:request
+           withCompletionHandler:^(NSError *_Nullable error) {
+             if (error != nil) {
+               NSLog(@"[notifications] failed to deliver AGENT_APPROVAL_CATEGORY notification: %@",
+                     error);
+             }
+           }];
 }
 
 void sf_notifications_send_error(int64_t task_id,

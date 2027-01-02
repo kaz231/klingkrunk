@@ -886,6 +886,15 @@ describe("App.svelte performance & timer guards", () => {
       expect(listeners.has("pr-updated")).toBe(true);
     });
 
+    // open-task-workflow switches to target task without opening PR drawer
+    emitTauriEvent("open-task-workflow", { taskId: mergedTask.id });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Merged PR task" }),
+      ).toBeTruthy();
+    });
+    expect(screen.queryByLabelText("Pull request details")).toBeNull();
+
     // Open PR drawer via backend open-task-pr event for active open PR
     emitTauriEvent("open-task-pr", { taskId: openTask.id });
     await waitFor(() => {
@@ -1818,6 +1827,7 @@ describe("App.svelte performance & timer guards", () => {
       "task-pr-updated",
       "pr-updated",
       "open-task-pr",
+      "open-task-workflow",
       "pr-poll-status",
       "task-created",
       "orchestrator-updated",

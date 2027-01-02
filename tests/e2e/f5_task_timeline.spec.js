@@ -1291,6 +1291,16 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
       app.drawer.logs.root.getByText("Waiting for output..."),
     ).toBeVisible();
 
+    // open-task-workflow switches task to Task 2 without opening Pull request details drawer
+    await app.emitEvent("open-task-workflow", { taskId: 2 });
+    await expect(app.pageHeading("PR ready task")).toBeVisible();
+    await expect(app.drawer.pr.root).toBeHidden();
+
+    // open-task-workflow switches task to Task 1 without opening Pull request details drawer
+    await app.emitEvent("open-task-workflow", { taskId: 1 });
+    await expect(app.pageHeading("Fix authentication redirect")).toBeVisible();
+    await expect(app.drawer.pr.root).toBeHidden();
+
     // open-task-pr switches task to Task 2 and opens Pull request details drawer
     await app.emitEvent("open-task-pr", { taskId: 2 });
     await expect(app.pageHeading("PR ready task")).toBeVisible();

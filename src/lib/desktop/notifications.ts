@@ -1,25 +1,28 @@
 import { transport } from "../transport/index.js";
 
-export function getPrReadyNotificationsEnabled(): Promise<boolean> {
-  return transport.request<boolean>("get_pr_ready_notifications_enabled");
-}
+export const DESKTOP_NOTIFICATION = Object.freeze({
+  PR_READY: "pr_ready",
+  PR_MERGED: "pr_merged",
+  APPROVAL: "approval",
+} as const);
 
-export function setPrReadyNotificationsEnabled(
-  enabled: boolean,
-): Promise<void> {
-  return transport.request<void>("set_pr_ready_notifications_enabled", {
-    enabled,
+export type DesktopNotification =
+  (typeof DESKTOP_NOTIFICATION)[keyof typeof DESKTOP_NOTIFICATION];
+
+export function getNotificationEnabled(
+  notification: DesktopNotification,
+): Promise<boolean> {
+  return transport.request<boolean>("get_notification_enabled", {
+    notification,
   });
 }
 
-export function getPrMergedNotificationsEnabled(): Promise<boolean> {
-  return transport.request<boolean>("get_pr_merged_notifications_enabled");
-}
-
-export function setPrMergedNotificationsEnabled(
+export function setNotificationEnabled(
+  notification: DesktopNotification,
   enabled: boolean,
 ): Promise<void> {
-  return transport.request<void>("set_pr_merged_notifications_enabled", {
+  return transport.request<void>("set_notification_enabled", {
+    notification,
     enabled,
   });
 }

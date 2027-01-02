@@ -10,12 +10,12 @@ export type {
 export { mountDesktopListeners } from "./listeners.js";
 export type { MountDesktopListenersOptions } from "./listeners.js";
 export {
-  getPrReadyNotificationsEnabled,
-  setPrReadyNotificationsEnabled,
-  getPrMergedNotificationsEnabled,
-  setPrMergedNotificationsEnabled,
+  DESKTOP_NOTIFICATION,
+  getNotificationEnabled,
+  setNotificationEnabled,
   sendTestNotification,
 } from "./notifications.js";
+export type { DesktopNotification } from "./notifications.js";
 export {
   getPreventSystemSleepEnabled,
   setPreventSystemSleepEnabled,

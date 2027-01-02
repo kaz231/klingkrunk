@@ -5,6 +5,7 @@ import type {
 } from "../../transport/types.js";
 import type {
   OpenTaskPrEvent,
+  OpenTaskWorkflowEvent,
   PrPollStatusEvent,
   PrUpdatedEvent,
   Task,
@@ -70,6 +71,17 @@ export function onOpenTaskPr(
   options?: SubscribeOptions,
 ): () => void {
   return subscribe<OpenTaskPrEvent>("open-task-pr", handler, options);
+}
+
+export function onOpenTaskWorkflow(
+  handler: EventPayloadHandler<OpenTaskWorkflowEvent>,
+  options?: SubscribeOptions,
+): () => void {
+  return subscribe<OpenTaskWorkflowEvent>(
+    "open-task-workflow",
+    handler,
+    options,
+  );
 }
 
 export function onPrPollStatus(
