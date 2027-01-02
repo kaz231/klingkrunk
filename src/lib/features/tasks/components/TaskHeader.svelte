@@ -2,6 +2,9 @@
   import {
     ActionMenu,
     ACTION_MENU_ITEM_VARIANT,
+    Alert,
+    ALERT_SIZE,
+    ALERT_VARIANT,
     Badge,
     BADGE_SIZE,
     BADGE_VARIANT,
@@ -10,6 +13,7 @@
     BUTTON_VARIANT,
     ExternalLinkIcon,
     GitIcon,
+    VsCodeIcon,
     type ActionMenuEntry,
   } from "$lib/ui";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
@@ -27,9 +31,13 @@
     archiving?: boolean;
     exporting?: boolean;
     refreshingIssue?: boolean;
+    vscodeAvailable?: boolean;
+    openingInVscode?: boolean;
+    vscodeError?: string;
     onArchive?: () => void;
     onExport?: () => void;
     onOpenFolder?: (path: string) => void;
+    onOpenInVscode?: (path: string) => void;
     onOpenProject?: (projectId: number) => void;
     onRefreshIssue?: () => void;
     onDelete?: () => void;
@@ -42,9 +50,13 @@
     archiving = false,
     exporting = false,
     refreshingIssue = false,
+    vscodeAvailable = false,
+    openingInVscode = false,
+    vscodeError = "",
     onArchive,
     onExport,
     onOpenFolder,
+    onOpenInVscode,
     onOpenProject,
     onRefreshIssue,
     onDelete,
@@ -52,6 +64,7 @@
 
   let safeIssueUrl = $derived(safeHttpUrl(task?.issue_url));
   let trimmedIssueStatus = $derived(task?.issue_status?.trim() || "");
+  let trimmedWorktreePath = $derived(task?.worktree_path?.trim() ?? "");
   let canOpenProject = $derived(
     typeof task?.project_id === "number" && typeof onOpenProject === "function",
   );
@@ -164,17 +177,36 @@
             </span>
           {/if}
         </span>
-        {#if !task.archived_at && task.worktree_path}
-          <span>
-            Worktree:
+        {#if !task.archived_at && trimmedWorktreePath}
+          <span class="inline-flex max-w-full min-w-0 items-center gap-ui-1-5">
+            <span class="shrink-0">Worktree:</span>
             <button
               type="button"
+              data-testid="task-worktree-path"
               onclick={() => onOpenFolder?.(task.worktree_path)}
               title="Open worktree folder in Finder"
-              class="cursor-pointer rounded-ui-sm font-ui-mono text-accent-hover transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
+              class="max-w-full cursor-pointer truncate rounded-ui-sm font-ui-mono text-accent-hover transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
             >
               {task.worktree_path}
             </button>
+            {#if vscodeAvailable}
+              <Button
+                variant={BUTTON_VARIANT.GHOST}
+                size={BUTTON_SIZE.ICON_SM}
+                data-testid="task-open-vscode"
+                aria-label="Open in VS Code"
+                title="Open in VS Code"
+                disabled={openingInVscode}
+                class="shrink-0"
+                onclick={() => {
+                  if (!openingInVscode && trimmedWorktreePath) {
+                    onOpenInVscode?.(trimmedWorktreePath);
+                  }
+                }}
+              >
+                <VsCodeIcon class="size-3.5" />
+              </Button>
+            {/if}
           </span>
         {/if}
         <span>
@@ -208,4 +240,15 @@
       />
     </div>
   </div>
+
+  {#if vscodeError}
+    <Alert
+      variant={ALERT_VARIANT.DANGER}
+      size={ALERT_SIZE.SM}
+      class="mt-ui-3"
+      data-testid="task-vscode-error"
+    >
+      {vscodeError}
+    </Alert>
+  {/if}
 </header>

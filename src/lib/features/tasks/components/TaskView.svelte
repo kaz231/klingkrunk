@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import type {
     AgentApprovalEvent,
     ApprovalDecision,
   } from "$lib/features/approvals";
+  import { createGuardedAction } from "$lib/shared/utils/asyncAction.js";
   import TaskHeader from "./TaskHeader.svelte";
   import TaskTimeline from "./TaskTimeline.svelte";
   import {
@@ -33,6 +34,8 @@
     prDetails?: PullRequestDetails | null;
     prLoading?: boolean;
     prError?: string | null;
+    checkVscodeAvailable?: (() => Promise<boolean>) | undefined;
+    openInVscode?: ((path: string) => Promise<unknown>) | undefined;
     onArchive?: () => void;
     onExport?: () => void;
     onOpenFolder?: (path: string) => void;
@@ -71,6 +74,8 @@
     prDetails = null,
     prLoading = false,
     prError = null,
+    checkVscodeAvailable = undefined,
+    openInVscode = undefined,
     onArchive,
     onExport,
     onOpenFolder,
@@ -90,11 +95,63 @@
 
   const contextTerminalsStore = getTerminalsContext();
   const terminalsStore = contextTerminalsStore ?? createTerminalsStore();
+  let disposed = false;
   onDestroy(() => {
+    disposed = true;
     if (!contextTerminalsStore) {
       terminalsStore.destroy();
     }
   });
+
+  let vscodeAvailable = $state(false);
+  let openingInVscode = $state(false);
+  let vscodeError = $state("");
+
+  const vscodeAction = createGuardedAction({
+    isDisposed: () => disposed,
+    getScopeKey: () => task?.id ?? null,
+    setBusy: (val) => {
+      openingInVscode = val;
+    },
+    setError: (msg) => {
+      vscodeError = msg;
+    },
+    fallbackError: "Failed to open worktree in VS Code.",
+  });
+
+  onMount(() => {
+    if (typeof checkVscodeAvailable === "function") {
+      void (async () => {
+        try {
+          const available = await checkVscodeAvailable();
+          if (!disposed) {
+            vscodeAvailable = Boolean(available);
+          }
+        } catch {
+          if (!disposed) {
+            vscodeAvailable = false;
+          }
+        }
+      })();
+    }
+  });
+
+  let lastVscodeScope = "";
+  $effect(() => {
+    const nextScope = `${task?.id ?? ""}:${task?.worktree_path?.trim() ?? ""}:${Boolean(task?.archived_at)}`;
+    if (nextScope !== lastVscodeScope) {
+      lastVscodeScope = nextScope;
+      vscodeAction.reset();
+    }
+  });
+
+  async function handleOpenInVscode(targetPath: string): Promise<void> {
+    const trimmedPath = typeof targetPath === "string" ? targetPath.trim() : "";
+    if (!trimmedPath || openingInVscode || typeof openInVscode !== "function") {
+      return;
+    }
+    await vscodeAction.run(async () => openInVscode(trimmedPath));
+  }
 
   let tabs = $derived(terminalsStore.getTaskTabs(task?.id));
   let activeTabId = $derived(
@@ -120,9 +177,15 @@
     {archiving}
     {exporting}
     {refreshingIssue}
+    {vscodeAvailable}
+    {openingInVscode}
+    {vscodeError}
     {onArchive}
     {onExport}
     {onOpenFolder}
+    onOpenInVscode={typeof openInVscode === "function"
+      ? handleOpenInVscode
+      : undefined}
     {onOpenProject}
     {onRefreshIssue}
     {onDelete}

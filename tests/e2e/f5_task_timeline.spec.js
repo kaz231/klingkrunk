@@ -1595,4 +1595,101 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
       ),
     ).toBe(true);
   });
+
+  test("Open in VS Code icon button launches code CLI for task worktree when available, handles errors, and hides when unavailable or archived", async ({
+    app,
+    openAppPage,
+  }) => {
+    const worktree1 =
+      "/Users/dev/.sfapp/worktrees/klingkrunk/feat-SF-101-fix-auth-redirect";
+    const task1 = createTask({
+      id: 1,
+      issue_key: "SF-101",
+      worktree_path: `  ${worktree1}  `,
+    });
+    const task2 = createTask({
+      id: 2,
+      issue_key: "SF-202",
+      issue_summary: "Second task",
+      worktree_name: "feat-SF-202",
+      worktree_path: "/Users/dev/.sfapp/worktrees/klingkrunk/feat-SF-202",
+      updated_at: "2026-11-28T09:30:00Z",
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        vscodeAvailable: true,
+        tasks: [task1, task2],
+        stepsByTask: {
+          1: createTaskSteps(1),
+          2: createTaskSteps(2),
+        },
+      }),
+    );
+
+    await expect(app.taskHeader.worktreePath).toBeVisible();
+    await expect(app.taskHeader.openVscodeButton).toBeVisible();
+    await expect(app.taskHeader.openVscodeButton).toHaveAttribute(
+      "aria-label",
+      "Open in VS Code",
+    );
+    await expect(app.taskHeader.openVscodeButton).toHaveAttribute(
+      "title",
+      "Open in VS Code",
+    );
+    await expect(app.taskHeader.openVscodeButton).toHaveAttribute(
+      "data-variant",
+      "ghost",
+    );
+
+    await app.taskHeader.openInVscode();
+    await expect
+      .poll(async () => (await app.getCalls("open_project_in_vscode")).length)
+      .toBe(1);
+    expect((await app.getCalls("open_project_in_vscode"))[0].args).toEqual({
+      path: worktree1,
+    });
+    expect((await app.getMockState()).openedVscodePaths).toContain(worktree1);
+    await expect(app.taskHeader.vscodeError).toHaveCount(0);
+
+    // Launch failure shows alert; switching task clears it
+    await app.failCommand(
+      "open_project_in_vscode",
+      `Folder does not exist: ${worktree1}`,
+      { once: true },
+    );
+    await app.taskHeader.openInVscode();
+    await expect(app.taskHeader.vscodeError).toContainText(
+      `Folder does not exist: ${worktree1}`,
+    );
+
+    await app.sidebar.selectTask("SF-202");
+    await expect(app.taskHeader.vscodeError).toHaveCount(0);
+
+    // Retry after failure clears error on success
+    await app.sidebar.selectTask("SF-101");
+    await app.failCommand("open_project_in_vscode", "VS Code failed", {
+      once: true,
+    });
+    await app.taskHeader.openInVscode();
+    await expect(app.taskHeader.vscodeError).toContainText("VS Code failed");
+    await app.taskHeader.openInVscode();
+    await expect(app.taskHeader.vscodeError).toHaveCount(0);
+
+    // Archiving a task hides the button
+    await app.sidebar.selectTask("SF-202");
+    await app.taskHeader.archiveTask();
+    await expect(app.taskHeader.archivedBadge).toBeVisible();
+    await expect(app.taskHeader.openVscodeButton).toHaveCount(0);
+
+    // When code CLI is unavailable, the button is hidden for active tasks too
+    const appUnavailable = await openAppPage();
+    await appUnavailable.boot(
+      createPopulatedSeed({
+        vscodeAvailable: false,
+      }),
+    );
+    await expect(appUnavailable.taskHeader.worktreePath).toBeVisible();
+    await expect(appUnavailable.taskHeader.openVscodeButton).toHaveCount(0);
+  });
 });

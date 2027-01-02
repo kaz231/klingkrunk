@@ -19,6 +19,12 @@ export class TaskHeaderComponent {
       exact: true,
     });
     this.prDetailsButton = page.getByTestId("timeline-pr-summary");
+    this.worktreePath = this.root.getByTestId("task-worktree-path");
+    this.openVscodeButton = this.root.getByRole("button", {
+      name: "Open in VS Code",
+      exact: true,
+    });
+    this.vscodeError = this.root.getByTestId("task-vscode-error");
     this.refreshIssueButton = this.root.getByRole("button", {
       name: "Refresh Issue",
     });
@@ -55,6 +61,10 @@ export class TaskHeaderComponent {
 
   async refreshIssue() {
     await this.refreshIssueButton.click();
+  }
+
+  async openInVscode() {
+    await this.openVscodeButton.click();
   }
 
   async openActionsMenu() {

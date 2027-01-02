@@ -232,6 +232,8 @@
           prDetails={tasksStore.selectedTaskPrDetails}
           prLoading={tasksStore.selectedTaskPrLoading}
           prError={tasksStore.selectedTaskPrError}
+          checkVscodeAvailable={shell.desktop.vscode.isAvailable}
+          openInVscode={shell.desktop.vscode.openDirectory}
           onArchive={() => tasksStore.handleArchiveTask(selectedTask)}
           onExport={() => tasksStore.handleExportTask(selectedTask)}
           onOpenFolder={projectsStore.openFolder}
