@@ -302,6 +302,8 @@ pub fn run() {
             commands::settings::set_pr_ready_notifications_enabled,
             commands::settings::get_pr_merged_notifications_enabled,
             commands::settings::set_pr_merged_notifications_enabled,
+            commands::settings::get_approval_notifications_enabled,
+            commands::settings::set_approval_notifications_enabled,
             commands::settings::send_test_notification,
             commands::settings::get_prevent_system_sleep_enabled,
             commands::settings::set_prevent_system_sleep_enabled,

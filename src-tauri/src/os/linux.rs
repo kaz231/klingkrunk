@@ -1,7 +1,7 @@
 use crate::os::{
-    NotificationAction, NotificationAdapter, NotificationBoxFuture, PrNotification,
-    SleepLockAdapter, SleepLockHandle, SleepLockKind, TRAY_ID, TRAY_TOOLTIP, TitleBarAdapter,
-    TrayAdapter, TrayIconSpec, WindowFocusAdapter, sanitize_cstr,
+    ApprovalNotification, NotificationAction, NotificationAdapter, NotificationBoxFuture,
+    PrNotification, SleepLockAdapter, SleepLockHandle, SleepLockKind, TRAY_ID, TRAY_TOOLTIP,
+    TitleBarAdapter, TrayAdapter, TrayIconSpec, WindowFocusAdapter, sanitize_cstr,
 };
 use tokio::sync::mpsc;
 
@@ -85,6 +85,15 @@ impl NotificationAdapter for LinuxNotificationAdapter {
     }
 
     fn send_pr_merged(&self, notification: &PrNotification<'_>) {
+        spawn_notify_send(
+            notification.title,
+            notification.subtitle,
+            notification.body,
+            None,
+        );
+    }
+
+    fn send_approval_required(&self, notification: &ApprovalNotification<'_>) {
         spawn_notify_send(
             notification.title,
             notification.subtitle,

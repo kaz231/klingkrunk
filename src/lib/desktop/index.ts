@@ -14,6 +14,8 @@ export {
   setPrReadyNotificationsEnabled,
   getPrMergedNotificationsEnabled,
   setPrMergedNotificationsEnabled,
+  getApprovalNotificationsEnabled,
+  setApprovalNotificationsEnabled,
   sendTestNotification,
 } from "./notifications.js";
 export {

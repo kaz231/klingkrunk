@@ -179,6 +179,7 @@ function tauriMockInitScript(initialSeed) {
       notifications: {
         prReady: s.notifications?.prReady ?? true,
         prMerged: s.notifications?.prMerged ?? true,
+        approval: s.notifications?.approval ?? true,
       },
       osSettings: {
         preventSystemSleep: s.osSettings?.preventSystemSleep ?? false,
@@ -2947,6 +2948,12 @@ function tauriMockInitScript(initialSeed) {
       Boolean(state.notifications.prMerged),
     set_pr_merged_notifications_enabled: (args) => {
       state.notifications.prMerged = Boolean(args?.enabled);
+      return null;
+    },
+    get_approval_notifications_enabled: () =>
+      Boolean(state.notifications.approval),
+    set_approval_notifications_enabled: (args) => {
+      state.notifications.approval = Boolean(args?.enabled);
       return null;
     },
     send_test_notification: () => null,

@@ -2,6 +2,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub const PR_READY_NOTIFICATIONS_SETTING_KEY: &str = "pr_ready_notifications_enabled";
 pub const PR_MERGED_NOTIFICATIONS_SETTING_KEY: &str = "pr_merged_notifications_enabled";
+pub const APPROVAL_NOTIFICATIONS_SETTING_KEY: &str = "approval_notifications_enabled";
 pub const PREVENT_SYSTEM_SLEEP_SETTING_KEY: &str = "prevent_system_sleep_during_workflows";
 pub const PREVENT_DISPLAY_SLEEP_SETTING_KEY: &str = "prevent_display_sleep_during_workflows";
 
@@ -67,6 +68,17 @@ pub fn set_pr_merged_notifications_enabled(
     set_bool_app_setting_enabled(conn, PR_MERGED_NOTIFICATIONS_SETTING_KEY, enabled)
 }
 
+pub fn is_approval_notifications_enabled(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    is_bool_app_setting_enabled(conn, APPROVAL_NOTIFICATIONS_SETTING_KEY, true)
+}
+
+pub fn set_approval_notifications_enabled(
+    conn: &Connection,
+    enabled: bool,
+) -> Result<(), rusqlite::Error> {
+    set_bool_app_setting_enabled(conn, APPROVAL_NOTIFICATIONS_SETTING_KEY, enabled)
+}
+
 pub fn is_prevent_system_sleep_enabled(conn: &Connection) -> Result<bool, rusqlite::Error> {
     is_bool_app_setting_enabled(conn, PREVENT_SYSTEM_SLEEP_SETTING_KEY, false)
 }
@@ -102,6 +114,7 @@ mod tests {
         assert_eq!(get_app_setting(&conn, "theme").unwrap(), None);
         assert!(is_pr_ready_notifications_enabled(&conn).unwrap());
         assert!(is_pr_merged_notifications_enabled(&conn).unwrap());
+        assert!(is_approval_notifications_enabled(&conn).unwrap());
 
         set_pr_ready_notifications_enabled(&conn, false).unwrap();
         assert!(!is_pr_ready_notifications_enabled(&conn).unwrap());
@@ -110,6 +123,15 @@ mod tests {
 
         set_pr_merged_notifications_enabled(&conn, false).unwrap();
         assert!(!is_pr_merged_notifications_enabled(&conn).unwrap());
+
+        set_approval_notifications_enabled(&conn, false).unwrap();
+        assert!(!is_approval_notifications_enabled(&conn).unwrap());
+        set_approval_notifications_enabled(&conn, true).unwrap();
+        assert!(is_approval_notifications_enabled(&conn).unwrap());
+        set_app_setting(&conn, APPROVAL_NOTIFICATIONS_SETTING_KEY, "0").unwrap();
+        assert!(!is_approval_notifications_enabled(&conn).unwrap());
+        set_app_setting(&conn, APPROVAL_NOTIFICATIONS_SETTING_KEY, "1").unwrap();
+        assert!(is_approval_notifications_enabled(&conn).unwrap());
 
         set_app_setting(&conn, PR_READY_NOTIFICATIONS_SETTING_KEY, "0").unwrap();
         assert!(!is_pr_ready_notifications_enabled(&conn).unwrap());

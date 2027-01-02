@@ -24,6 +24,18 @@ export function setPrMergedNotificationsEnabled(
   });
 }
 
+export function getApprovalNotificationsEnabled(): Promise<boolean> {
+  return transport.request<boolean>("get_approval_notifications_enabled");
+}
+
+export function setApprovalNotificationsEnabled(
+  enabled: boolean,
+): Promise<void> {
+  return transport.request<void>("set_approval_notifications_enabled", {
+    enabled,
+  });
+}
+
 export function sendTestNotification(): Promise<void> {
   return transport.request<void>("send_test_notification");
 }

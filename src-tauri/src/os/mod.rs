@@ -63,6 +63,7 @@ pub type NotificationBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 
 pub enum NotificationAction {
     SquashMerge { task_id: i64 },
     Open { task_id: i64 },
+    OpenWorkflow { task_id: i64 },
     Dismiss { task_id: i64 },
     Unknown { task_id: i64, action_id: String },
 }
@@ -76,10 +77,19 @@ pub struct PrNotification<'a> {
     pub pr_url: &'a str,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalNotification<'a> {
+    pub task_id: i64,
+    pub title: &'a str,
+    pub subtitle: &'a str,
+    pub body: &'a str,
+}
+
 pub trait NotificationAdapter: Send + Sync + 'static {
     fn init(&self, action_tx: mpsc::UnboundedSender<NotificationAction>);
     fn send_pr_ready(&self, notification: &PrNotification<'_>);
     fn send_pr_merged(&self, notification: &PrNotification<'_>);
+    fn send_approval_required(&self, notification: &ApprovalNotification<'_>);
     fn send_error(&self, task_id: i64, title: &str, body: &str);
     fn send_test(&self) -> NotificationBoxFuture<'_, Result<(), String>>;
 }
@@ -238,6 +248,7 @@ mod tests {
         init_count: AtomicUsize,
         ready: Mutex<Vec<RecordedPrNotification>>,
         merged: Mutex<Vec<RecordedPrNotification>>,
+        approvals: Mutex<Vec<(i64, String, String, String)>>,
         errors: Mutex<Vec<(i64, String, String)>>,
         test_result: Result<(), String>,
     }
@@ -248,6 +259,7 @@ mod tests {
                 init_count: AtomicUsize::new(0),
                 ready: Mutex::new(Vec::new()),
                 merged: Mutex::new(Vec::new()),
+                approvals: Mutex::new(Vec::new()),
                 errors: Mutex::new(Vec::new()),
                 test_result,
             }
@@ -277,6 +289,15 @@ mod tests {
                 notification.subtitle.to_string(),
                 notification.body.to_string(),
                 notification.pr_url.to_string(),
+            ));
+        }
+
+        fn send_approval_required(&self, notification: &ApprovalNotification<'_>) {
+            self.approvals.lock().unwrap().push((
+                notification.task_id,
+                notification.title.to_string(),
+                notification.subtitle.to_string(),
+                notification.body.to_string(),
             ));
         }
 
@@ -424,11 +445,20 @@ mod tests {
         };
         adapters.notifications.send_pr_ready(&notif);
         adapters.notifications.send_pr_merged(&notif);
+        adapters
+            .notifications
+            .send_approval_required(&ApprovalNotification {
+                task_id: 42,
+                title: "Approval Required",
+                subtitle: "SF-42",
+                body: "Edit schema",
+            });
         adapters.notifications.send_error(42, "Err", "Details");
         assert!(adapters.notifications.send_test().await.is_ok());
 
         assert_eq!(notifications.ready.lock().unwrap().len(), 1);
         assert_eq!(notifications.merged.lock().unwrap().len(), 1);
+        assert_eq!(notifications.approvals.lock().unwrap().len(), 1);
         assert_eq!(notifications.errors.lock().unwrap().len(), 1);
 
         let tray_spec = adapters.tray.tray_icon_spec().unwrap();

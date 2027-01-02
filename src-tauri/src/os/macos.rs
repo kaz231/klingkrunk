@@ -1,7 +1,8 @@
 use crate::os::{
-    NotificationAction, NotificationAdapter, NotificationBoxFuture, PrNotification,
-    SleepLockAdapter, SleepLockHandle, SleepLockKind, TRAY_ID, TRAY_TOOLTIP, TitleBarAdapter,
-    TrayAdapter, TrayIconSpec, WindowFocusAdapter, compute_title_bar_control_layout, sanitize_cstr,
+    ApprovalNotification, NotificationAction, NotificationAdapter, NotificationBoxFuture,
+    PrNotification, SleepLockAdapter, SleepLockHandle, SleepLockKind, TRAY_ID, TRAY_TOOLTIP,
+    TitleBarAdapter, TrayAdapter, TrayIconSpec, WindowFocusAdapter,
+    compute_title_bar_control_layout, sanitize_cstr,
 };
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -11,7 +12,9 @@ use tokio::sync::mpsc;
 
 const ACTION_SQUASH_MERGE: &str = "PR_ACTION_SQUASH_MERGE";
 const ACTION_OPEN: &str = "PR_ACTION_OPEN";
+const ACTION_WORKFLOW_OPEN: &str = "WORKFLOW_ACTION_OPEN";
 const ACTION_DISMISS: &str = "PR_ACTION_DISMISS";
+const CATEGORY_AGENT_APPROVAL: &str = "AGENT_APPROVAL_CATEGORY";
 const APPLE_DEFAULT_ACTION: &str = "com.apple.UNNotificationDefaultActionIdentifier";
 const APPLE_DISMISS_ACTION: &str = "com.apple.UNNotificationDismissActionIdentifier";
 
@@ -19,7 +22,7 @@ static ACTION_TX: OnceLock<mpsc::UnboundedSender<NotificationAction>> = OnceLock
 static UN_CENTER_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "C" {
-    fn sf_notifications_init(callback: extern "C" fn(i64, *const c_char)) -> bool;
+    fn sf_notifications_init(callback: extern "C" fn(i64, *const c_char, *const c_char)) -> bool;
     fn sf_notifications_send_pr_ready(
         task_id: i64,
         title: *const c_char,
@@ -33,6 +36,12 @@ unsafe extern "C" {
         subtitle: *const c_char,
         body: *const c_char,
         pr_url: *const c_char,
+    );
+    fn sf_notifications_send_approval_required(
+        task_id: i64,
+        title: *const c_char,
+        subtitle: *const c_char,
+        body: *const c_char,
     );
     fn sf_notifications_send_error(task_id: i64, title: *const c_char, body: *const c_char);
     fn sf_notifications_send_test(
@@ -65,9 +74,17 @@ fn read_c_error_buf(buf: &[u8]) -> String {
     String::from_utf8_lossy(&buf[..len]).trim().to_string()
 }
 
-pub(crate) fn map_macos_action(task_id: i64, action_id: &str) -> NotificationAction {
+pub(crate) fn map_macos_action(
+    task_id: i64,
+    category_id: &str,
+    action_id: &str,
+) -> NotificationAction {
     match action_id {
         ACTION_SQUASH_MERGE => NotificationAction::SquashMerge { task_id },
+        ACTION_WORKFLOW_OPEN => NotificationAction::OpenWorkflow { task_id },
+        APPLE_DEFAULT_ACTION if category_id == CATEGORY_AGENT_APPROVAL => {
+            NotificationAction::OpenWorkflow { task_id }
+        }
         ACTION_OPEN | APPLE_DEFAULT_ACTION => NotificationAction::Open { task_id },
         ACTION_DISMISS | APPLE_DISMISS_ACTION | "" => NotificationAction::Dismiss { task_id },
         other => NotificationAction::Unknown {
@@ -77,7 +94,18 @@ pub(crate) fn map_macos_action(task_id: i64, action_id: &str) -> NotificationAct
     }
 }
 
-extern "C" fn on_notification_action(task_id: i64, action_id: *const c_char) {
+extern "C" fn on_notification_action(
+    task_id: i64,
+    category_id: *const c_char,
+    action_id: *const c_char,
+) {
+    let raw_category = if category_id.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(category_id) }
+            .to_string_lossy()
+            .into_owned()
+    };
     let raw_action = if action_id.is_null() {
         String::new()
     } else {
@@ -86,7 +114,7 @@ extern "C" fn on_notification_action(task_id: i64, action_id: *const c_char) {
             .into_owned()
     };
     if let Some(tx) = ACTION_TX.get() {
-        let _ = tx.send(map_macos_action(task_id, &raw_action));
+        let _ = tx.send(map_macos_action(task_id, &raw_category, &raw_action));
     }
 }
 
@@ -200,6 +228,34 @@ impl NotificationAdapter for MacosNotificationAdapter {
 
     fn send_pr_merged(&self, notification: &PrNotification<'_>) {
         send_pr_notification_with(notification, sf_notifications_send_pr_merged);
+    }
+
+    fn send_approval_required(&self, notification: &ApprovalNotification<'_>) {
+        if !UN_CENTER_AVAILABLE.load(Ordering::Relaxed) {
+            send_osascript_notification(
+                notification.title,
+                notification.subtitle,
+                notification.body,
+            );
+            return;
+        }
+        let Ok(c_title) = CString::new(sanitize_cstr(notification.title)) else {
+            return;
+        };
+        let Ok(c_subtitle) = CString::new(sanitize_cstr(notification.subtitle)) else {
+            return;
+        };
+        let Ok(c_body) = CString::new(sanitize_cstr(notification.body)) else {
+            return;
+        };
+        unsafe {
+            sf_notifications_send_approval_required(
+                notification.task_id,
+                c_title.as_ptr(),
+                c_subtitle.as_ptr(),
+                c_body.as_ptr(),
+            );
+        }
     }
 
     fn send_error(&self, task_id: i64, title: &str, body: &str) {
@@ -426,31 +482,47 @@ mod tests {
     #[test]
     fn macos_action_mapping_covers_known_apple_and_unknown_ids() {
         assert_eq!(
-            map_macos_action(7, ACTION_SQUASH_MERGE),
+            map_macos_action(7, "PR_READY_CATEGORY", ACTION_SQUASH_MERGE),
             NotificationAction::SquashMerge { task_id: 7 }
         );
         assert_eq!(
-            map_macos_action(7, ACTION_OPEN),
+            map_macos_action(7, "PR_READY_CATEGORY", ACTION_OPEN),
             NotificationAction::Open { task_id: 7 }
         );
         assert_eq!(
-            map_macos_action(7, APPLE_DEFAULT_ACTION),
+            map_macos_action(7, "PR_READY_CATEGORY", APPLE_DEFAULT_ACTION),
             NotificationAction::Open { task_id: 7 }
         );
         assert_eq!(
-            map_macos_action(7, ACTION_DISMISS),
+            map_macos_action(7, CATEGORY_AGENT_APPROVAL, APPLE_DEFAULT_ACTION),
+            NotificationAction::OpenWorkflow { task_id: 7 }
+        );
+        assert_eq!(
+            map_macos_action(7, CATEGORY_AGENT_APPROVAL, ACTION_WORKFLOW_OPEN),
+            NotificationAction::OpenWorkflow { task_id: 7 }
+        );
+        assert_eq!(
+            map_macos_action(7, "", ACTION_WORKFLOW_OPEN),
+            NotificationAction::OpenWorkflow { task_id: 7 }
+        );
+        assert_eq!(
+            map_macos_action(7, CATEGORY_AGENT_APPROVAL, ACTION_DISMISS),
             NotificationAction::Dismiss { task_id: 7 }
         );
         assert_eq!(
-            map_macos_action(7, APPLE_DISMISS_ACTION),
+            map_macos_action(7, "PR_READY_CATEGORY", ACTION_DISMISS),
             NotificationAction::Dismiss { task_id: 7 }
         );
         assert_eq!(
-            map_macos_action(7, ""),
+            map_macos_action(7, "PR_READY_CATEGORY", APPLE_DISMISS_ACTION),
             NotificationAction::Dismiss { task_id: 7 }
         );
         assert_eq!(
-            map_macos_action(7, "CUSTOM_ACTION"),
+            map_macos_action(7, "PR_READY_CATEGORY", ""),
+            NotificationAction::Dismiss { task_id: 7 }
+        );
+        assert_eq!(
+            map_macos_action(7, "PR_READY_CATEGORY", "CUSTOM_ACTION"),
             NotificationAction::Unknown {
                 task_id: 7,
                 action_id: "CUSTOM_ACTION".to_string(),

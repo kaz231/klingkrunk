@@ -32,6 +32,7 @@ import {
 import { STEP_STATUS } from "../stepStatus.js";
 import {
   onOpenTaskPr,
+  onOpenTaskWorkflow,
   onPrPollStatus,
   onPrUpdated,
   onTaskAgentTerminal,
@@ -1268,6 +1269,33 @@ export function createTasksStore(deps: TasksStoreDeps = {}): TasksStore {
         deps.onOpenTaskView?.();
         deps.onOpenSidebar?.({ type: "pr" });
         loadTaskPrDetails(targetTask);
+      }),
+      onOpenTaskWorkflow((payload) => {
+        if (disposed || initEpoch !== epoch) return;
+        const { taskId } = payload ?? {};
+        if (
+          typeof taskId !== "number" ||
+          !Number.isInteger(taskId) ||
+          taskId <= 0
+        ) {
+          logger.warn(
+            "features.tasks",
+            "Ignoring open-task-workflow event with invalid taskId",
+            { task_id: taskId ?? null },
+          );
+          return;
+        }
+        const targetTask = tasks.find((t) => t.id === taskId);
+        if (!targetTask) {
+          logger.warn(
+            "features.tasks",
+            "Ignoring open-task-workflow event for unknown task",
+            { task_id: taskId },
+          );
+          return;
+        }
+        selectedTaskId = taskId;
+        deps.onOpenTaskView?.();
       }),
       onPrPollStatus((payload) => {
         if (disposed || initEpoch !== epoch) return;

@@ -235,5 +235,9 @@ export interface OpenTaskPrEvent {
   taskId: number;
 }
 
+export interface OpenTaskWorkflowEvent {
+  taskId: number;
+}
+
 export type PrPollStatusEvent = PrPollStatusPayload;
 export type TaskTelemetryUpdatedEvent = StepTelemetry;

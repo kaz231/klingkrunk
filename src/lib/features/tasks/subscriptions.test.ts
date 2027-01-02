@@ -14,6 +14,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 import {
   onOpenTaskPr,
+  onOpenTaskWorkflow,
   onPrPollStatus,
   onPrUpdated,
   onTaskAgentTerminal,
@@ -70,6 +71,11 @@ describe("features/tasks/subscriptions.ts", () => {
     ["onTaskPrUpdated", onTaskPrUpdated as SubscribeHelper, "task-pr-updated"],
     ["onPrUpdated", onPrUpdated as SubscribeHelper, "pr-updated"],
     ["onOpenTaskPr", onOpenTaskPr as SubscribeHelper, "open-task-pr"],
+    [
+      "onOpenTaskWorkflow",
+      onOpenTaskWorkflow as SubscribeHelper,
+      "open-task-workflow",
+    ],
     ["onPrPollStatus", onPrPollStatus as SubscribeHelper, "pr-poll-status"],
     ["onTaskCreated", onTaskCreated as SubscribeHelper, "task-created"],
   ])(

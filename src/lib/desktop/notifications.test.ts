@@ -13,9 +13,11 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import {
+  getApprovalNotificationsEnabled,
   getPrMergedNotificationsEnabled,
   getPrReadyNotificationsEnabled,
   sendTestNotification,
+  setApprovalNotificationsEnabled,
   setPrMergedNotificationsEnabled,
   setPrReadyNotificationsEnabled,
 } from "./notifications.js";
@@ -58,6 +60,21 @@ describe("desktop/notifications.ts", () => {
     expect(invokeMock).toHaveBeenCalledWith(
       "set_pr_merged_notifications_enabled",
       { enabled: true },
+    );
+
+    invokeMock.mockResolvedValueOnce(true);
+    await expect(getApprovalNotificationsEnabled()).resolves.toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith(
+      "get_approval_notifications_enabled",
+    );
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await expect(
+      setApprovalNotificationsEnabled(false),
+    ).resolves.toBeUndefined();
+    expect(invokeMock).toHaveBeenCalledWith(
+      "set_approval_notifications_enabled",
+      { enabled: false },
     );
 
     invokeMock.mockResolvedValueOnce(undefined);

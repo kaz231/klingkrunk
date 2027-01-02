@@ -41,6 +41,25 @@ pub fn set_pr_merged_notifications_enabled(
     settings::set_pr_merged_notifications_enabled(&conn, enabled).map_err(|e| e.to_string())
 }
 
+/// Returns whether AI agent approval desktop notifications are enabled.
+#[tauri::command]
+pub fn get_approval_notifications_enabled(state: State<'_, DbState>) -> Result<bool, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_approval_notifications_enabled");
+    let conn = state.lock("get_approval_notifications_enabled")?;
+    settings::is_approval_notifications_enabled(&conn).map_err(|e| e.to_string())
+}
+
+/// Enables or disables AI agent approval desktop notifications.
+#[tauri::command]
+pub fn set_approval_notifications_enabled(
+    enabled: bool,
+    state: State<'_, DbState>,
+) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("set_approval_notifications_enabled");
+    let conn = state.lock("set_approval_notifications_enabled")?;
+    settings::set_approval_notifications_enabled(&conn, enabled).map_err(|e| e.to_string())
+}
+
 /// Dispatches a test desktop notification via the active OS notification adapter.
 #[tauri::command]
 pub async fn send_test_notification(

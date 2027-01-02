@@ -1,7 +1,7 @@
 use crate::os::{
-    NotificationAction, NotificationAdapter, NotificationBoxFuture, PrNotification,
-    SleepLockAdapter, SleepLockHandle, SleepLockKind, TitleBarAdapter, TrayAdapter, TrayIconSpec,
-    WindowFocusAdapter,
+    ApprovalNotification, NotificationAction, NotificationAdapter, NotificationBoxFuture,
+    PrNotification, SleepLockAdapter, SleepLockHandle, SleepLockKind, TitleBarAdapter, TrayAdapter,
+    TrayIconSpec, WindowFocusAdapter,
 };
 use tokio::sync::mpsc;
 
@@ -13,6 +13,8 @@ impl NotificationAdapter for FallbackNotificationAdapter {
     fn send_pr_ready(&self, _notification: &PrNotification<'_>) {}
 
     fn send_pr_merged(&self, _notification: &PrNotification<'_>) {}
+
+    fn send_approval_required(&self, _notification: &ApprovalNotification<'_>) {}
 
     fn send_error(&self, _task_id: i64, _title: &str, _body: &str) {}
 
@@ -86,6 +88,12 @@ mod tests {
         };
         adapter.send_pr_ready(&notif);
         adapter.send_pr_merged(&notif);
+        adapter.send_approval_required(&ApprovalNotification {
+            task_id: 1,
+            title: "Approval Required",
+            subtitle: "SF-1",
+            body: "Edit schema",
+        });
         adapter.send_error(1, "Error", "Failed");
         assert!(adapter.send_test().await.is_ok());
     }

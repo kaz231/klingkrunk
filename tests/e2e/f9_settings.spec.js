@@ -198,7 +198,7 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
   }) => {
     await app.boot(
       createEmptySeed({
-        notifications: { prReady: true, prMerged: false },
+        notifications: { prReady: true, prMerged: false, approval: true },
       }),
     );
 
@@ -206,6 +206,9 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     const settings = app.settingsDialog;
     await settings.openTab("Notifications");
 
+    const approvalSwitch = settings.notificationSwitch(
+      "Toggle AI agent approval notifications",
+    );
     const readySwitch = settings.notificationSwitch(
       "Toggle PR ready-to-merge notifications",
     );
@@ -213,8 +216,15 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
       "Toggle PR merged notifications",
     );
 
+    await expect(approvalSwitch).toHaveAttribute("aria-checked", "true");
     await expect(readySwitch).toHaveAttribute("aria-checked", "true");
     await expect(mergedSwitch).toHaveAttribute("aria-checked", "false");
+
+    await approvalSwitch.click();
+    await expect(approvalSwitch).toHaveAttribute("aria-checked", "false");
+    expect(
+      (await app.getCalls("set_approval_notifications_enabled"))[0].args,
+    ).toEqual({ enabled: false });
 
     await readySwitch.click();
     await expect(readySwitch).toHaveAttribute("aria-checked", "false");

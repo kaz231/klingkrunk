@@ -46,6 +46,7 @@ const eventsApiMock = vi.hoisted(() => {
     handlers,
     unsubs,
     onOpenTaskPr: register("open-task-pr"),
+    onOpenTaskWorkflow: register("open-task-workflow"),
     onPrPollStatus: register("pr-poll-status"),
     onPrUpdated: register("pr-updated"),
     onTaskAgentTerminal: register("task-agent-terminal"),
@@ -67,6 +68,7 @@ const eventsApiMock = vi.hoisted(() => {
 vi.mock("../api.js", () => tasksApiMock);
 vi.mock("../subscriptions.js", () => ({
   onOpenTaskPr: eventsApiMock.onOpenTaskPr,
+  onOpenTaskWorkflow: eventsApiMock.onOpenTaskWorkflow,
   onPrPollStatus: eventsApiMock.onPrPollStatus,
   onPrUpdated: eventsApiMock.onPrUpdated,
   onTaskAgentTerminal: eventsApiMock.onTaskAgentTerminal,
@@ -249,7 +251,7 @@ describe("tasksStore", () => {
     expect(onRefreshTaskGitInfo).toHaveBeenCalledTimes(2);
 
     dispose();
-    expect(eventsApiMock.unsubs).toHaveLength(9);
+    expect(eventsApiMock.unsubs).toHaveLength(10);
     for (const unsub of eventsApiMock.unsubs) {
       expect(unsub).toHaveBeenCalledTimes(1);
     }
@@ -461,6 +463,29 @@ describe("tasksStore", () => {
     expect(onOpenTaskView).toHaveBeenCalled();
     expect(store.selectedTaskId).toBe(2);
     expect(onOpenSidebar).toHaveBeenCalledWith({ type: "pr" });
+
+    // open-task-workflow switches view and selects task 1 without opening PR sidebar
+    onOpenTaskView.mockClear();
+    onOpenSidebar.mockClear();
+    eventsApiMock.emit("open-task-workflow", { taskId: 1 });
+    expect(onOpenTaskView).toHaveBeenCalledTimes(1);
+    expect(store.selectedTaskId).toBe(1);
+    expect(onOpenSidebar).not.toHaveBeenCalled();
+
+    // open-task-workflow ignores invalid or unknown taskIds without navigating
+    onOpenTaskView.mockClear();
+    const workflowWarnSpy = vi
+      .spyOn(console, "warn")
+      .mockImplementation(() => {});
+    eventsApiMock.emit("open-task-workflow", { taskId: 0 });
+    eventsApiMock.emit("open-task-workflow", { taskId: -5 });
+    eventsApiMock.emit("open-task-workflow", { taskId: 999 });
+    eventsApiMock.emit("open-task-workflow", {});
+    expect(store.selectedTaskId).toBe(1);
+    expect(onOpenTaskView).not.toHaveBeenCalled();
+    expect(onOpenSidebar).not.toHaveBeenCalled();
+    expect(workflowWarnSpy).toHaveBeenCalledTimes(4);
+    workflowWarnSpy.mockRestore();
 
     // pr-updated on non-selected task updates its cached PR details without deleting them
     eventsApiMock.emit("pr-updated", {

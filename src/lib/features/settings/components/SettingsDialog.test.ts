@@ -27,6 +27,8 @@ const apiMocks = vi.hoisted(() => ({
   setPrReadyNotificationsEnabled: vi.fn(),
   getPrMergedNotificationsEnabled: vi.fn(),
   setPrMergedNotificationsEnabled: vi.fn(),
+  getApprovalNotificationsEnabled: vi.fn(),
+  setApprovalNotificationsEnabled: vi.fn(),
   sendTestNotification: vi.fn(),
   getPreventSystemSleepEnabled: vi.fn(),
   setPreventSystemSleepEnabled: vi.fn(),
@@ -58,6 +60,8 @@ vi.mock("$lib/desktop/notifications.js", () => ({
   setPrReadyNotificationsEnabled: apiMocks.setPrReadyNotificationsEnabled,
   getPrMergedNotificationsEnabled: apiMocks.getPrMergedNotificationsEnabled,
   setPrMergedNotificationsEnabled: apiMocks.setPrMergedNotificationsEnabled,
+  getApprovalNotificationsEnabled: apiMocks.getApprovalNotificationsEnabled,
+  setApprovalNotificationsEnabled: apiMocks.setApprovalNotificationsEnabled,
   sendTestNotification: apiMocks.sendTestNotification,
 }));
 
@@ -109,8 +113,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   apiMocks.getPrReadyNotificationsEnabled.mockResolvedValue(true);
   apiMocks.getPrMergedNotificationsEnabled.mockResolvedValue(false);
+  apiMocks.getApprovalNotificationsEnabled.mockResolvedValue(true);
   apiMocks.setPrReadyNotificationsEnabled.mockResolvedValue(undefined);
   apiMocks.setPrMergedNotificationsEnabled.mockResolvedValue(undefined);
+  apiMocks.setApprovalNotificationsEnabled.mockResolvedValue(undefined);
   apiMocks.sendTestNotification.mockResolvedValue(undefined);
   apiMocks.getPreventSystemSleepEnabled.mockResolvedValue(false);
   apiMocks.getPreventDisplaySleepEnabled.mockResolvedValue(false);
@@ -375,14 +381,25 @@ describe("SettingsDialog", () => {
     });
     await flushUi();
 
+    const approvalSwitch = screen.getByRole("switch", {
+      name: "Toggle AI agent approval notifications",
+    });
     const readySwitch = screen.getByRole("switch", {
       name: "Toggle PR ready-to-merge notifications",
     });
     const mergedSwitch = screen.getByRole("switch", {
       name: "Toggle PR merged notifications",
     });
+    expect(approvalSwitch.getAttribute("aria-checked")).toBe("true");
     expect(readySwitch.getAttribute("aria-checked")).toBe("true");
     expect(mergedSwitch.getAttribute("aria-checked")).toBe("false");
+
+    await fireEvent.click(approvalSwitch);
+    await flushUi();
+    expect(apiMocks.setApprovalNotificationsEnabled).toHaveBeenCalledWith(
+      false,
+    );
+    expect(approvalSwitch.getAttribute("aria-checked")).toBe("false");
 
     await fireEvent.click(readySwitch);
     await flushUi();
