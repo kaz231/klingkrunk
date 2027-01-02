@@ -12,58 +12,6 @@ use crate::domains::git;
 use crate::domains::workflows as workflow_spec;
 use std::path::Path;
 
-pub(crate) fn ensure_ssh_agent_ready_for_remote(
-    runner: &WorkflowRunner,
-    task_id: i64,
-    step_key: &str,
-    worktree_path: &str,
-) -> Result<(), String> {
-    if !git::origin_uses_ssh(worktree_path) {
-        return Ok(());
-    }
-
-    let (ready, detail) = git::check_ssh_agent_ready()?;
-    if ready {
-        return Ok(());
-    }
-
-    let sock_info = git::resolve_ssh_auth_sock().unwrap_or_else(|| "<unset>".to_string());
-    runner.emit_and_append_log(
-        task_id,
-        step_key,
-        &format!(
-            "SSH agent is locked or has no keys available (SSH_AUTH_SOCK={sock_info}). Waiting up to 120s for SSH agent access (e.g. unlock 1Password)...\n{}\n",
-            if detail.is_empty() { "" } else { &detail }
-        ),
-    );
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    let mut last_detail = detail;
-    while std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        match git::check_ssh_agent_ready() {
-            Ok((true, _)) => {
-                runner.emit_and_append_log(
-                    task_id,
-                    step_key,
-                    "SSH agent is now unlocked and ready.\n",
-                );
-                return Ok(());
-            }
-            Ok((false, d)) => {
-                last_detail = d;
-            }
-            Err(err) => {
-                last_detail = err;
-            }
-        }
-    }
-
-    Err(format!(
-        "Timed out after 120s waiting for SSH agent access (SSH_AUTH_SOCK={sock_info}). Last `ssh-add -l` output: {last_detail}"
-    ))
-}
-
 fn sanitize_cli_commit_summary(cli_label: &str, stdout: &str) -> Result<String, String> {
     let summary = crate::domains::llm::sanitize_commit_summary(stdout);
     if summary.is_empty() {
@@ -361,12 +309,6 @@ fn run_commit_push_step_inner(
                 );
             }
         }
-    }
-
-    if let Err(err) =
-        ensure_ssh_agent_ready_for_remote(runner, task_id, &item.step_key, worktree_path)
-    {
-        return fail_commit_push_step(runner, task_id, item, &format!("{err}\n"));
     }
 
     runner.emit_and_append_log(
@@ -880,5 +822,122 @@ printf '%s\n' '{{"type":"turn.completed"}}'
             "#101: feat: add codex commit summary"
         );
         assert!(git::is_branch_pushed_to_origin(fx.work.to_str().unwrap(), "main").unwrap());
+    }
+
+    #[cfg(unix)]
+    fn write_ssh_stub(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_push_step_pushes_ssh_remote_directly_without_ssh_add_preflight() {
+        let fx = setup_commit_push_fixture(true);
+        let work_str = fx.work.to_str().unwrap();
+        let bare_path = fx._tmp.path().join("origin.git");
+        let ssh_url = format!("ssh://git@example.com{}", bare_path.display());
+        let ssh_calls_log = fx._tmp.path().join("ssh-push-calls.log");
+        let ssh_stub = write_ssh_stub(
+            fx._tmp.path(),
+            "ssh-proxy.sh",
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nfor last; do :; done\nexec sh -c \"$last\"\n",
+                ssh_calls_log.display()
+            ),
+        );
+
+        run_git(&fx.work, &["remote", "set-url", "origin", &ssh_url]);
+        run_git(
+            &fx.work,
+            &["config", "core.sshCommand", ssh_stub.to_str().unwrap()],
+        );
+        assert!(git::origin_uses_ssh(work_str));
+
+        std::fs::write(fx.work.join("ssh-push.txt"), "via ssh\n").unwrap();
+        *fx.harness.llm.commit_result.lock().unwrap() = Ok("push over ssh".to_string());
+
+        assert!(run_commit_push_step(
+            &fx.harness.runner,
+            fx.task_id,
+            &fx.item,
+            work_str,
+            None,
+            &fx.cfg
+        ));
+
+        let conn = fx.harness.conn.lock().unwrap();
+        let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, STEP_STATUS_COMPLETED);
+        assert!(!step.logs.contains("SSH agent"));
+        assert!(!step.logs.contains("ssh-add"));
+        drop(conn);
+
+        let ssh_calls = std::fs::read_to_string(&ssh_calls_log).unwrap();
+        assert!(ssh_calls.contains("git-receive-pack"));
+        assert!(git::is_branch_pushed_to_origin(work_str, "main").unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_push_step_logs_clear_git_stderr_on_ssh_auth_or_timeout_failure() {
+        for (case_name, stderr_msg) in [
+            ("auth", "git@example.com: Permission denied (publickey)."),
+            (
+                "timeout",
+                "ssh: connect to host example.com port 22: Operation timed out",
+            ),
+        ] {
+            let fx = setup_commit_push_fixture(true);
+            let work_str = fx.work.to_str().unwrap();
+            let ssh_stub = write_ssh_stub(
+                fx._tmp.path(),
+                &format!("ssh-fail-{case_name}.sh"),
+                &format!("#!/bin/sh\necho '{stderr_msg}' >&2\nexit 255\n"),
+            );
+
+            run_git(
+                &fx.work,
+                &[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "ssh://git@example.com/acme/repo.git",
+                ],
+            );
+            run_git(
+                &fx.work,
+                &["config", "core.sshCommand", ssh_stub.to_str().unwrap()],
+            );
+            std::fs::write(fx.work.join("fail.txt"), "fail\n").unwrap();
+            *fx.harness.llm.commit_result.lock().unwrap() = Ok("ssh fail test".to_string());
+
+            assert!(!run_commit_push_step(
+                &fx.harness.runner,
+                fx.task_id,
+                &fx.item,
+                work_str,
+                None,
+                &fx.cfg
+            ));
+
+            let conn = fx.harness.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, STEP_STATUS_FAILED);
+            assert!(step.logs.contains(stderr_msg));
+            assert!(step.logs.contains("git push -u origin HEAD"));
+            assert!(!step.logs.contains("SSH agent"));
+            assert!(!step.logs.contains("ssh-add"));
+        }
     }
 }
