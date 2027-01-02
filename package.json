@@ -48,6 +48,7 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "@xyflow/svelte": "^2.0.3",
+    "libavoid-js": "^0.5.0",
     "sugar-high": "^2.7.0",
     "zod": "^4.6.7"
   }

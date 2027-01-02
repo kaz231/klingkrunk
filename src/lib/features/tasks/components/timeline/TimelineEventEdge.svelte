@@ -2,8 +2,11 @@
   import { BaseEdge, EdgeLabel, type EdgeProps } from "@xyflow/svelte";
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import {
+    TIMELINE_EDGE_TYPE,
+    TIMELINE_FLOW_LAYOUT,
     timelineEventEdgeHandler,
     type TimelineEventEdgeData,
+    type TimelineGraphContext,
   } from "../../graph/index.js";
   import { GRAPH_EVENT, type TimelineStepLike } from "../../timeline.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
@@ -22,6 +25,7 @@
 
   let {
     id,
+    type,
     source,
     target,
     interactionWidth,
@@ -40,16 +44,37 @@
 
   const ctx = getTimelineFlowContext();
 
+  let edgeHandler = $derived.by(() => {
+    const registry = ctx.graphService?.getRegistry();
+    const edgeType = type ?? TIMELINE_EDGE_TYPE.EVENT;
+    if (registry?.hasEdgeHandler(edgeType)) {
+      return registry.getEdgeHandler(edgeType);
+    }
+    return timelineEventEdgeHandler;
+  });
+
+  let graphContext = $derived<TimelineGraphContext>({
+    layout: ctx.layoutConfig ?? TIMELINE_FLOW_LAYOUT,
+    task: ctx.task,
+    selectedStepKey: ctx.selectedStepKey,
+    isTaskSelected: ctx.isTaskSelected,
+  });
+
   let { path, labelX, labelY } = $derived(
-    timelineEventEdgeHandler.routePath({
-      sourceX,
-      sourceY,
-      targetX,
-      targetY,
-      sourcePosition,
-      targetPosition,
-      data: data as TimelineEventEdgeData | undefined,
-    }),
+    edgeHandler.routePath(
+      {
+        edgeId: id,
+        sourceX,
+        sourceY,
+        targetX,
+        targetY,
+        sourcePosition,
+        targetPosition,
+        data: data as TimelineEventEdgeData | undefined,
+        routedPath: ctx.routedEdgePaths?.get(id),
+      },
+      graphContext,
+    ),
   );
 
   let eventName = $derived(typeof data?.event === "string" ? data.event : "");
@@ -69,14 +94,17 @@
 
   let highlightState = $derived(
     ctx.edgeHighlights?.get(id) ??
-      timelineEventEdgeHandler.getHighlightState({
-        edgeId: id,
-        sourceId: source,
-        targetId: target,
-        hoveredNodeIds: ctx.hoveredNodeIds,
-        hoveredEdgeIds: ctx.hoveredEdgeIds,
-        data: data as TimelineEventEdgeData | undefined,
-      }),
+      edgeHandler.getHighlightState(
+        {
+          edgeId: id,
+          sourceId: source,
+          targetId: target,
+          hoveredNodeIds: ctx.hoveredNodeIds,
+          hoveredEdgeIds: ctx.hoveredEdgeIds,
+          data: data as TimelineEventEdgeData | undefined,
+        },
+        graphContext,
+      ),
   );
   let isHovered = $derived(highlightState.isHovered);
   let isHighlighted = $derived(highlightState.isHighlighted);

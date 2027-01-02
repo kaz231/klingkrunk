@@ -1,5 +1,9 @@
-import { Position, SmoothStepEdge } from "@xyflow/svelte";
-import { describe, expect, it } from "vitest";
+import { Position } from "@xyflow/svelte";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  ensureAvoidRouterReady,
+  resetAvoidRouterCacheForTest,
+} from "$lib/shared/graph";
 import { GRAPH_LAYOUT_DIRECTION } from "$lib/shared/graph";
 import TimelineArchiveStep from "../components/timeline/TimelineArchiveStep.svelte";
 import TimelineEndNode from "../components/timeline/TimelineEndNode.svelte";
@@ -432,9 +436,13 @@ describe("timeline graph node handlers", () => {
 });
 
 describe("timeline graph edge handlers", () => {
-  it("binds TimelineEventEdge for event edges and SmoothStepEdge for sequence, notification, and archive edges", () => {
+  afterEach(() => {
+    resetAvoidRouterCacheForTest();
+  });
+
+  it("binds TimelineEventEdge for all timeline edge types so every edge uses routePath", () => {
     expect(timelineSequenceEdgeHandler.type).toBe(TIMELINE_EDGE_TYPE.SEQUENCE);
-    expect(timelineSequenceEdgeHandler.canvasComponent).toBe(SmoothStepEdge);
+    expect(timelineSequenceEdgeHandler.canvasComponent).toBe(TimelineEventEdge);
 
     expect(timelineEventEdgeHandler.type).toBe(TIMELINE_EDGE_TYPE.EVENT);
     expect(timelineEventEdgeHandler.canvasComponent).toBe(TimelineEventEdge);
@@ -444,11 +452,54 @@ describe("timeline graph edge handlers", () => {
       TIMELINE_EDGE_TYPE.NOTIFICATION,
     );
     expect(timelineNotificationEdgeHandler.canvasComponent).toBe(
-      SmoothStepEdge,
+      TimelineEventEdge,
     );
 
     expect(timelineArchiveEdgeHandler.type).toBe(TIMELINE_EDGE_TYPE.ARCHIVE);
-    expect(timelineArchiveEdgeHandler.canvasComponent).toBe(SmoothStepEdge);
+    expect(timelineArchiveEdgeHandler.canvasComponent).toBe(TimelineEventEdge);
+  });
+
+  it("routes all timeline edge types via libavoid-js when loaded and falls back to getSmoothStepPath when unavailable", async () => {
+    resetAvoidRouterCacheForTest();
+    const fallbackRouted = timelineSequenceEdgeHandler.routePath({
+      edgeId: "edge:sequence:start->step_1",
+      sourceX: 100,
+      sourceY: 100,
+      targetX: 200,
+      targetY: 240,
+      sourcePosition: Position.Bottom,
+      targetPosition: Position.Top,
+      data: {},
+    });
+    expect(fallbackRouted.path).toContain("M100 100");
+
+    await ensureAvoidRouterReady();
+    for (const handler of [
+      timelineSequenceEdgeHandler,
+      timelineEventEdgeHandler,
+      timelineNotificationEdgeHandler,
+      timelineArchiveEdgeHandler,
+    ]) {
+      const routed = handler.routePath({
+        edgeId: `edge:${handler.type}:s1->s3`,
+        sourceX: 150,
+        sourceY: 96,
+        targetX: 150,
+        targetY: 360,
+        sourcePosition: Position.Bottom,
+        targetPosition: Position.Top,
+        data: { sourceNodeKey: "s1", targetNodeKey: "s3" },
+        obstacles: [
+          { id: "s1", x: 0, y: 0, width: 300, height: 96 },
+          { id: "s2", x: 0, y: 180, width: 300, height: 96 },
+          { id: "s3", x: 0, y: 360, width: 300, height: 96 },
+        ],
+      });
+      expect(routed.path).toMatch(/^M 150 96 /);
+      expect(routed.path).toContain(" Q ");
+      expect(Number.isFinite(routed.labelX)).toBe(true);
+      expect(Number.isFinite(routed.labelY)).toBe(true);
+    }
   });
 
   it("routes paths, resolves layout hints, checks equivalence, validates, and resolves highlights", () => {
@@ -571,10 +622,10 @@ describe("timeline graph registry and shared service", () => {
     });
 
     expect(timelineGraphRegistry.getEdgeTypes()).toEqual({
-      [TIMELINE_EDGE_TYPE.SEQUENCE]: SmoothStepEdge,
+      [TIMELINE_EDGE_TYPE.SEQUENCE]: TimelineEventEdge,
       [TIMELINE_EDGE_TYPE.EVENT]: TimelineEventEdge,
-      [TIMELINE_EDGE_TYPE.NOTIFICATION]: SmoothStepEdge,
-      [TIMELINE_EDGE_TYPE.ARCHIVE]: SmoothStepEdge,
+      [TIMELINE_EDGE_TYPE.NOTIFICATION]: TimelineEventEdge,
+      [TIMELINE_EDGE_TYPE.ARCHIVE]: TimelineEventEdge,
     });
 
     const service = createTimelineGraphService(registry);

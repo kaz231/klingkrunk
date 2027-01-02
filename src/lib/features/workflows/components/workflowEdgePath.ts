@@ -1,7 +1,15 @@
-import { getSmoothStepPath, Position } from "@xyflow/svelte";
+import type { Position } from "@xyflow/svelte";
+import {
+  EDGE_ROUTER_CORNER_RADIUS,
+  routeSingleEdgeWithLibavoid,
+  type GraphEdgePath,
+  type GraphObstacleRect,
+} from "$lib/shared/graph";
 import type { WorkflowEventEdgeData } from "../edges/shared.js";
+import { nodeCanvasId } from "../nodes/shared.js";
 
 export interface WorkflowEdgePathParams {
+  edgeId?: string;
   sourceX: number;
   sourceY: number;
   targetX: number;
@@ -9,6 +17,8 @@ export interface WorkflowEdgePathParams {
   sourcePosition: Position;
   targetPosition: Position;
   data?: WorkflowEventEdgeData;
+  routedPath?: GraphEdgePath;
+  obstacles?: readonly GraphObstacleRect[];
 }
 
 export interface WorkflowEdgePathResult {
@@ -17,24 +27,24 @@ export interface WorkflowEdgePathResult {
   labelY: number;
 }
 
-function applyHandleOffset(
-  x: number,
-  y: number,
-  position: Position,
-  offset: number,
-): { x: number; y: number } {
-  if (position === Position.Left || position === Position.Right) {
-    return { x, y: y + offset };
-  }
-  return { x: x + offset, y };
+function resolveObstacleId(
+  nodeKey: string | undefined,
+  obstacles: readonly GraphObstacleRect[],
+): string | undefined {
+  if (!nodeKey || obstacles.length === 0) return undefined;
+  const canvasId = nodeCanvasId(nodeKey);
+  if (obstacles.some((o) => o.id === canvasId)) return canvasId;
+  if (obstacles.some((o) => o.id === nodeKey)) return nodeKey;
+  return undefined;
 }
 
 /**
- * Computes the SVG path and label coordinates for a workflow graph edge,
- * distributing endpoints across node sides and routing loop-back and skip
- * arcs cleanly around member nodes.
+ * Computes the SVG path and label coordinates for a workflow graph edge using
+ * the shared `libavoid-js` router (or its `getSmoothStepPath` fallback when
+ * `libavoid-js` is unavailable or fails to route).
  */
 export function computeWorkflowEdgePath({
+  edgeId,
   sourceX,
   sourceY,
   targetX,
@@ -42,84 +52,47 @@ export function computeWorkflowEdgePath({
   sourcePosition,
   targetPosition,
   data,
+  routedPath,
+  obstacles = [],
 }: WorkflowEdgePathParams): WorkflowEdgePathResult {
-  const src = applyHandleOffset(
-    sourceX,
-    sourceY,
-    sourcePosition,
-    data?.sourceOffset ?? 0,
-  );
-  const tgt = applyHandleOffset(
-    targetX,
-    targetY,
-    targetPosition,
-    data?.targetOffset ?? 0,
-  );
-  const r = 12;
-
-  if (data?.isLoopBack) {
-    const lane = data.loopBackLaneIndex ?? 0;
-    if (sourcePosition === Position.Right && targetPosition === Position.Left) {
-      const outX = src.x + 24 + lane * 12;
-      const inX = tgt.x - 24 - lane * 12;
-      const clearance = data.loopBackClearance || 76;
-      const bottomY = Math.max(src.y, tgt.y) + clearance + lane * 26;
-      const path = [
-        `M ${src.x} ${src.y}`,
-        `L ${outX - r} ${src.y}`,
-        `Q ${outX} ${src.y} ${outX} ${src.y + r}`,
-        `L ${outX} ${bottomY - r}`,
-        `Q ${outX} ${bottomY} ${outX - r} ${bottomY}`,
-        `L ${inX + r} ${bottomY}`,
-        `Q ${inX} ${bottomY} ${inX} ${bottomY - r}`,
-        `L ${inX} ${tgt.y + r}`,
-        `Q ${inX} ${tgt.y} ${inX + r} ${tgt.y}`,
-        `L ${tgt.x} ${tgt.y}`,
-      ].join(" ");
-      return { path, labelX: (outX + inX) / 2, labelY: bottomY };
-    }
-    const rightX = Math.max(src.x, tgt.x) + 42 + lane * 24;
-    const path = `M ${src.x} ${src.y} L ${rightX - r} ${src.y} Q ${rightX} ${src.y} ${rightX} ${src.y - r} L ${rightX} ${tgt.y + r} Q ${rightX} ${tgt.y} ${rightX - r} ${tgt.y} L ${tgt.x} ${tgt.y}`;
-    return { path, labelX: rightX, labelY: (src.y + tgt.y) / 2 };
+  if (routedPath) {
+    return {
+      path: routedPath.path,
+      labelX: routedPath.labelX,
+      labelY: routedPath.labelY,
+    };
   }
 
-  const skipArcHeight = data?.loopSkipArcHeight ?? 0;
-  if (
-    skipArcHeight > 0 &&
-    sourcePosition === Position.Right &&
-    targetPosition === Position.Left
-  ) {
-    const outX = src.x + 20;
-    const inX = tgt.x - 20;
-    const topY = Math.min(src.y, tgt.y) - skipArcHeight;
-    const path = [
-      `M ${src.x} ${src.y}`,
-      `L ${outX - r} ${src.y}`,
-      `Q ${outX} ${src.y} ${outX} ${src.y - r}`,
-      `L ${outX} ${topY + r}`,
-      `Q ${outX} ${topY} ${outX + r} ${topY}`,
-      `L ${inX - r} ${topY}`,
-      `Q ${inX} ${topY} ${inX} ${topY + r}`,
-      `L ${inX} ${tgt.y - r}`,
-      `Q ${inX} ${tgt.y} ${inX + r} ${tgt.y}`,
-      `L ${tgt.x} ${tgt.y}`,
-    ].join(" ");
-    return { path, labelX: (outX + inX) / 2, labelY: topY };
-  }
+  const resolvedId =
+    edgeId ??
+    (data?.localKey !== undefined
+      ? `workflow-edge:${data.localKey}`
+      : "workflow-edge");
 
-  const [path, lx, ly] = getSmoothStepPath({
-    sourceX: src.x,
-    sourceY: src.y,
-    sourcePosition,
-    targetX: tgt.x,
-    targetY: tgt.y,
-    targetPosition,
-    borderRadius: r,
-    stepPosition: data?.stepPosition ?? 0.5,
-  });
+  const routed = routeSingleEdgeWithLibavoid(
+    {
+      id: resolvedId,
+      sourceId: resolveObstacleId(data?.sourceNodeKey, obstacles),
+      targetId: resolveObstacleId(data?.targetNodeKey, obstacles),
+      sourceX,
+      sourceY,
+      targetX,
+      targetY,
+      sourcePosition,
+      targetPosition,
+      sourceOffset: data?.sourceOffset,
+      targetOffset: data?.targetOffset,
+      stepPosition: data?.stepPosition,
+      labelOffsetX: data?.labelOffsetX,
+      labelOffsetY: data?.labelOffsetY,
+      cornerRadius: EDGE_ROUTER_CORNER_RADIUS,
+    },
+    obstacles,
+  );
+
   return {
-    path,
-    labelX: lx + (data?.labelOffsetX ?? 0),
-    labelY: ly + (data?.labelOffsetY ?? 0),
+    path: routed.path,
+    labelX: routed.labelX,
+    labelY: routed.labelY,
   };
 }

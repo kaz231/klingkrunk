@@ -76,6 +76,7 @@
   let routed = $derived(
     edgeHandler.routePath(
       {
+        edgeId: id,
         sourceX,
         sourceY,
         targetX,
@@ -83,6 +84,7 @@
         sourcePosition,
         targetPosition,
         data,
+        routedPath: ctx?.routedEdgePaths?.get(id),
       },
       ctx?.handlerContext ?? {},
     ),

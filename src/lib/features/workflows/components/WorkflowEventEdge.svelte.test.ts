@@ -60,6 +60,9 @@ function makeEdgeData(
 let reactiveSelectedNodeId = $state<string | null>(null);
 let reactiveHoveredNodeIds = $state.raw<ReadonlySet<string>>(new Set());
 let reactiveHoveredEdgeIds = $state.raw<ReadonlySet<string>>(new Set());
+let reactiveRoutedEdgePaths = $state.raw<
+  ReadonlyMap<string, { path: string; labelX: number; labelY: number }>
+>(new Map());
 
 function renderEdge(
   overrides: {
@@ -101,6 +104,9 @@ vi.mock("../workflowFlowContext.js", () => ({
     get hoveredEdgeIds() {
       return reactiveHoveredEdgeIds;
     },
+    get routedEdgePaths() {
+      return reactiveRoutedEdgePaths;
+    },
     selectElement(elementId: string | null) {
       reactiveSelectedNodeId = elementId;
       flowState.onSelectNode(elementId);
@@ -122,6 +128,7 @@ beforeEach(() => {
   reactiveSelectedNodeId = null;
   reactiveHoveredNodeIds = new Set();
   reactiveHoveredEdgeIds = new Set();
+  reactiveRoutedEdgePaths = new Map();
   vi.clearAllMocks();
 });
 
@@ -299,5 +306,28 @@ describe("WorkflowEventEdge", () => {
     await tick();
     expect(pathGroup.getAttribute("data-edge-highlighted")).toBeNull();
     expect(labelBtn.getAttribute("data-edge-hovered")).toBeNull();
+  });
+
+  it("renders precomputed routedEdgePaths from workflow flow context", async () => {
+    reactiveRoutedEdgePaths = new Map([
+      [
+        "edge:1",
+        {
+          path: "M 100 100 L 100 160 L 220 160 L 220 240",
+          labelX: 160,
+          labelY: 160,
+        },
+      ],
+    ]);
+
+    renderEdge({ id: "edge:1" });
+    await tick();
+
+    const svgPath = screen
+      .getByTestId("workflow-edge-path")
+      .querySelector(".svelte-flow__edge-path");
+    expect(svgPath?.getAttribute("d")).toBe(
+      "M 100 100 L 100 160 L 220 160 L 220 240",
+    );
   });
 });

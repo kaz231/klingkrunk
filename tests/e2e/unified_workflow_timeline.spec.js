@@ -972,7 +972,7 @@ test.describe("Unified Workflow Graph & Loop Iterations Timeline", () => {
     expect(stacking.edgeLabelsZIndex).toBeGreaterThan(stacking.maxNodeZIndex);
     expect(stacking.edgeLabelsZIndex).toBeGreaterThan(stacking.maxEdgeZIndex);
 
-    // Hovering Pre-check reveals the skip-layer Completed edge label directly above Fallback Fix step card
+    // Hovering Pre-check reveals the skip-layer Completed edge label routed around Fallback Fix step card
     await app.timeline.hoverStepByKey("workflow_step_1");
     const skipEdgeLabel = app.timeline.edgeLabelFor(
       "workflow_step_1",
@@ -993,12 +993,21 @@ test.describe("Unified Workflow Graph & Loop Iterations Timeline", () => {
     expect(midStepBox).toBeTruthy();
     const skipCenterX = skipLabelBox.x + skipLabelBox.width / 2;
     const skipCenterY = skipLabelBox.y + skipLabelBox.height / 2;
-    expect(skipCenterX).toBeGreaterThanOrEqual(midStepBox.x);
-    expect(skipCenterX).toBeLessThanOrEqual(midStepBox.x + midStepBox.width);
-    expect(skipCenterY).toBeGreaterThanOrEqual(midStepBox.y);
-    expect(skipCenterY).toBeLessThanOrEqual(midStepBox.y + midStepBox.height);
+    const overlapsMidCard =
+      skipCenterX >= midStepBox.x &&
+      skipCenterX <= midStepBox.x + midStepBox.width &&
+      skipCenterY >= midStepBox.y &&
+      skipCenterY <= midStepBox.y + midStepBox.height;
+    expect(overlapsMidCard).toBe(false);
 
-    // Even when overlapping the step card and intersecting paths, the edge label is topmost in hit-testing
+    const skipEdgePathD = await app.timeline
+      .edgePathFor("workflow_step_1", "workflow_step_3")
+      .locator(".svelte-flow__edge-path")
+      .getAttribute("d");
+    expect(skipEdgePathD).toMatch(/^M /);
+    expect(skipEdgePathD).toContain(" Q ");
+
+    // The edge label remains topmost in hit-testing
     expect(
       await app.timeline.isEdgeLabelTopmostAtCenter(
         "workflow_step_1",

@@ -22,6 +22,9 @@ vi.mock("@xyflow/svelte", async (importOriginal) => {
 let reactiveHoveredNodeIds = $state.raw<ReadonlySet<string>>(new Set());
 let reactiveHoveredEdgePathIds = $state.raw<ReadonlySet<string>>(new Set());
 let reactiveHoveredEdgeLabelIds = $state.raw<ReadonlySet<string>>(new Set());
+let reactiveRoutedEdgePaths = $state.raw<
+  ReadonlyMap<string, { path: string; labelX: number; labelY: number }>
+>(new Map());
 
 vi.mock("./timelineFlowContext.js", () => ({
   getTimelineFlowContext: () => ({
@@ -34,6 +37,9 @@ vi.mock("./timelineFlowContext.js", () => ({
         merged.add(id);
       }
       return merged;
+    },
+    get routedEdgePaths() {
+      return reactiveRoutedEdgePaths;
     },
     onEdgeLabelPointerEnter(edgeId: string) {
       const next = new Set(reactiveHoveredEdgeLabelIds);
@@ -88,6 +94,7 @@ beforeEach(() => {
   reactiveHoveredNodeIds = new Set();
   reactiveHoveredEdgePathIds = new Set();
   reactiveHoveredEdgeLabelIds = new Set();
+  reactiveRoutedEdgePaths = new Map();
   vi.clearAllMocks();
 });
 
@@ -213,5 +220,42 @@ describe("TimelineEventEdge", () => {
 
     await fireEvent.click(labelButton);
     expect(mockSelectStep).toHaveBeenCalledWith(prEventStep);
+  });
+
+  it("renders routedEdgePaths for sequence edges without showing a label pill", async () => {
+    reactiveRoutedEdgePaths = new Map([
+      [
+        "edge:sequence:task_start->step_1",
+        {
+          path: "M 270 96 L 270 130 L 340 130 L 340 200",
+          labelX: 305,
+          labelY: 130,
+        },
+      ],
+    ]);
+
+    render(TimelineEventEdge, {
+      props: {
+        id: "edge:sequence:task_start->step_1",
+        source: "task_start",
+        target: "step_1",
+        type: "sequence",
+        sourceX: 270,
+        sourceY: 96,
+        targetX: 270,
+        targetY: 200,
+        sourcePosition: Position.Bottom,
+        targetPosition: Position.Top,
+        data: {},
+      },
+    });
+    await tick();
+
+    const pathGroup = screen.getByTestId("timeline-edge-path");
+    const svgPath = pathGroup.querySelector(".svelte-flow__edge-path");
+    expect(svgPath?.getAttribute("d")).toBe(
+      "M 270 96 L 270 130 L 340 130 L 340 200",
+    );
+    expect(screen.queryByTestId("timeline-edge-label")).toBeNull();
   });
 });

@@ -1,7 +1,11 @@
 import { getContext, setContext } from "svelte";
 import type { EdgeTypes, NodeTypes } from "@xyflow/svelte";
 import type { AgentApprovalEvent } from "$lib/features/approvals";
-import type { GraphEdgeHighlightState, GraphSize } from "$lib/shared/graph";
+import type {
+  GraphEdgeHighlightState,
+  GraphEdgePath,
+  GraphSize,
+} from "$lib/shared/graph";
 import type {
   TimelineGraphLayout,
   TimelineGraphService,
@@ -32,6 +36,7 @@ export interface TimelineFlowContext {
   readonly layoutConfig?: Readonly<TimelineGraphLayout>;
   readonly nodeSizes?: ReadonlyMap<string, GraphSize>;
   readonly edgeHighlights?: ReadonlyMap<string, GraphEdgeHighlightState>;
+  readonly routedEdgePaths?: ReadonlyMap<string, GraphEdgePath>;
   readonly hoveredNodeIds?: ReadonlySet<string>;
   readonly hoveredEdgeIds?: ReadonlySet<string>;
   readonly onEdgeLabelPointerEnter?: (edgeId: string) => void;

@@ -110,6 +110,7 @@ export class EventEdgeService {
     _context: WorkflowEdgeHandlerContext = {},
   ): GraphEdgePath => {
     return computeWorkflowEdgePath({
+      ...(input.edgeId !== undefined ? { edgeId: input.edgeId } : {}),
       sourceX: input.sourceX,
       sourceY: input.sourceY,
       targetX: input.targetX,
@@ -117,6 +118,10 @@ export class EventEdgeService {
       sourcePosition: input.sourcePosition,
       targetPosition: input.targetPosition,
       data: input.data as WorkflowEventEdgeData | undefined,
+      ...(input.routedPath !== undefined
+        ? { routedPath: input.routedPath }
+        : {}),
+      ...(input.obstacles !== undefined ? { obstacles: input.obstacles } : {}),
     });
   };
 
