@@ -184,6 +184,9 @@ function tauriMockInitScript(initialSeed) {
         preventSystemSleep: s.osSettings?.preventSystemSleep ?? false,
         preventDisplaySleep: s.osSettings?.preventDisplaySleep ?? false,
       },
+      logSettings: {
+        debugLogsEnabled: s.logSettings?.debugLogsEnabled ?? false,
+      },
       terminals: s.terminals ?? {},
       dirtyTaskIds: Array.isArray(s.dirtyTaskIds) ? s.dirtyTaskIds : [],
       invalidPaths: Array.isArray(s.invalidPaths) ? s.invalidPaths : [],
@@ -2962,6 +2965,13 @@ function tauriMockInitScript(initialSeed) {
       Boolean(state.osSettings.preventDisplaySleep),
     set_prevent_display_sleep_enabled: (args) => {
       state.osSettings.preventDisplaySleep = Boolean(args?.enabled);
+      return null;
+    },
+
+    // --- G3. Log Settings (2) ---
+    get_debug_logs_enabled: () => Boolean(state.logSettings.debugLogsEnabled),
+    set_debug_logs_enabled: (args) => {
+      state.logSettings.debugLogsEnabled = Boolean(args?.enabled);
       return null;
     },
     write_frontend_log: (args) => {

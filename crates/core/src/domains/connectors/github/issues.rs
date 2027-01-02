@@ -4392,31 +4392,34 @@ mod tests {
             .build()
             .unwrap();
 
-        let (_, logs) = rt.block_on(crate::logging::capture_logs_async(async {
-            let sub_issues = fetch_github_sub_issues_via_rest(
-                &http,
-                secret_token,
-                "acme",
-                "web",
-                10,
-                &endpoints,
-            )
-            .await
-            .unwrap();
-            assert!(sub_issues.is_array());
+        let (_, logs) = rt.block_on(crate::logging::with_scoped_debug_logs_async(
+            true,
+            crate::logging::capture_logs_async(async {
+                let sub_issues = fetch_github_sub_issues_via_rest(
+                    &http,
+                    secret_token,
+                    "acme",
+                    "web",
+                    10,
+                    &endpoints,
+                )
+                .await
+                .unwrap();
+                assert!(sub_issues.is_array());
 
-            patch_github_issue_via_rest(
-                &http,
-                secret_token,
-                "acme",
-                "web",
-                43,
-                &json!({ "title": "Updated", "access_token": secret_token }),
-                &endpoints,
-            )
-            .await
-            .unwrap();
-        }));
+                patch_github_issue_via_rest(
+                    &http,
+                    secret_token,
+                    "acme",
+                    "web",
+                    43,
+                    &json!({ "title": "Updated", "access_token": secret_token }),
+                    &endpoints,
+                )
+                .await
+                .unwrap();
+            }),
+        ));
 
         let issue_logs: Vec<_> = logs
             .iter()

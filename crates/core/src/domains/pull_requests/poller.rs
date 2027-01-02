@@ -5988,42 +5988,45 @@ mod tests {
             .build()
             .unwrap();
 
-        let (_, logs) = rt.block_on(crate::logging::capture_logs_async(async {
-            poll_cycle_with_stagger(
-                &repo,
-                &http,
-                &config,
-                &poller,
-                &sink,
-                &mut last_polled,
-                Duration::ZERO,
-            )
-            .await;
+        let (_, logs) = rt.block_on(crate::logging::with_scoped_debug_logs_async(
+            true,
+            crate::logging::capture_logs_async(async {
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled,
+                    Duration::ZERO,
+                )
+                .await;
 
-            // Second cycle hits 304 Not Modified
-            poll_cycle_with_stagger(
-                &repo,
-                &http,
-                &config,
-                &poller,
-                &sink,
-                &mut last_polled,
-                Duration::ZERO,
-            )
-            .await;
+                // Second cycle hits 304 Not Modified
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled,
+                    Duration::ZERO,
+                )
+                .await;
 
-            // Third cycle hits transport failure with secret in error
-            poll_cycle_with_stagger(
-                &repo,
-                &http,
-                &config,
-                &poller,
-                &sink,
-                &mut last_polled,
-                Duration::ZERO,
-            )
-            .await;
-        }));
+                // Third cycle hits transport failure with secret in error
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled,
+                    Duration::ZERO,
+                )
+                .await;
+            }),
+        ));
 
         let poller_logs: Vec<_> = logs
             .iter()

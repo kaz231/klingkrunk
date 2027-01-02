@@ -97,3 +97,23 @@ pub fn set_prevent_display_sleep_enabled(
     sleep_inhibitor.set_prevent_display_sleep(enabled);
     Ok(())
 }
+
+/// Returns whether debug-level logging is enabled.
+#[tauri::command]
+pub fn get_debug_logs_enabled(state: State<'_, DbState>) -> Result<bool, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_debug_logs_enabled");
+    let conn = state.lock("get_debug_logs_enabled")?;
+    settings::is_debug_logs_enabled(&conn).map_err(|e| e.to_string())
+}
+
+/// Persists and applies the debug-level logging preference.
+#[tauri::command]
+pub fn set_debug_logs_enabled(enabled: bool, state: State<'_, DbState>) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("set_debug_logs_enabled");
+    {
+        let conn = state.lock("set_debug_logs_enabled")?;
+        settings::set_debug_logs_enabled(&conn, enabled).map_err(|e| e.to_string())?;
+    }
+    klingkrunk_core::logging::set_debug_logs_enabled(enabled);
+    Ok(())
+}

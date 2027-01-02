@@ -413,33 +413,37 @@ mod tests {
             .build()
             .unwrap();
 
-        let (_, logs) = rt.block_on(crate::logging::capture_logs_async(async {
-            call_project_github_tool_with_endpoints(
-                &http,
-                &conn_mutex,
-                proj.id,
-                "pull_request_read",
-                json!({ "owner": "acme", "repo": "web", "pullNumber": 1, "access_token": secret_token }),
-                &endpoints,
-            )
-            .await
-            .unwrap();
+        let (_, logs) = rt.block_on(crate::logging::with_scoped_debug_logs_async(
+            true,
+            crate::logging::capture_logs_async(async {
+                call_project_github_tool_with_endpoints(
+                    &http,
+                    &conn_mutex,
+                    proj.id,
+                    "pull_request_read",
+                    json!({ "owner": "acme", "repo": "web", "pullNumber": 1, "access_token": secret_token }),
+                    &endpoints,
+                )
+                .await
+                .unwrap();
 
-            let rest_val = github_rest_get_json(
-                &http,
-                secret_token,
-                "https://api.github.com/repos/acme/web/pulls/1?access_token=query_secret",
-                Some(&transport),
-            )
-            .await
-            .unwrap();
-            assert!(rest_val.get("data").is_some());
-        }));
+                let rest_val = github_rest_get_json(
+                    &http,
+                    secret_token,
+                    "https://api.github.com/repos/acme/web/pulls/1?access_token=query_secret",
+                    Some(&transport),
+                )
+                .await
+                .unwrap();
+                assert!(rest_val.get("data").is_some());
+            }),
+        ));
 
         let mcp_call_logs: Vec<_> = logs
             .iter()
             .filter(|e| {
                 e.target == "connectors.github.mcp"
+                    && e.message == "MCP JSON-RPC request completed"
                     && e.context.get("tool_name").and_then(|v| v.as_str())
                         == Some("pull_request_read")
             })

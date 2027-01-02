@@ -24,6 +24,7 @@ vi.mock("@tauri-apps/plugin-process", () => ({
 import * as desktopIndex from "./index.js";
 import * as capabilities from "./capabilities.js";
 import * as listeners from "./listeners.js";
+import * as logs from "./logs.js";
 import * as notifications from "./notifications.js";
 import * as os from "./os.js";
 import * as platform from "../shared/utils/platform.js";
@@ -36,6 +37,7 @@ describe("desktop/index.ts", () => {
     const modules = [
       capabilities,
       listeners,
+      logs,
       notifications,
       os,
       platform,

@@ -1871,14 +1871,15 @@ mod tests {
             .build()
             .unwrap();
 
-        let (issues_res, logs) = rt.block_on(crate::logging::capture_logs_async(
-            search_atlassian_issues_with_endpoints(
+        let (issues_res, logs) = rt.block_on(crate::logging::with_scoped_debug_logs_async(
+            true,
+            crate::logging::capture_logs_async(search_atlassian_issues_with_endpoints(
                 &http,
                 &conn_mutex,
                 "ORDER BY updated DESC",
                 Some(10),
                 &endpoints,
-            ),
+            )),
         ));
         assert_eq!(issues_res.unwrap().len(), 1);
 
@@ -1899,6 +1900,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.target == "connectors.atlassian.mcp"
+                    && e.message == "MCP JSON-RPC request completed"
                     && e.context["tool_name"] == TOOL_SEARCH_JIRA_ISSUES_USING_JQL
             })
             .collect();
