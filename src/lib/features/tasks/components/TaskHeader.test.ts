@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/svelte";
 import TaskHeader from "./TaskHeader.svelte";
@@ -271,20 +272,21 @@ describe("TaskHeader", () => {
   });
 
   it("renders Open in VS Code ghost icon button next to worktree path and invokes callback with trimmed path", async () => {
-    const onOpenInVscode = vi.fn();
+    const checkVscodeAvailable = vi.fn().mockResolvedValue(true);
+    const openInVscode = vi.fn().mockResolvedValue(undefined);
 
     render(TaskHeader, {
       task: {
         ...baseTask,
         worktree_path: "  /tmp/wt-sf-12  ",
       },
-      vscodeAvailable: true,
-      onOpenInVscode,
+      checkVscodeAvailable,
+      openInVscode,
     });
 
     const header = screen.getByRole("banner");
     const pathEl = within(header).getByTestId("task-worktree-path");
-    const vscodeButton = within(header).getByRole("button", {
+    const vscodeButton = await within(header).findByRole("button", {
       name: "Open in VS Code",
     });
 
@@ -301,23 +303,38 @@ describe("TaskHeader", () => {
     ).toBeTruthy();
 
     await fireEvent.click(vscodeButton);
-    expect(onOpenInVscode).toHaveBeenCalledTimes(1);
-    expect(onOpenInVscode).toHaveBeenCalledWith("/tmp/wt-sf-12");
+    expect(openInVscode).toHaveBeenCalledTimes(1);
+    expect(openInVscode).toHaveBeenCalledWith("/tmp/wt-sf-12");
   });
 
   it("hides Open in VS Code button when archived, worktree_path is empty/whitespace, or CLI is unavailable", async () => {
-    const { rerender } = render(TaskHeader, {
+    const checkUnavailable = vi.fn().mockResolvedValue(false);
+    render(TaskHeader, {
       task: baseTask,
-      vscodeAvailable: false,
+      checkVscodeAvailable: checkUnavailable,
     });
 
+    await waitFor(() => {
+      expect(checkUnavailable).toHaveBeenCalledTimes(1);
+    });
     expect(
       screen.queryByRole("button", { name: "Open in VS Code" }),
     ).toBeNull();
 
+    cleanup();
+
+    const checkAvailable = vi.fn().mockResolvedValue(true);
+    const { rerender } = render(TaskHeader, {
+      task: baseTask,
+      checkVscodeAvailable: checkAvailable,
+    });
+
+    await screen.findByRole("button", { name: "Open in VS Code" });
+    expect(checkAvailable).toHaveBeenCalledTimes(1);
+
     await rerender({
       task: { ...baseTask, worktree_path: "" },
-      vscodeAvailable: true,
+      checkVscodeAvailable: checkAvailable,
     });
     expect(
       screen.queryByRole("button", { name: "Open in VS Code" }),
@@ -325,7 +342,7 @@ describe("TaskHeader", () => {
 
     await rerender({
       task: { ...baseTask, worktree_path: "   " },
-      vscodeAvailable: true,
+      checkVscodeAvailable: checkAvailable,
     });
     expect(
       screen.queryByRole("button", { name: "Open in VS Code" }),
@@ -333,7 +350,7 @@ describe("TaskHeader", () => {
 
     await rerender({
       task: { ...baseTask, archived_at: "2026-11-28T12:00:00.000Z" },
-      vscodeAvailable: true,
+      checkVscodeAvailable: checkAvailable,
     });
     expect(
       screen.queryByRole("button", { name: "Open in VS Code" }),
@@ -341,27 +358,34 @@ describe("TaskHeader", () => {
   });
 
   it("disables Open in VS Code button while launching, ignores clicks, and displays launch errors", async () => {
-    const onOpenInVscode = vi.fn();
+    let rejectLaunch!: (err: Error) => void;
+    const pendingLaunch = new Promise<void>((_, reject) => {
+      rejectLaunch = reject;
+    });
+    const openInVscode = vi.fn().mockReturnValueOnce(pendingLaunch);
 
     render(TaskHeader, {
       task: baseTask,
-      vscodeAvailable: true,
-      openingInVscode: true,
-      vscodeError: "Folder does not exist: /tmp/wt-sf-12",
-      onOpenInVscode,
+      checkVscodeAvailable: vi.fn().mockResolvedValue(true),
+      openInVscode,
     });
 
-    const vscodeButton = screen.getByRole("button", {
+    const vscodeButton = await screen.findByRole("button", {
       name: "Open in VS Code",
     });
+    await fireEvent.click(vscodeButton);
     expect(vscodeButton.hasAttribute("disabled")).toBe(true);
     await fireEvent.click(vscodeButton);
-    expect(onOpenInVscode).not.toHaveBeenCalled();
+    expect(openInVscode).toHaveBeenCalledTimes(1);
 
-    const errorAlert = screen.getByTestId("task-vscode-error");
-    expect(errorAlert.getAttribute("role")).toBe("alert");
-    expect(errorAlert.textContent).toContain(
-      "Folder does not exist: /tmp/wt-sf-12",
-    );
+    rejectLaunch(new Error("Folder does not exist: /tmp/wt-sf-12"));
+    await waitFor(() => {
+      const errorAlert = screen.getByTestId("task-vscode-error");
+      expect(errorAlert.getAttribute("role")).toBe("alert");
+      expect(errorAlert.textContent).toContain(
+        "Folder does not exist: /tmp/wt-sf-12",
+      );
+    });
+    expect(vscodeButton.hasAttribute("disabled")).toBe(false);
   });
 });

@@ -13,7 +13,7 @@
     BUTTON_VARIANT,
     ExternalLinkIcon,
     GitIcon,
-    VsCodeIcon,
+    OpenInVscodeButton,
     type ActionMenuEntry,
   } from "$lib/ui";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
@@ -31,13 +31,11 @@
     archiving?: boolean;
     exporting?: boolean;
     refreshingIssue?: boolean;
-    vscodeAvailable?: boolean;
-    openingInVscode?: boolean;
-    vscodeError?: string;
+    checkVscodeAvailable?: (() => Promise<boolean>) | undefined;
+    openInVscode?: ((path: string) => Promise<unknown>) | undefined;
     onArchive?: () => void;
     onExport?: () => void;
     onOpenFolder?: (path: string) => void;
-    onOpenInVscode?: (path: string) => void;
     onOpenProject?: (projectId: number) => void;
     onRefreshIssue?: () => void;
     onDelete?: () => void;
@@ -50,17 +48,17 @@
     archiving = false,
     exporting = false,
     refreshingIssue = false,
-    vscodeAvailable = false,
-    openingInVscode = false,
-    vscodeError = "",
+    checkVscodeAvailable = undefined,
+    openInVscode = undefined,
     onArchive,
     onExport,
     onOpenFolder,
-    onOpenInVscode,
     onOpenProject,
     onRefreshIssue,
     onDelete,
   }: TaskHeaderProps = $props();
+
+  let vscodeError = $state("");
 
   let safeIssueUrl = $derived(safeHttpUrl(task?.issue_url));
   let trimmedIssueStatus = $derived(task?.issue_status?.trim() || "");
@@ -189,24 +187,16 @@
             >
               {task.worktree_path}
             </button>
-            {#if vscodeAvailable}
-              <Button
-                variant={BUTTON_VARIANT.GHOST}
-                size={BUTTON_SIZE.ICON_SM}
-                data-testid="task-open-vscode"
-                aria-label="Open in VS Code"
-                title="Open in VS Code"
-                disabled={openingInVscode}
-                class="shrink-0"
-                onclick={() => {
-                  if (!openingInVscode && trimmedWorktreePath) {
-                    onOpenInVscode?.(trimmedWorktreePath);
-                  }
-                }}
-              >
-                <VsCodeIcon class="size-3.5" />
-              </Button>
-            {/if}
+            <OpenInVscodeButton
+              path={trimmedWorktreePath}
+              checkAvailable={checkVscodeAvailable}
+              {openInVscode}
+              scopeKey={task?.id ?? null}
+              bind:error={vscodeError}
+              fallbackError="Failed to open worktree in VS Code."
+              class="shrink-0"
+              data-testid="task-open-vscode"
+            />
           </span>
         {/if}
         <span>
@@ -241,7 +231,7 @@
     </div>
   </div>
 
-  {#if vscodeError}
+  {#if vscodeError && !task.archived_at && trimmedWorktreePath}
     <Alert
       variant={ALERT_VARIANT.DANGER}
       size={ALERT_SIZE.SM}

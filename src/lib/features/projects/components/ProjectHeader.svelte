@@ -27,7 +27,7 @@
     GitIcon,
     GithubIcon,
     ListBulletIcon,
-    VsCodeIcon,
+    OpenInVscodeButton,
   } from "$lib/ui";
   import {
     parseGithubRepoPair,
@@ -52,16 +52,14 @@
     gitActionError?: string;
     deletingProject?: boolean;
     deleteError?: string;
-    vscodeAvailable?: boolean;
-    openingInVscode?: boolean;
-    vscodeError?: string;
+    checkVscodeAvailable?: (() => Promise<boolean>) | undefined;
+    openInVscode?: ((path: string) => Promise<unknown>) | undefined;
     githubRepo?: readonly [string, string] | null;
     openingGithubRepo?: boolean;
     githubRepoError?: string;
     onBack?: () => void;
     onOpenWorkflows?: (project: Project | null) => void;
     onOpenFolder?: (path: string) => void;
-    onOpenInVscode?: (path: string) => void;
     onOpenGithubRepo?: (repo: GithubOwnerRepo) => void;
     onSwitchBranch?: (branch: string) => void;
     onPullBranch?: () => void;
@@ -79,21 +77,21 @@
     gitActionError = "",
     deletingProject = false,
     deleteError = "",
-    vscodeAvailable = false,
-    openingInVscode = false,
-    vscodeError = "",
+    checkVscodeAvailable = undefined,
+    openInVscode = undefined,
     githubRepo = null,
     openingGithubRepo = false,
     githubRepoError = "",
     onBack = undefined,
     onOpenWorkflows = undefined,
     onOpenFolder = undefined,
-    onOpenInVscode = undefined,
     onOpenGithubRepo = undefined,
     onSwitchBranch = undefined,
     onPullBranch = undefined,
     onDeleteProject = undefined,
   }: Props = $props();
+
+  let vscodeError = $state("");
 
   let projectId = $derived(project?.id ?? null);
   let parsedGithubRepo = $derived(
@@ -264,20 +262,16 @@
               {info.path || "—"}
             </span>
           {/if}
-          {#if vscodeAvailable && info.path}
-            <Button
-              variant={BUTTON_VARIANT.GHOST}
-              size={BUTTON_SIZE.ICON_SM}
-              data-testid="project-page-open-vscode"
-              aria-label="Open in VS Code"
-              title="Open in VS Code"
-              disabled={openingInVscode}
-              class="shrink-0"
-              onclick={() => onOpenInVscode?.(info.path)}
-            >
-              <VsCodeIcon class="size-3.5" />
-            </Button>
-          {/if}
+          <OpenInVscodeButton
+            path={info.path}
+            checkAvailable={checkVscodeAvailable}
+            {openInVscode}
+            scopeKey={projectId}
+            bind:error={vscodeError}
+            fallbackError="Failed to open project in VS Code."
+            class="shrink-0"
+            data-testid="project-page-open-vscode"
+          />
         </span>
       </div>
     </div>
@@ -324,7 +318,7 @@
     </Alert>
   {/if}
 
-  {#if vscodeError}
+  {#if vscodeError && info.path}
     <Alert
       variant={ALERT_VARIANT.DANGER}
       size={ALERT_SIZE.SM}
