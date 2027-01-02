@@ -1,6 +1,6 @@
 [package]
 name = "klingkrunk-core"
-version = "0.1.3"
+version = "0.2.0"
 description = "Core business logic, persistence, and domain services for KlingKrunk"
 authors = ["you"]
 edition = "2024"
