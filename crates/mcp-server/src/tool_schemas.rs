@@ -1,6 +1,6 @@
 use crate::tool_views::{DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT};
 use klingkrunk_core::domains::agents::{
-    AGENT_ID_LOCAL, CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ACCEPT_EDITS_CLI,
+    CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ACCEPT_EDITS_CLI,
     PERMISSION_MODE_BYPASS, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_PLAN,
     PERMISSION_MODE_SKIP_PERMISSIONS_CLI,
 };
@@ -14,12 +14,6 @@ use serde_json::{Map, Value, json};
 
 fn coding_agent_ids() -> Vec<&'static str> {
     CodingAgentId::ALL.iter().map(|id| id.as_str()).collect()
-}
-
-fn step_agent_ids() -> Vec<&'static str> {
-    let mut ids = coding_agent_ids();
-    ids.push(AGENT_ID_LOCAL);
-    ids
 }
 
 fn permission_mode_values() -> [&'static str; 6] {
@@ -194,7 +188,7 @@ fn github_config_schema() -> Value {
 fn commit_push_config_schema() -> Value {
     json!({
         "type": ["object", "null"],
-        "description": "Git commit and push step configuration; required when node_type is 'commit_push' (for example: {\"message_template\": \"{task.key}: {ai_summary}\", \"agent\": \"local\"}).",
+        "description": "Git commit and push step configuration; required when node_type is 'commit_push' (for example: {\"message_template\": \"{task.key}: {ai_summary}\", \"agent\": \"claude\"}).",
         "properties": {
             "message_template": {
                 "type": "string",
@@ -206,8 +200,8 @@ fn commit_push_config_schema() -> Value {
             },
             "agent": {
                 "type": "string",
-                "enum": step_agent_ids(),
-                "description": "Agent or 'local' LLM used to generate '{ai_summary}'; use 'local' for static or local-LLM summaries (for example: \"local\")."
+                "enum": coding_agent_ids(),
+                "description": "Coding agent CLI used to generate '{ai_summary}' (for example: \"claude\")."
             },
             "model": {
                 "type": ["string", "null"],
@@ -226,7 +220,7 @@ fn commit_push_config_schema() -> Value {
 fn create_pr_config_schema() -> Value {
     json!({
         "type": ["object", "null"],
-        "description": "Create pull request step configuration; required when node_type is 'create_pull_request' (for example: {\"custom_template\": \"## Summary\\n{summary}\", \"agent\": \"local\", \"draft\": false}).",
+        "description": "Create pull request step configuration; required when node_type is 'create_pull_request' (for example: {\"custom_template\": \"## Summary\\n{summary}\", \"agent\": \"claude\", \"draft\": false}).",
         "properties": {
             "template_path": {
                 "type": ["string", "null"],
@@ -244,8 +238,8 @@ fn create_pr_config_schema() -> Value {
             },
             "agent": {
                 "type": "string",
-                "enum": step_agent_ids(),
-                "description": "Agent or 'local' LLM used to generate the PR title and body (for example: \"local\")."
+                "enum": coding_agent_ids(),
+                "description": "Coding agent CLI used to generate the PR title and body (for example: \"claude\")."
             },
             "model": {
                 "type": ["string", "null"],
@@ -273,7 +267,7 @@ fn create_pr_config_schema() -> Value {
 fn update_pr_description_config_schema() -> Value {
     json!({
         "type": ["object", "null"],
-        "description": "Update PR description step configuration; required when node_type is 'update_pr_description' (for example: {\"agent\": \"local\", \"prompt\": \"Update the PR description to reflect recent commits.\"}).",
+        "description": "Update PR description step configuration; required when node_type is 'update_pr_description' (for example: {\"agent\": \"claude\", \"prompt\": \"Update the PR description to reflect recent commits.\"}).",
         "properties": {
             "prompt": {
                 "type": "string",
@@ -282,8 +276,8 @@ fn update_pr_description_config_schema() -> Value {
             },
             "agent": {
                 "type": "string",
-                "enum": step_agent_ids(),
-                "description": "Agent or 'local' LLM used to rewrite the PR description (for example: \"local\")."
+                "enum": coding_agent_ids(),
+                "description": "Coding agent CLI used to rewrite the PR description (for example: \"claude\")."
             },
             "model": {
                 "type": ["string", "null"],

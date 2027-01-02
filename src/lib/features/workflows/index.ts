@@ -77,11 +77,9 @@ export {
   DEFAULT_BRANCH_TEMPLATE,
   slugifyTitle,
   formatBranchFromTemplate,
-  templateUsesAiTitle,
 } from "./branchTemplate.js";
 export type { BranchTemplateIssueLike } from "./branchTemplate.js";
 export {
-  DEFAULT_LOCAL_MODEL_ID,
   DEFAULT_LOOP_ITERATION_LIMIT,
   DEFAULT_SCRIPT_RETRY_LIMIT,
   EMPTY_PROJECT_CONTEXT,

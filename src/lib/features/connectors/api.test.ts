@@ -179,48 +179,6 @@ describe("connectors/api.ts command wrappers", () => {
       "disconnect_slack_account",
       { connectorId: "sl-1", force: true },
     ],
-    [
-      "listLlmModels",
-      () => connectorsApi.listLlmModels(),
-      "list_llm_models",
-      undefined,
-    ],
-    [
-      "downloadLlmModel",
-      () => connectorsApi.downloadLlmModel("qwen3"),
-      "download_llm_model",
-      { modelId: "qwen3" },
-    ],
-    [
-      "cancelLlmDownload",
-      () => connectorsApi.cancelLlmDownload("qwen3"),
-      "cancel_llm_download",
-      { modelId: "qwen3" },
-    ],
-    [
-      "deleteLlmModel",
-      () => connectorsApi.deleteLlmModel("qwen3"),
-      "delete_llm_model",
-      { modelId: "qwen3" },
-    ],
-    [
-      "generateBranchTitle",
-      () => connectorsApi.generateBranchTitle("Add tests", "Body"),
-      "generate_branch_title",
-      { title: "Add tests", description: "Body" },
-    ],
-    [
-      "listLlmUsageLogs",
-      () => connectorsApi.listLlmUsageLogs(50),
-      "list_llm_usage_logs",
-      { limit: 50 },
-    ],
-    [
-      "clearLlmUsageLogs",
-      () => connectorsApi.clearLlmUsageLogs(),
-      "clear_llm_usage_logs",
-      undefined,
-    ],
   ];
 
   it.each(commandCases)(

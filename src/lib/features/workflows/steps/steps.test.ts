@@ -22,21 +22,6 @@ import {
 
 const context: WorkflowStepContext = {
   detectedAgents: [{ id: "claude", name: "Claude Code" }],
-  llmModels: [
-    {
-      id: "qwen3-4b-instruct-2507",
-      name: "Qwen 3",
-      description: "",
-      filename: "",
-      expectedSizeBytes: 0,
-      sha256: "",
-      status: "installed",
-      installedBytes: 0,
-      downloadedBytes: 0,
-      totalBytes: 0,
-      localPath: "",
-    },
-  ],
   prTemplates: [{ name: "Default", relative_path: ".github/PR.md" }],
   remoteBranches: ["main"],
   jsPackages: [
@@ -81,11 +66,60 @@ describe("workflows/steps", () => {
       isStepConfigValid(
         makeCommitPushStep(
           "",
-          { message_template: "chore: {ai_summary}", agent: "local" },
+          { message_template: "chore: {ai_summary}", agent: "claude" },
           context,
         ),
       ),
     ).toBe(true);
+    expect(
+      isStepConfigValid(
+        makeCommitPushStep(
+          "",
+          { message_template: "chore: {ai_summary}", agent: "local" },
+          context,
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isStepConfigValid(
+        makeCommitPushStep(
+          "",
+          { message_template: "chore: static", agent: "unsupported" },
+          context,
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isStepConfigValid(
+        makeCommitPushStep(
+          "",
+          { message_template: "chore: static" },
+          {
+            detectedAgents: [],
+            prTemplates: [],
+          },
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isStepConfigValid(
+        makeCreatePrStep("", { agent: "local", prompt: "Write PR" }, context),
+      ),
+    ).toBe(false);
+    expect(
+      isStepConfigValid(
+        makeUpdatePrDescriptionStep(
+          "",
+          { agent: "local", prompt: "Update PR" },
+          context,
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isStepConfigValid(
+        makeAiAgentStep("", { agent: "local", prompt: "Go" }, context),
+      ),
+    ).toBe(false);
     expect(
       isStepConfigValid({
         stepType: WORKFLOW_STEP_TYPE.COMMIT_PUSH,

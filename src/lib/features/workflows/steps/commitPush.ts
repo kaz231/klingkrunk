@@ -1,3 +1,4 @@
+import { isSupportedCodingAgent } from "$lib/shared/utils/codingAgents.js";
 import { BADGE_VARIANT } from "$lib/ui/components/Badge.svelte";
 import CommitPushStepFields from "../components/CommitPushStepFields.svelte";
 import type {
@@ -13,10 +14,11 @@ import {
 
 function isValid(step: WorkflowStepAny): boolean {
   const msg = String(step?.messageTemplate ?? "");
+  const agent = String(step?.agent ?? "").trim();
+  if (agent.length > 0 && !isSupportedCodingAgent(agent)) return false;
   return (
     msg.trim().length > 0 &&
-    (!msg.includes("{ai_summary}") ||
-      String(step?.agent ?? "").trim().length > 0)
+    (!msg.includes("{ai_summary}") || isSupportedCodingAgent(agent))
   );
 }
 
@@ -33,7 +35,6 @@ export const commitPushStep: StepDefinition = Object.freeze({
     project: WorkflowProjectLike = null,
   ) => ({
     detectedAgents: context.detectedAgents ?? [],
-    llmModels: context.llmModels ?? [],
     agentModels: context.agentModels ?? {},
     projectId: project?.id ?? null,
   }),

@@ -5,9 +5,6 @@ export class StatusFooterComponent {
     this.prPollProgressBar = this.root.getByRole("progressbar", {
       name: "GitHub polling progress",
     });
-    this.cancelDownloadButton = this.root.getByRole("button", {
-      name: "Cancel",
-    });
     this.offlineButton = this.root.getByRole("button", {
       name: /GitHub: Offline/,
     });
@@ -15,10 +12,6 @@ export class StatusFooterComponent {
 
   text(content) {
     return this.root.getByText(content);
-  }
-
-  async cancelDownload() {
-    await this.cancelDownloadButton.click();
   }
 
   async retryOffline() {

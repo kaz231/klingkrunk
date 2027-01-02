@@ -1031,7 +1031,7 @@ mod tests {
             "github_mcp"
         );
         assert_eq!(
-            infer_step_type_from_config(Some(r#"{"message_template":"{key}","agent":"local"}"#)),
+            infer_step_type_from_config(Some(r#"{"message_template":"{key}","agent":"claude"}"#)),
             "commit_push"
         );
         assert_eq!(
@@ -1041,7 +1041,7 @@ mod tests {
             "ai_agent"
         );
         assert_eq!(
-            infer_step_type_from_config(Some(r#"{"agent":"local"}"#)),
+            infer_step_type_from_config(Some(r#"{"agent":"claude"}"#)),
             "create_pull_request"
         );
         assert_eq!(

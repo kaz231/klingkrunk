@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build && cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin hook-shim && cargo build --manifest-path crates/mcp-server/Cargo.toml --release --no-default-features --bin klingkrunk-mcp",
+    "beforeBuildCommand": "pnpm build && cargo build --manifest-path src-tauri/Cargo.toml --release --bin hook-shim && cargo build --manifest-path crates/mcp-server/Cargo.toml --release --bin klingkrunk-mcp",
     "frontendDist": "../dist"
   },
   "app": {

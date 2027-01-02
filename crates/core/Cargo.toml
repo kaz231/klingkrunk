@@ -7,7 +7,6 @@ edition = "2024"
 
 [features]
 default = []
-local-llm = ["dep:mistralrs"]
 profile-diagnostics = []
 test-support = []
 
@@ -23,12 +22,6 @@ getrandom = "0.3"
 url = "2"
 regex = "1"
 tokio = { version = "1", features = ["sync", "time", "macros", "rt", "net", "io-util", "rt-multi-thread"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-mistralrs = { version = "0.8", features = ["metal"], optional = true }
-
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-mistralrs = { version = "0.8", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

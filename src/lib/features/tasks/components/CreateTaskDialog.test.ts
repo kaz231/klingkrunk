@@ -15,10 +15,7 @@ import {
   within,
 } from "@testing-library/svelte";
 import { tick, type ComponentProps } from "svelte";
-import type {
-  GithubAccountStatus,
-  LlmModelInfo,
-} from "$lib/features/connectors";
+import type { GithubAccountStatus } from "$lib/features/connectors";
 import type { Project } from "$lib/features/projects";
 
 const apiMocks = vi.hoisted(() => ({
@@ -32,7 +29,6 @@ const apiMocks = vi.hoisted(() => ({
   getAtlassianIssue: vi.fn(),
   searchGithubIssues: vi.fn(),
   getGithubIssue: vi.fn(),
-  generateBranchTitle: vi.fn(),
   createTask: vi.fn(),
 }));
 
@@ -67,7 +63,6 @@ vi.mock("$lib/features/connectors", async (importOriginal) => {
     getAtlassianIssue: apiMocks.getAtlassianIssue,
     searchGithubIssues: apiMocks.searchGithubIssues,
     getGithubIssue: apiMocks.getGithubIssue,
-    generateBranchTitle: apiMocks.generateBranchTitle,
   };
 });
 
@@ -124,7 +119,6 @@ beforeEach(() => {
   apiMocks.getAtlassianIssue.mockResolvedValue(null);
   apiMocks.searchGithubIssues.mockResolvedValue([]);
   apiMocks.getGithubIssue.mockResolvedValue(null);
-  apiMocks.generateBranchTitle.mockResolvedValue("ai-slug");
   apiMocks.createTask.mockResolvedValue({ id: 999 });
 });
 
@@ -169,9 +163,7 @@ function baseProps(
       { id: "gh-1", status: "connected", account_name: "acc1" },
       { id: "gh-2", status: "connected", account_name: "acc2" },
     ] as unknown as GithubAccountStatus[],
-    llmModels: [{ id: "m1", status: "installed" }] as unknown as LlmModelInfo[],
     onOpenConnectors: vi.fn(),
-    onOpenLlmSettings: vi.fn(),
     onAddProject: vi.fn(),
     onCreated: vi.fn(),
     onClose: vi.fn(),
@@ -385,7 +377,7 @@ describe("CreateTaskDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("guards against stale project switches, provider search races, and clears AI spinner on manual edit", async () => {
+  it("guards against stale project switches and provider search races", async () => {
     const p1Wf = createDeferred();
     const p1Repo = createDeferred();
     apiMocks.listProjectWorkflows
@@ -393,9 +385,9 @@ describe("CreateTaskDialog", () => {
       .mockResolvedValueOnce([
         {
           id: 20,
-          name: "AI Flow",
+          name: "Fix Flow",
           is_default: true,
-          branch_template: "fix/{key}-{ai-title}",
+          branch_template: "fix/{key}-{title}",
           steps: [],
         },
       ]);
@@ -407,8 +399,6 @@ describe("CreateTaskDialog", () => {
     apiMocks.searchAtlassianIssues.mockReturnValue(jiraDeferred.promise);
     const ghDeferred = createDeferred();
     apiMocks.searchGithubIssues.mockReturnValueOnce(ghDeferred.promise);
-    const aiDeferred = createDeferred();
-    apiMocks.generateBranchTitle.mockReturnValue(aiDeferred.promise);
 
     render(CreateTaskDialog, { props: baseProps() });
     await flushUi();
@@ -449,7 +439,7 @@ describe("CreateTaskDialog", () => {
     expect(screen.queryByText("OLD-1")).toBeNull();
     expect(screen.getByText("#7")).toBeTruthy();
 
-    // Step 2: AI Flow selected (not stale Alpha), {ai-title} spinner starts, manual edit cancels spinner immediately & ignores late slug
+    // Step 2: Fix Flow selected (not stale Alpha), manual edit persists
     await fireEvent.click(screen.getByRole("button", { name: /#7/ }));
     await fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await flushUi();
@@ -458,17 +448,13 @@ describe("CreateTaskDialog", () => {
     expect((screen.getByLabelText("Workflow") as HTMLSelectElement).value).toBe(
       "20",
     );
-    expect(screen.getByText("Generating AI branch title...")).toBeTruthy();
     const branchInput = screen.getByLabelText(
       /Branch & Worktree Name/,
     ) as HTMLInputElement;
+    expect(branchInput.value).toBe("fix/gh-7-fix-race");
     await fireEvent.input(branchInput, {
       target: { value: "custom/my-branch" },
     });
-    await flushUi();
-
-    expect(screen.queryByText("Generating AI branch title...")).toBeNull();
-    aiDeferred.resolve("late-ai-slug");
     await flushUi();
     expect(branchInput.value).toBe("custom/my-branch");
   });
@@ -478,9 +464,9 @@ describe("CreateTaskDialog", () => {
     apiMocks.listProjectWorkflows.mockResolvedValue([
       {
         id: 11,
-        name: "AI Flow",
+        name: "Default Flow",
         is_default: true,
-        branch_template: "{key}-{ai-title}",
+        branch_template: "{key}-{title}",
         steps: [],
       },
     ]);
@@ -489,14 +475,11 @@ describe("CreateTaskDialog", () => {
     ]);
     apiMocks.createTask.mockReturnValueOnce(taskCreateDeferred.promise);
 
-    const onOpenLlmSettings = vi.fn();
     const onOpenConnectors = vi.fn();
     const onClose = vi.fn();
 
     const { rerender } = render(CreateTaskDialog, {
       props: baseProps({
-        llmModels: [],
-        onOpenLlmSettings,
         onOpenConnectors,
         onClose,
       }),
@@ -506,11 +489,6 @@ describe("CreateTaskDialog", () => {
     await fireEvent.click(screen.getByRole("button", { name: /SF-1/ }));
     await fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await flushUi();
-
-    // Open LLMs button does not close dialog
-    await fireEvent.click(screen.getByRole("button", { name: "Open LLMs" }));
-    expect(onOpenLlmSettings).toHaveBeenCalledTimes(1);
-    expect(onClose).not.toHaveBeenCalled();
 
     // Double-click Create Task -> only 1 IPC call
     const createBtn = screen.getByRole("button", { name: "Create Task" });
@@ -542,13 +520,13 @@ describe("CreateTaskDialog", () => {
     expect(onOpenConnectors).toHaveBeenCalledTimes(1);
   });
 
-  it("calls generateBranchTitle once on Step 2 when issue detail resolves non-null on {ai-title} and resets creating on programmatic close", async () => {
+  it("resets creating on programmatic close while createTask is in flight", async () => {
     apiMocks.listProjectWorkflows.mockResolvedValue([
       {
         id: 30,
-        name: "AI Flow",
+        name: "Feature Flow",
         is_default: true,
-        branch_template: "feat/{key}-{ai-title}",
+        branch_template: "feat/{key}-{title}",
         steps: [],
       },
     ]);
@@ -558,9 +536,8 @@ describe("CreateTaskDialog", () => {
     apiMocks.getAtlassianIssue.mockResolvedValue({
       key: "SF-50",
       summary: "Cache bug",
-      description: "Full detail triggers onDetailCached",
+      description: "Full detail",
     });
-    apiMocks.generateBranchTitle.mockResolvedValue("fix-cache-loop");
 
     const createDeferredPending = createDeferred();
     apiMocks.createTask.mockReturnValueOnce(createDeferredPending.promise);
@@ -572,22 +549,14 @@ describe("CreateTaskDialog", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: /SF-50/ }));
     await flushUi();
-    // AI title generation must wait until Step 2
-    expect(apiMocks.generateBranchTitle).not.toHaveBeenCalled();
 
     await fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await flushUi();
 
-    expect(apiMocks.getAtlassianIssue).toHaveBeenCalledTimes(1);
-    expect(apiMocks.generateBranchTitle).toHaveBeenCalledTimes(1);
-    expect(apiMocks.generateBranchTitle).toHaveBeenCalledWith(
-      "Cache bug",
-      "Full detail triggers onDetailCached",
-    );
     const branchInput = screen.getByLabelText(
       /Branch & Worktree Name/,
     ) as HTMLInputElement;
-    expect(branchInput.value).toBe("feat/SF-50-fix-cache-loop");
+    expect(branchInput.value).toBe("feat/SF-50-cache-bug");
 
     // Start createTask, programmatically close (open: false) mid-flight, then reopen
     await fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
@@ -819,9 +788,9 @@ describe("CreateTaskDialog", () => {
       }),
       makeTestWorkflow({
         id: 2,
-        name: "AI Fix Flow",
+        name: "Fix Flow",
         is_default: false,
-        branch_template: "fix/{key}-{ai-title}",
+        branch_template: "fix/{key}-{title}",
         base_branch: "develop",
         steps: [{ id: 20, label: "Test", command: "pnpm test" }],
       }),
@@ -841,7 +810,6 @@ describe("CreateTaskDialog", () => {
       summary: "Build UI",
       description: "Two step redesign",
     });
-    apiMocks.generateBranchTitle.mockResolvedValue("redesign-wizard");
 
     const { rerender } = render(CreateTaskDialog, {
       props: baseProps({ projects: [] }),
@@ -869,7 +837,6 @@ describe("CreateTaskDialog", () => {
     ) as HTMLInputElement;
     expect(workflowSelect.value).toBe("1");
     expect(branchInput.value).toBe("feat/SF-10-build-ui");
-    expect(apiMocks.generateBranchTitle).not.toHaveBeenCalled();
 
     // Manually edit branch, then switch workflow -> template overrides & updates branch
     await fireEvent.input(branchInput, { target: { value: "custom/branch" } });
@@ -877,11 +844,10 @@ describe("CreateTaskDialog", () => {
     await flushUi();
     expect(branchInput.value).toBe("chore/SF-10-build-ui");
 
-    // Switch to {ai-title} workflow -> runs AI title generation on Step 2
+    // Switch to Fix Flow workflow -> updates branch and base branch
     await fireEvent.change(workflowSelect, { target: { value: "2" } });
     await flushUi();
-    expect(apiMocks.generateBranchTitle).toHaveBeenCalledTimes(1);
-    expect(branchInput.value).toBe("fix/SF-10-redesign-wizard");
+    expect(branchInput.value).toBe("fix/SF-10-build-ui");
     expect(screen.getByText("Worktree (main)")).toBeTruthy();
 
     // Empty branch disables Create Task

@@ -121,7 +121,7 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
       label: "Sync PR Description",
       update_pr_description_config: {
         prompt: "Summarize review changes: {steps.code_review_event.output}",
-        agent: "local",
+        agent: "claude",
       },
     });
     expect(edges).toContainEqual({

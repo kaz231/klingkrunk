@@ -261,7 +261,7 @@ fn legacy_jira_migration_and_idempotent_init_schema() {
     assert_eq!(migrated_step.step_type, "script");
     assert_eq!(migrated_step.logs, "legacy ok\n");
 
-    // Verify all 10 tables exist
+    // Verify all 9 tables exist
     let tables: HashSet<String> = {
         let mut stmt = reopened
             .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -279,12 +279,15 @@ fn legacy_jira_migration_and_idempotent_init_schema() {
         "workflows",
         "workflow_steps",
         "step_telemetry",
-        "llm_usage_logs",
         "pr_status_cache",
         "app_settings",
     ] {
         assert!(tables.contains(expected), "missing table {expected}");
     }
+    assert!(
+        !tables.contains("llm_usage_logs"),
+        "llm_usage_logs should not exist"
+    );
 
     // Verify all 6 secondary indexes exist
     let indexes: HashSet<String> = {

@@ -6,14 +6,14 @@ use super::prompts::{
     MAX_COMMIT_DIFF_CHARS, build_commit_summary_user_prompt, render_commit_message,
 };
 use crate::domains::agents::{
-    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_CODEX, AGENT_ID_LOCAL,
+    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_CODEX, sanitize_commit_summary,
 };
 use crate::domains::git;
 use crate::domains::workflows as workflow_spec;
 use std::path::Path;
 
 fn sanitize_cli_commit_summary(cli_label: &str, stdout: &str) -> Result<String, String> {
-    let summary = crate::domains::llm::sanitize_commit_summary(stdout);
+    let summary = sanitize_commit_summary(stdout);
     if summary.is_empty() {
         return Err(format!("{cli_label} returned an empty commit summary"));
     }
@@ -165,28 +165,33 @@ fn commit_staged_changes(
             &git_diff,
         );
 
+        let agent = cfg.agent.trim();
         runner.emit_and_append_log(
             task_id,
             &item.step_key,
-            &format!("Generating commit summary using {}...\n", cfg.agent),
+            &format!(
+                "Generating commit summary using {}...\n",
+                if agent.is_empty() {
+                    "unconfigured agent"
+                } else {
+                    agent
+                }
+            ),
         );
 
-        let summary_result = match cfg.agent.as_str() {
-            AGENT_ID_LOCAL => runner.llm.generate_commit_summary(
-                cfg.model.as_deref(),
-                "You generate concise single-line git commit summaries from git diffs and issue context. Output ONLY the commit summary line without quotes, markdown, or explanations.",
-                &user_prompt,
-            ),
-            AGENT_ID_CLAUDE => generate_commit_summary_with_claude(
-                runner,
-                task_id,
-                &item.step_key,
-                worktree_path,
-                cfg,
-                &user_prompt,
-            ),
-            AGENT_ID_ANTIGRAVITY => {
-                run_antigravity_oneshot_prompt(
+        let summary_result = if agent.is_empty() {
+            Err("Commit & Push step has no coding agent configured. Select a supported coding agent in workflow settings.".to_string())
+        } else {
+            match agent {
+                AGENT_ID_CLAUDE => generate_commit_summary_with_claude(
+                    runner,
+                    task_id,
+                    &item.step_key,
+                    worktree_path,
+                    cfg,
+                    &user_prompt,
+                ),
+                AGENT_ID_ANTIGRAVITY => run_antigravity_oneshot_prompt(
                     runner,
                     task_id,
                     &item.step_key,
@@ -194,18 +199,18 @@ fn commit_staged_changes(
                     cfg.model.as_deref(),
                     &user_prompt,
                 )
-                .and_then(|stdout| sanitize_antigravity_commit_summary(&stdout))
+                .and_then(|stdout| sanitize_antigravity_commit_summary(&stdout)),
+                AGENT_ID_CODEX => generate_commit_summary_with_codex(
+                    runner,
+                    task_id,
+                    &item.step_key,
+                    worktree_path,
+                    cfg,
+                    &user_prompt,
+                    codex_binary,
+                ),
+                other => Err(format!("Unsupported AI agent for Commit & Push: {other}")),
             }
-            AGENT_ID_CODEX => generate_commit_summary_with_codex(
-                runner,
-                task_id,
-                &item.step_key,
-                worktree_path,
-                cfg,
-                &user_prompt,
-                codex_binary,
-            ),
-            other => Err(format!("Unsupported AI agent for Commit & Push: {other}")),
         };
 
         match summary_result {
@@ -341,12 +346,11 @@ mod tests {
         TestRunnerHarness, build_test_runner_harness, seed_setup_test_task_with_path,
     };
     use super::run_commit_push_step;
-    use crate::domains::agents::AGENT_ID_LOCAL;
+    use crate::domains::agents::AGENT_ID_CODEX;
     use crate::domains::git;
     use crate::domains::tasks as db;
     use crate::domains::workflows as workflow_spec;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::Ordering;
 
     fn run_git(dir: &Path, args: &[&str]) {
         let out = git::git_command(Some(dir)).args(args).output().unwrap();
@@ -410,8 +414,8 @@ mod tests {
         let cfg = workflow_spec::CommitPushStepConfig {
             message_template: "{task.key}: {ai_summary}".to_string(),
             summary_prompt: None,
-            agent: AGENT_ID_LOCAL.to_string(),
-            model: Some("qwen".to_string()),
+            agent: AGENT_ID_CODEX.to_string(),
+            model: Some("gpt-5-codex".to_string()),
             effort: None,
         };
         let item = WorkflowExecutionStep {
@@ -445,41 +449,36 @@ mod tests {
     }
 
     #[test]
-    fn commit_push_step_uses_llm_completer_commits_and_pushes_to_bare_remote() {
-        let fx = setup_commit_push_fixture(true);
-        // Create uncommitted change to trigger LLM summary + commit + push.
-        std::fs::write(fx.work.join("change.txt"), "hello\n").unwrap();
-        *fx.harness.llm.commit_result.lock().unwrap() = Ok("add change file".to_string());
+    fn commit_push_step_returns_clear_error_when_agent_missing_or_unsupported() {
+        for (agent, expected_msg) in [
+            ("", "Commit & Push step has no coding agent configured"),
+            ("local", "Unsupported AI agent for Commit & Push: local"),
+        ] {
+            let mut fx = setup_commit_push_fixture(true);
+            std::fs::write(fx.work.join("change.txt"), "hello\n").unwrap();
+            fx.cfg.agent = agent.to_string();
+            fx.item.commit_push_config = Some(fx.cfg.clone());
 
-        assert!(run_commit_push_step(
-            &fx.harness.runner,
-            fx.task_id,
-            &fx.item,
-            fx.work.to_str().unwrap(),
-            None,
-            &fx.cfg
-        ));
-        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 1);
+            assert!(!run_commit_push_step(
+                &fx.harness.runner,
+                fx.task_id,
+                &fx.item,
+                fx.work.to_str().unwrap(),
+                None,
+                &fx.cfg
+            ));
 
-        let conn = fx.harness.conn.lock().unwrap();
-        let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
-            .unwrap()
-            .unwrap();
-        assert_eq!(step.status, STEP_STATUS_COMPLETED);
-        drop(conn);
-
-        let log_out = git::git_command(Some(&fx.work))
-            .args(["log", "-1", "--pretty=%s"])
-            .output()
-            .unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&log_out.stdout).trim(),
-            "#101: add change file"
-        );
-        assert!(
-            git::is_branch_pushed_to_origin(fx.work.to_str().unwrap(), "main").unwrap(),
-            "branch should be pushed to bare file:// remote"
-        );
+            let conn = fx.harness.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, STEP_STATUS_FAILED);
+            assert!(
+                step.logs.contains(expected_msg),
+                "expected logs to contain '{expected_msg}', got: {}",
+                step.logs
+            );
+        }
     }
 
     #[test]
@@ -495,7 +494,6 @@ mod tests {
             base_commit.as_deref(),
             &fx.cfg
         ));
-        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 0);
 
         let conn = fx.harness.conn.lock().unwrap();
         let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
@@ -525,7 +523,6 @@ mod tests {
             None,
             &fx_pushed.cfg
         ));
-        assert_eq!(fx_pushed.harness.llm.commit_calls.load(Ordering::SeqCst), 0);
         let conn = fx_pushed.harness.conn.lock().unwrap();
         let step = db::get_task_step(&conn, fx_pushed.task_id, "workflow_step_1")
             .unwrap()
@@ -542,14 +539,15 @@ mod tests {
 
     #[test]
     fn commit_push_step_retries_failed_push_with_existing_unpushed_commit() {
-        let fx = setup_commit_push_fixture(true);
+        let mut fx = setup_commit_push_fixture(true);
         let bare_url = format!("file://{}", fx._tmp.path().join("origin.git").display());
         let broken_url = format!("file://{}", fx._tmp.path().join("missing.git").display());
 
         // Break origin so the initial commit succeeds locally but the push fails.
         run_git(&fx.work, &["remote", "set-url", "origin", &broken_url]);
         std::fs::write(fx.work.join("retry.txt"), "retry payload\n").unwrap();
-        *fx.harness.llm.commit_result.lock().unwrap() = Ok("add retry file".to_string());
+        fx.cfg.message_template = "#101: add retry file".to_string();
+        fx.item.commit_push_config = Some(fx.cfg.clone());
 
         assert!(!run_commit_push_step(
             &fx.harness.runner,
@@ -559,7 +557,6 @@ mod tests {
             None,
             &fx.cfg
         ));
-        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 1);
 
         let committed_sha = git::get_head_commit(fx.work.to_str().unwrap()).unwrap();
         {
@@ -600,8 +597,7 @@ mod tests {
             None,
             &fx.cfg
         ));
-        // Must skip LLM summary generation and commit_with_message on retry.
-        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 1);
+        // Must skip summary generation and commit_with_message on retry.
         assert_eq!(
             git::get_head_commit(fx.work.to_str().unwrap()).unwrap(),
             committed_sha
@@ -623,7 +619,7 @@ mod tests {
 
     #[test]
     fn commit_push_step_retries_unpushed_commit_on_new_branch_without_upstream() {
-        let fx = setup_commit_push_fixture(true);
+        let mut fx = setup_commit_push_fixture(true);
         let work_str = fx.work.to_str().unwrap();
         let bare_url = format!("file://{}", fx._tmp.path().join("origin.git").display());
         let broken_url = format!("file://{}", fx._tmp.path().join("missing.git").display());
@@ -648,7 +644,8 @@ mod tests {
         // Simulate commit succeeding while push fails on the first attempt.
         run_git(&fx.work, &["remote", "set-url", "origin", &broken_url]);
         std::fs::write(fx.work.join("feature.txt"), "feature\n").unwrap();
-        *fx.harness.llm.commit_result.lock().unwrap() = Ok("add feature".to_string());
+        fx.cfg.message_template = "#101: add feature".to_string();
+        fx.item.commit_push_config = Some(fx.cfg.clone());
         assert!(!run_commit_push_step(
             &fx.harness.runner,
             fx.task_id,
@@ -657,7 +654,6 @@ mod tests {
             base_commit.as_deref(),
             &fx.cfg
         ));
-        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 1);
 
         // Restore origin and retry with workflow_base_commit set.
         run_git(&fx.work, &["remote", "set-url", "origin", &bare_url]);
@@ -669,7 +665,6 @@ mod tests {
             base_commit.as_deref(),
             &fx.cfg
         ));
-        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 1);
         assert!(git::is_branch_pushed_to_origin(work_str, "feat/retry-unpushed").unwrap());
         assert!(!git::has_unpushed_commits(work_str, base_commit.as_deref()).unwrap());
     }
@@ -693,7 +688,6 @@ mod tests {
             None,
             &fx.cfg
         ));
-        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 0);
         {
             let conn = fx.harness.conn.lock().unwrap();
             let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
@@ -717,10 +711,6 @@ mod tests {
             None,
             &fx_detached.cfg
         ));
-        assert_eq!(
-            fx_detached.harness.llm.commit_calls.load(Ordering::SeqCst),
-            0
-        );
         let conn = fx_detached.harness.conn.lock().unwrap();
         let step = db::get_task_step(&conn, fx_detached.task_id, "workflow_step_1")
             .unwrap()
@@ -839,7 +829,7 @@ printf '%s\n' '{{"type":"turn.completed"}}'
     #[cfg(unix)]
     #[test]
     fn commit_push_step_pushes_ssh_remote_directly_without_ssh_add_preflight() {
-        let fx = setup_commit_push_fixture(true);
+        let mut fx = setup_commit_push_fixture(true);
         let work_str = fx.work.to_str().unwrap();
         let bare_path = fx._tmp.path().join("origin.git");
         let ssh_url = format!("ssh://git@example.com{}", bare_path.display());
@@ -861,7 +851,8 @@ printf '%s\n' '{{"type":"turn.completed"}}'
         assert!(git::origin_uses_ssh(work_str));
 
         std::fs::write(fx.work.join("ssh-push.txt"), "via ssh\n").unwrap();
-        *fx.harness.llm.commit_result.lock().unwrap() = Ok("push over ssh".to_string());
+        fx.cfg.message_template = "#101: push over ssh".to_string();
+        fx.item.commit_push_config = Some(fx.cfg.clone());
 
         assert!(run_commit_push_step(
             &fx.harness.runner,
@@ -896,7 +887,7 @@ printf '%s\n' '{{"type":"turn.completed"}}'
                 "ssh: connect to host example.com port 22: Operation timed out",
             ),
         ] {
-            let fx = setup_commit_push_fixture(true);
+            let mut fx = setup_commit_push_fixture(true);
             let work_str = fx.work.to_str().unwrap();
             let ssh_stub = write_ssh_stub(
                 fx._tmp.path(),
@@ -918,7 +909,8 @@ printf '%s\n' '{{"type":"turn.completed"}}'
                 &["config", "core.sshCommand", ssh_stub.to_str().unwrap()],
             );
             std::fs::write(fx.work.join("fail.txt"), "fail\n").unwrap();
-            *fx.harness.llm.commit_result.lock().unwrap() = Ok("ssh fail test".to_string());
+            fx.cfg.message_template = "#101: ssh fail test".to_string();
+            fx.item.commit_push_config = Some(fx.cfg.clone());
 
             assert!(!run_commit_push_step(
                 &fx.harness.runner,

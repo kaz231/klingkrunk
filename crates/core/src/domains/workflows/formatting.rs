@@ -677,11 +677,11 @@ mod tests {
             format_commit_push_summary(&CommitPushStepConfig {
                 message_template: "{key}: {ai_summary}".to_string(),
                 summary_prompt: None,
-                agent: "local".to_string(),
+                agent: "codex".to_string(),
                 model: None,
                 effort: None,
             }),
-            "Commit & Push (Local LLM)"
+            "Commit & Push (Codex)"
         );
         assert_eq!(
             format_commit_push_summary(&CommitPushStepConfig {
@@ -729,13 +729,13 @@ mod tests {
                 template_path: None,
                 custom_template: "t".to_string(),
                 prompt: "p".to_string(),
-                agent: "local".to_string(),
+                agent: "codex".to_string(),
                 model: None,
                 effort: None,
                 base_branch: None,
                 draft: true,
             }),
-            "Create PR (Draft -> main, Local LLM)"
+            "Create PR (Draft -> main, Codex)"
         );
         assert_eq!(
             format_create_pr_summary(&CreatePullRequestStepConfig {

@@ -384,7 +384,7 @@ describe("timeline", () => {
       CODING_AGENT.CLAUDE,
     );
     expect(
-      resolveStepAgent({ config_json: JSON.stringify({ agent: "local" }) }),
+      resolveStepAgent({ config_json: JSON.stringify({ agent: "unknown" }) }),
     ).toBe(CODING_AGENT.CLAUDE);
     expect(
       resolveStepAgent({ config_json: JSON.stringify({ agent: 123 }) }),

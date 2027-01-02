@@ -7,8 +7,6 @@ import {
   createGitInfo,
   createJiraIssue,
   createJiraIssueDetail,
-  createLlmModel,
-  createLlmUsageLog,
   createPopulatedSeed,
   createPrDetails,
   createProject,
@@ -77,23 +75,6 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 
     await settings.slackCard.getByRole("button", { name: "Connect" }).click();
     await expect(settings.root).toContainText("Acme Eng");
-
-    await settings.openTab("LLMs");
-    await settings.downloadModelButton.click();
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "completed",
-      downloadedBytes: 2497281120,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(settings.root).toContainText("Installed");
-    await expect(app.toast.root).toContainText(
-      "Qwen3-4B-Instruct-2507 downloaded and verified.",
-    );
-    await app.page.clock.fastForward(4500);
-    await expect(app.toast.root).toHaveCount(0);
     await settings.close();
 
     // 2. Projects: add acme-web and assign GitHub & Slack accounts in ProjectPage Settings tab
@@ -115,7 +96,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 
     await app.workflows.nameInput.fill("Full Onboarding Flow");
     await app.workflows.defaultCheckbox.check();
-    await app.workflows.branchTemplateInput.fill("feat/{key}/{ai-title}");
+    await app.workflows.branchTemplateInput.fill("feat/{key}/{title}");
 
     await app.workflows.addStep("js_install");
     await app.workflows.drawer.getByLabel(/Label/).fill("Install deps");
@@ -476,7 +457,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     ).toBeVisible();
   });
 
-  test("Scenario 4 (F1, F4, F8, F9): Settings & multi-connector setup — Device Flow, Slack, notifications, LLM download/profiler, GitHub Issues & AI task", async ({
+  test("Scenario 4 (F1, F4, F8, F9): Settings & multi-connector setup — Device Flow, Slack, notifications, GitHub Issues & task creation", async ({
     app,
   }) => {
     const project = createProject({ id: 1, issue_source: "github" });
@@ -489,15 +470,13 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
           createWorkflow({
             id: 1,
             project_id: 1,
-            branch_template: "feat/{key}-{ai-title}",
+            branch_template: "feat/{key}-{title}",
           }),
         ],
         githubIssues: [createGithubIssue({ number: 42 })],
         githubIssueDetails: {
           "acme/klingkrunk#42": createGithubIssueDetail({ number: 42 }),
         },
-        llmModels: [createLlmModel({ status: "not_installed" })],
-        llmUsageLogs: [],
         githubDeviceFlow: {
           interval: 1,
           status: "connected",
@@ -527,43 +506,6 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     );
     await mergedSwitch.click();
     await expect(mergedSwitch).toHaveAttribute("aria-checked", "false");
-
-    // LLMs tab -> download lifecycle (StatusFooter + ToastBanner)
-    await settings.openTab("LLMs");
-    await settings.downloadModelButton.click();
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "downloading",
-      downloadedBytes: 1248640560,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(app.footer.root).toContainText("50%");
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "verifying",
-      downloadedBytes: 2497281120,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(app.footer.root).toContainText(
-      "Verifying Qwen3-4B-Instruct-2507...",
-    );
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "completed",
-      downloadedBytes: 2497281120,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(app.toast.root).toContainText(
-      "Qwen3-4B-Instruct-2507 downloaded and verified.",
-    );
     await settings.close();
 
     // Browse standalone GitHub Issues #42 (route kept while sidebar link hidden)
@@ -574,7 +516,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
       "Add OAuth retry backoff",
     );
 
-    // Create task w/ GitHub #42 & AI branch title -> task auto-selected
+    // Create task w/ GitHub #42 & branch template -> task auto-selected
     await app.sidebar.openNewTask();
     const createDialog = app.createTaskDialog;
     await createDialog.selectIssue("#42");
@@ -585,19 +527,6 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     );
     await createDialog.submit();
     await expect(app.pageHeading("Add OAuth retry backoff")).toBeVisible();
-
-    // Reopen Settings -> LLMs -> verify Profiler & Usage recorded run & live refresh
-    await app.sidebar.openSettings();
-    await settings.openTab("LLMs");
-    await expect(settings.root).toContainText("add-oauth-retry-backoff");
-
-    await app.overrideCommand("list_llm_usage_logs", {
-      result: [
-        createLlmUsageLog({ id: 2, outputText: "profiler-live-refresh" }),
-      ],
-    });
-    await app.emitEvent("llm-usage-recorded", null);
-    await expect(settings.root).toContainText("profiler-live-refresh");
   });
 
   test("Scenario 5 (F1, F5, F6, F8): Dirty worktree & PR merge wrap-up — merged PR, blocked archive, terminal/diff inspection, force-archive, archived delete", async ({

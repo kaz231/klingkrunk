@@ -2690,7 +2690,7 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
             template_path: None,
             custom_template: "## Summary".to_string(),
             prompt: "Write PR".to_string(),
-            agent: "local".to_string(),
+            agent: "claude".to_string(),
             model: None,
             effort: None,
             base_branch: Some("main".to_string()),
@@ -3497,7 +3497,7 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
             template_path: None,
             custom_template: "## Summary".to_string(),
             prompt: "Write PR".to_string(),
-            agent: "local".to_string(),
+            agent: "claude".to_string(),
             model: None,
             effort: None,
             base_branch: Some("main".to_string()),
@@ -3557,26 +3557,6 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
             _tx: Option<std::sync::mpsc::Sender<bool>>,
         ) -> Result<(), String> {
             Ok(())
-        }
-    }
-    struct NoopLlm;
-    impl klingkrunk_core::workflow_runner::LlmCompleter for NoopLlm {
-        fn generate_commit_summary(
-            &self,
-            _m: Option<&str>,
-            _s: &str,
-            _u: &str,
-        ) -> Result<String, String> {
-            Ok(String::new())
-        }
-        fn generate_raw_completion(
-            &self,
-            _m: Option<&str>,
-            _t: &str,
-            _s: &str,
-            _u: &str,
-        ) -> Result<String, String> {
-            Ok(String::new())
         }
     }
     struct NoopPrRefresh;
@@ -3662,7 +3642,6 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
         events: Arc::new(NoopEvents),
         log_flusher: Some(Arc::clone(&flusher)),
         terminal: Arc::new(NoopTerminal),
-        llm: Arc::new(NoopLlm),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(NoopMcp),
         hooks: Arc::new(NoopHooks),
@@ -3836,10 +3815,10 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
         STEP_TYPE_PR_MERGED, STEP_TYPE_SLACK_NOTIFICATION, SlackNotificationConfig,
     };
     use klingkrunk_core::workflow_runner::{
-        ClaudeHooksPreparer, LegacyExecutionStepInput, LegacyTaskPrStepConfig, LlmCompleter,
-        PrRefreshTrigger, ReviewExecutionQueue, SqliteWorkflowRepo, StepLogFlusher,
-        TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent, TaskStepUpdatedEvent,
-        TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRunner,
+        ClaudeHooksPreparer, LegacyExecutionStepInput, LegacyTaskPrStepConfig, PrRefreshTrigger,
+        ReviewExecutionQueue, SqliteWorkflowRepo, StepLogFlusher, TaskAgentTerminalEvent,
+        TaskPrUpdatedEvent, TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner,
+        WorkflowEventSink, WorkflowMcpBridge, WorkflowRunner,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3907,7 +3886,7 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
             template_path: None,
             custom_template: "Body".to_string(),
             prompt: "Create PR".to_string(),
-            agent: "local".to_string(),
+            agent: "claude".to_string(),
             model: None,
             effort: None,
             base_branch: Some("main".to_string()),
@@ -3986,26 +3965,6 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
             _tx: Option<std::sync::mpsc::Sender<bool>>,
         ) -> Result<(), String> {
             Ok(())
-        }
-    }
-    struct NoopLlm;
-    impl LlmCompleter for NoopLlm {
-        fn generate_commit_summary(
-            &self,
-            _m: Option<&str>,
-            _s: &str,
-            _u: &str,
-        ) -> Result<String, String> {
-            Ok(String::new())
-        }
-        fn generate_raw_completion(
-            &self,
-            _m: Option<&str>,
-            _t: &str,
-            _s: &str,
-            _u: &str,
-        ) -> Result<String, String> {
-            Ok(String::new())
         }
     }
     struct NoopRefresh;
@@ -4117,7 +4076,6 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
         events: Arc::new(NoopEvents),
         log_flusher: Some(Arc::clone(&flusher)),
         terminal: Arc::new(NoopTerm),
-        llm: Arc::new(NoopLlm),
         pr_refresh: Arc::new(NoopRefresh),
         mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
         hooks: Arc::new(NoopHooks),
@@ -4312,10 +4270,10 @@ async fn poller_routes_pr_lifecycle_events_into_workflow_graph_edges() {
         WorkflowNodeInput, create_workflow, get_workflow,
     };
     use klingkrunk_core::workflow_runner::{
-        ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, ReviewExecutionQueue,
-        SqliteWorkflowRepo, StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent,
-        TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink,
-        WorkflowMcpBridge, WorkflowRunner,
+        ClaudeHooksPreparer, PrRefreshTrigger, ReviewExecutionQueue, SqliteWorkflowRepo,
+        StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent,
+        TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge,
+        WorkflowRunner,
     };
     use std::path::PathBuf;
 
@@ -4411,7 +4369,7 @@ async fn poller_routes_pr_lifecycle_events_into_workflow_graph_edges() {
                     template_path: None,
                     custom_template: "{summary}".to_string(),
                     prompt: "Create PR".to_string(),
-                    agent: "local".to_string(),
+                    agent: "codex".to_string(),
                     model: None,
                     effort: None,
                     base_branch: Some("main".to_string()),
@@ -4530,26 +4488,6 @@ async fn poller_routes_pr_lifecycle_events_into_workflow_graph_edges() {
             Ok(())
         }
     }
-    struct GraphPrLlm;
-    impl LlmCompleter for GraphPrLlm {
-        fn generate_commit_summary(
-            &self,
-            _: Option<&str>,
-            _: &str,
-            _: &str,
-        ) -> Result<String, String> {
-            Ok("feat: pr".to_string())
-        }
-        fn generate_raw_completion(
-            &self,
-            _: Option<&str>,
-            _: &str,
-            _: &str,
-            _: &str,
-        ) -> Result<String, String> {
-            Ok(r#"{"title":"feat: PR 304","summary":"Summary"}"#.to_string())
-        }
-    }
     struct NoopPrRefresh;
     impl PrRefreshTrigger for NoopPrRefresh {
         fn trigger_refresh(&self) {}
@@ -4611,8 +4549,27 @@ async fn poller_routes_pr_lifecycle_events_into_workflow_graph_edges() {
             Err("unused".into())
         }
     }
-    struct NoopHooks;
-    impl ClaudeHooksPreparer for NoopHooks {
+    let codex_stub = tmp.path().join("mock-codex-graph-pr.sh");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(
+            &codex_stub,
+            concat!(
+                "#!/bin/sh\n",
+                "printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"thr-graph-pr\"}'\n",
+                "printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"id\":\"i1\",\"type\":\"agent_message\",\"text\":\"{\\\"title\\\":\\\"feat: PR 304\\\",\\\"summary\\\":\\\"Summary\\\"}\"}}'\n",
+                "printf '%s\\n' '{\"type\":\"turn.completed\"}'\n",
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&codex_stub).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&codex_stub, perms).unwrap();
+    }
+    struct GraphPrHooks {
+        codex_bin: PathBuf,
+    }
+    impl ClaudeHooksPreparer for GraphPrHooks {
         fn prepare_claude_hooks(&self, _: i64, _: &str) -> (u16, Option<PathBuf>) {
             (0, None)
         }
@@ -4625,6 +4582,9 @@ async fn poller_routes_pr_lifecycle_events_into_workflow_graph_edges() {
         ) -> Vec<klingkrunk_core::domains::telemetry::CollectedWorktreeTranscript> {
             Vec::new()
         }
+        fn resolve_agent_binary(&self, agent: &str) -> Option<PathBuf> {
+            (agent == "codex").then(|| self.codex_bin.clone())
+        }
     }
 
     let runner = WorkflowRunner {
@@ -4632,10 +4592,11 @@ async fn poller_routes_pr_lifecycle_events_into_workflow_graph_edges() {
         events: Arc::new(NoopEvents),
         log_flusher: Some(Arc::clone(&flusher)),
         terminal: Arc::new(NoopTerminal),
-        llm: Arc::new(GraphPrLlm),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(GraphPrMcp),
-        hooks: Arc::new(NoopHooks),
+        hooks: Arc::new(GraphPrHooks {
+            codex_bin: codex_stub,
+        }),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,

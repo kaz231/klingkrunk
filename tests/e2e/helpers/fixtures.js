@@ -684,8 +684,8 @@ export function createWorkflow(overrides = {}) {
       commit_push_config: {
         message_template: "{issue_key}: {ai_summary}",
         summary_prompt: "Write a concise commit summary.",
-        agent: "local",
-        model: "qwen3-4b-instruct-2507",
+        agent: "claude",
+        model: "sonnet",
         effort: null,
       },
       slack_notification: null,
@@ -706,8 +706,8 @@ export function createWorkflow(overrides = {}) {
         template_path: ".github/pull_request_template.md",
         custom_template: "",
         prompt: "Generate PR title and body.",
-        agent: "local",
-        model: "qwen3-4b-instruct-2507",
+        agent: "claude",
+        model: "sonnet",
         effort: null,
         base_branch: "main",
         draft: false,
@@ -1096,44 +1096,6 @@ export function createSlackAccount(overrides = {}) {
   };
 }
 
-export function createLlmModel(overrides = {}) {
-  const status = overrides.status ?? "not_installed";
-  const expectedSizeBytes = overrides.expectedSizeBytes ?? 2497281120;
-  return {
-    id: "qwen3-4b-instruct-2507",
-    name: "Qwen3-4B-Instruct-2507",
-    description: "Fast local instruction model for branch & commit summaries.",
-    filename: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-    expectedSizeBytes,
-    sha256: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
-    status,
-    installedBytes: status === "installed" ? expectedSizeBytes : null,
-    downloadedBytes: status === "installed" ? expectedSizeBytes : 0,
-    totalBytes: expectedSizeBytes,
-    localPath: "/Users/dev/.sfapp/llms/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-    ...overrides,
-  };
-}
-
-export function createLlmUsageLog(overrides = {}) {
-  return {
-    id: 1,
-    modelId: "qwen3-4b-instruct-2507",
-    taskType: "branch_title",
-    coldLoad: true,
-    modelLoadMs: 420,
-    inferenceMs: 185,
-    totalMs: 605,
-    promptChars: 140,
-    promptTokens: 38,
-    completionTokens: 8,
-    outputText: "fix-auth-redirect",
-    error: null,
-    createdAt: DEFAULT_TIMESTAMP,
-    ...overrides,
-  };
-}
-
 export function createTerminalBacklog(text = "KlingKrunk PTY ready\r\n") {
   return Array.from(new globalThis.TextEncoder().encode(text));
 }
@@ -1172,8 +1134,6 @@ export function createEmptySeed(overrides = {}) {
     githubIssues: [],
     githubIssueDetails: {},
     slackAccounts: [],
-    llmModels: [createLlmModel({ status: "not_installed" })],
-    llmUsageLogs: [],
     notifications: { prReady: true, prMerged: true },
     osSettings: { preventSystemSleep: false, preventDisplaySleep: false },
     dirtyTaskIds: [],
@@ -1266,8 +1226,6 @@ export function createPopulatedSeed(overrides = {}) {
       [`${githubIssue.repo}#${githubIssue.number}`]: githubIssueDetail,
     },
     slackAccounts: [createSlackAccount()],
-    llmModels: [createLlmModel({ status: "installed" })],
-    llmUsageLogs: [createLlmUsageLog()],
     notifications: { prReady: true, prMerged: true },
     osSettings: { preventSystemSleep: false, preventDisplaySleep: false },
     dirtyTaskIds: [],

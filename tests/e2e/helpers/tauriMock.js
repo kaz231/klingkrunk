@@ -15,24 +15,6 @@ function tauriMockInitScript(initialSeed) {
     return new Date().toISOString();
   }
 
-  function defaultModel() {
-    return {
-      id: "qwen3-4b-instruct-2507",
-      name: "Qwen3-4B-Instruct-2507",
-      description:
-        "Fast local instruction model for branch & commit summaries.",
-      filename: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-      expectedSizeBytes: 2497281120,
-      sha256:
-        "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
-      status: "not_installed",
-      installedBytes: null,
-      downloadedBytes: 0,
-      totalBytes: 2497281120,
-      localPath: "/Users/dev/.sfapp/llms/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-    };
-  }
-
   function defaultAtlassianStatus() {
     return {
       id: "atlassian",
@@ -94,7 +76,6 @@ function tauriMockInitScript(initialSeed) {
     const tasks = Array.isArray(s.tasks) ? s.tasks : [];
     const stepsByTask = s.stepsByTask ?? {};
     const telemetryByTask = s.telemetryByTask ?? {};
-    const llmUsageLogs = Array.isArray(s.llmUsageLogs) ? s.llmUsageLogs : [];
     const githubAccounts = Array.isArray(s.githubAccounts)
       ? s.githubAccounts
       : [];
@@ -195,11 +176,6 @@ function tauriMockInitScript(initialSeed) {
       githubIssues: Array.isArray(s.githubIssues) ? s.githubIssues : [],
       githubIssueDetails: s.githubIssueDetails ?? {},
       slackAccounts,
-      llmModels:
-        Array.isArray(s.llmModels) && s.llmModels.length > 0
-          ? s.llmModels
-          : [defaultModel()],
-      llmUsageLogs,
       notifications: {
         prReady: s.notifications?.prReady ?? true,
         prMerged: s.notifications?.prMerged ?? true,
@@ -231,7 +207,6 @@ function tauriMockInitScript(initialSeed) {
         task: maxId(tasks, 0) + 1,
         step: maxStepId + 1,
         telemetry: maxTelemetryId + 1,
-        usageLog: maxId(llmUsageLogs, 0) + 1,
         githubAccount: maxNumericSuffix(githubAccounts, 0) + 1,
         slackAccount: maxNumericSuffix(slackAccounts, 0) + 1,
         issueSpec:
@@ -334,7 +309,7 @@ function tauriMockInitScript(initialSeed) {
       }
       case "update_pr_description": {
         const cfg = step.update_pr_description_config ?? {};
-        return `Update PR Description (${cfg.agent || "local"})`;
+        return `Update PR Description (${cfg.agent || "claude"})`;
       }
       case "issue_update": {
         const cfg = step.issue_update ?? {};
@@ -638,16 +613,6 @@ function tauriMockInitScript(initialSeed) {
       parent_number: issue.parent_number ?? null,
       sub_issues_summary: issue.sub_issues_summary ?? null,
     };
-  }
-
-  function slugifyBranchTitle(title) {
-    const slug = String(title ?? "")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 48)
-      .replace(/-+$/g, "");
-    return slug || "task-update";
   }
 
   let state = buildInitialState(initialSeed);
@@ -2918,107 +2883,6 @@ function tauriMockInitScript(initialSeed) {
       };
     },
 
-    // --- E. Local LLM (7) ---
-    list_llm_models: () => state.llmModels,
-
-    download_llm_model: (args) => {
-      const modelId = args?.modelId;
-      const model = state.llmModels.find((m) => m.id === modelId);
-      if (!model) {
-        throw new Error(`Unknown LLM model: ${modelId}`);
-      }
-      if (model.status === "installed") {
-        throw new Error(`${model.name} is already installed`);
-      }
-      if (model.status === "downloading") {
-        throw new Error(`${model.name} is already downloading`);
-      }
-      model.status = "downloading";
-      model.downloadedBytes = 0;
-      model.totalBytes = model.expectedSizeBytes;
-      return null;
-    },
-
-    cancel_llm_download: (args) => {
-      const modelId = args?.modelId;
-      const model = state.llmModels.find((m) => m.id === modelId);
-      if (!model || model.status !== "downloading") {
-        throw new Error(`No active download for model: ${modelId}`);
-      }
-      model.status = "not_installed";
-      model.downloadedBytes = 0;
-      const cancelledPayload = {
-        modelId: model.id,
-        modelName: model.name,
-        status: "cancelled",
-        downloadedBytes: 0,
-        totalBytes: model.expectedSizeBytes,
-        error: null,
-      };
-      globalThis.setTimeout(() => {
-        emitEvent("llm-download-progress", cancelledPayload);
-      }, 0);
-      return null;
-    },
-
-    delete_llm_model: (args) => {
-      const modelId = args?.modelId;
-      const model = state.llmModels.find((m) => m.id === modelId);
-      if (!model) {
-        throw new Error(`Unknown LLM model: ${modelId}`);
-      }
-      if (model.status === "downloading") {
-        throw new Error("Cannot delete model while download is in progress");
-      }
-      model.status = "not_installed";
-      model.installedBytes = null;
-      model.downloadedBytes = 0;
-      return null;
-    },
-
-    generate_branch_title: (args) => {
-      const installed = state.llmModels.find((m) => m.status === "installed");
-      if (!installed) {
-        const primary = state.llmModels[0]?.name || "Qwen3-4B-Instruct-2507";
-        throw new Error(
-          `${primary} is not installed. Download it in Settings > LLMs.`,
-        );
-      }
-      const slug = slugifyBranchTitle(args?.title);
-      const promptChars =
-        String(args?.title ?? "").length +
-        String(args?.description ?? "").length;
-      state.llmUsageLogs.push({
-        id: state.nextIds.usageLog++,
-        modelId: installed.id,
-        taskType: "branch_title",
-        coldLoad: state.llmUsageLogs.length === 0,
-        modelLoadMs: state.llmUsageLogs.length === 0 ? 350 : 0,
-        inferenceMs: 120,
-        totalMs: state.llmUsageLogs.length === 0 ? 470 : 120,
-        promptChars,
-        promptTokens: Math.max(12, Math.ceil(promptChars / 4)),
-        completionTokens: 6,
-        outputText: slug,
-        error: null,
-        createdAt: nowIso(),
-      });
-      emitEvent("llm-usage-recorded", null);
-      return slug;
-    },
-
-    list_llm_usage_logs: (args) => {
-      const limit = args?.limit ?? 30;
-      return [...state.llmUsageLogs]
-        .sort((a, b) => (b.id ?? 0) - (a.id ?? 0))
-        .slice(0, limit);
-    },
-
-    clear_llm_usage_logs: () => {
-      state.llmUsageLogs = [];
-      return null;
-    },
-
     // --- F. Terminal (5) ---
     spawn_terminal: (args) => {
       const id = String(args?.id ?? "");
@@ -3602,27 +3466,6 @@ function tauriMockInitScript(initialSeed) {
       return clone(state);
     },
     emit(eventName, payload) {
-      if (eventName === "llm-download-progress" && payload?.modelId) {
-        const model = state.llmModels.find((m) => m.id === payload.modelId);
-        if (model) {
-          if (payload.status === "completed") {
-            model.status = "installed";
-            model.installedBytes =
-              payload.totalBytes || model.expectedSizeBytes;
-            model.downloadedBytes = model.installedBytes;
-          } else if (
-            payload.status === "cancelled" ||
-            payload.status === "error"
-          ) {
-            model.status = "not_installed";
-            model.installedBytes = null;
-            model.downloadedBytes = 0;
-          } else if (payload.status === "downloading") {
-            model.status = "downloading";
-            model.downloadedBytes = payload.downloadedBytes ?? 0;
-          }
-        }
-      }
       emitEvent(eventName, payload);
     },
     getCalls(cmdFilter) {

@@ -11,9 +11,6 @@
     Badge,
     BADGE_SIZE,
     BADGE_VARIANT,
-    Button,
-    BUTTON_SIZE,
-    BUTTON_VARIANT,
     SearchableSelect,
   } from "$lib/ui";
   import { filterBranchOptions, type BranchOption } from "../branchSelector.js";
@@ -40,10 +37,6 @@
     worktreeName?: string;
     additionalContext?: string;
     advancedOpen?: boolean;
-    generatingAiTitle?: boolean;
-    usesAiTitle?: boolean;
-    isLlmInstalled?: boolean;
-    aiTitleError?: string;
     createError?: string;
     disabled?: boolean;
     onSelectWorkflow?: (workflowId: number | null) => void;
@@ -51,7 +44,6 @@
     onSelectBaseBranch?: (branch: string) => void;
     onWorktreeNameInput?: (value: string) => void;
     onAdditionalContextInput?: (value: string) => void;
-    onOpenLlmSettings?: () => void;
   }
 
   let {
@@ -69,10 +61,6 @@
     worktreeName = "",
     additionalContext = "",
     advancedOpen = $bindable(false),
-    generatingAiTitle = false,
-    usesAiTitle = false,
-    isLlmInstalled = false,
-    aiTitleError = "",
     createError = "",
     disabled = false,
     onSelectWorkflow,
@@ -80,7 +68,6 @@
     onSelectBaseBranch,
     onWorktreeNameInput,
     onAdditionalContextInput,
-    onOpenLlmSettings,
   }: CreateTaskWorkflowStepProps = $props();
 
   let previewPath = $derived(
@@ -213,24 +200,12 @@
   </div>
 
   <div>
-    <div class="flex items-center justify-between gap-ui-2">
-      <label
-        for="task-worktree-name"
-        class="block text-ui-xs font-medium text-text-secondary"
-      >
-        Branch &amp; Worktree Name
-      </label>
-      {#if generatingAiTitle}
-        <span
-          class="inline-flex items-center gap-ui-1-5 text-caption text-accent-hover"
-        >
-          <span
-            class="size-2.5 animate-spin rounded-ui-full border border-accent-hover border-t-transparent"
-          ></span>
-          Generating AI branch title...
-        </span>
-      {/if}
-    </div>
+    <label
+      for="task-worktree-name"
+      class="block text-ui-xs font-medium text-text-secondary"
+    >
+      Branch &amp; Worktree Name
+    </label>
     <input
       id="task-worktree-name"
       type="text"
@@ -243,35 +218,6 @@
       placeholder="e.g. feat/PROJ-123-fix-login"
       class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-sm text-text-primary placeholder-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none disabled:opacity-50"
     />
-    {#if usesAiTitle && !isLlmInstalled}
-      <Alert
-        variant={ALERT_VARIANT.WARNING}
-        size={ALERT_SIZE.SM}
-        class="mt-ui-2 flex items-center justify-between gap-ui-3"
-      >
-        <span>
-          This workflow uses <span class="font-ui-mono text-text-strong">
-            {"{ai-title}"}
-          </span>, but no local LLM is installed. Using
-          <span class="font-ui-mono text-text-strong">{"{title}"}</span> as fallback.
-        </span>
-        {#if onOpenLlmSettings}
-          <Button
-            variant={BUTTON_VARIANT.WARNING}
-            size={BUTTON_SIZE.SM}
-            onclick={() => onOpenLlmSettings()}
-            class="shrink-0"
-          >
-            Open LLMs
-          </Button>
-        {/if}
-      </Alert>
-    {:else if aiTitleError}
-      <p class="mt-ui-1-5 text-caption text-status-warning-text">
-        AI branch title generation failed ({aiTitleError}). Using fallback
-        title.
-      </p>
-    {/if}
     {#if previewPath}
       <p class="mt-ui-1-5 font-ui-mono text-caption break-all text-text-subtle">
         Worktree path:

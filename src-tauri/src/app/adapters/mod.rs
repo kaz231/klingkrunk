@@ -1,5 +1,4 @@
 pub mod approval;
-pub mod llm;
 pub mod local_ipc;
 pub mod pr_poller;
 pub mod telemetry;
@@ -8,11 +7,6 @@ pub mod workflow;
 
 pub use approval::{
     ApprovalBrokerState, TauriApprovalEventSink, resolve_approval, start_approval_broker,
-};
-pub use llm::{
-    TauriLlmCompleter, TauriLlmEventSink, cancel_llm_download, clear_llm_usage_logs,
-    delete_llm_model, download_llm_model, generate_branch_title, list_llm_models,
-    list_llm_usage_logs,
 };
 pub use local_ipc::{
     LocalIpcState, TauriLocalIpcApprovalHost, TauriLocalIpcStore, resolve_local_ipc_approval,

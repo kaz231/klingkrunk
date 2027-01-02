@@ -4,7 +4,6 @@ import {
   createGitInfo,
   createJiraIssue,
   createJiraIssueDetail,
-  createLlmModel,
   createPopulatedSeed,
   createProjectTechnologies,
   createTaskSteps,
@@ -36,7 +35,6 @@ test.describe("Smoke Suite (Built dist/ + Mocked Tauri IPC)", () => {
       "get_atlassian_connector_status",
       "list_github_accounts",
       "list_slack_accounts",
-      "list_llm_models",
       "get_pr_poll_status",
     ]) {
       expect(invokedCommands.has(requiredCmd)).toBe(true);
@@ -199,13 +197,8 @@ test.describe("Smoke Suite (Built dist/ + Mocked Tauri IPC)", () => {
     await expect(app.drawer.closedIndicator).toHaveCount(1);
   });
 
-  test("6. Live pr-poll-status, llm-download-progress, and ToastBanner", async ({
-    app,
-  }) => {
-    const seed = createPopulatedSeed({
-      llmModels: [createLlmModel({ status: "not_installed" })],
-    });
-    await app.boot(seed);
+  test("6. Live pr-poll-status transitions", async ({ app }) => {
+    await app.boot(createPopulatedSeed());
 
     await app.emitEvent("pr-poll-status", {
       status: "polling",
@@ -234,33 +227,6 @@ test.describe("Smoke Suite (Built dist/ + Mocked Tauri IPC)", () => {
       rateLimitedUntilMs: null,
     });
     await expect(app.footer.text("GitHub: Idle")).toBeVisible();
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "downloading",
-      downloadedBytes: 1248640560,
-      totalBytes: 2497281120,
-      error: null,
-    });
-    await expect(
-      app.footer.text(/Downloading Qwen3-4B-Instruct-2507/),
-    ).toBeVisible();
-
-    await app.emitEvent("llm-download-progress", {
-      modelId: "qwen3-4b-instruct-2507",
-      modelName: "Qwen3-4B-Instruct-2507",
-      status: "completed",
-      downloadedBytes: 2497281120,
-      totalBytes: 2497281120,
-      error: null,
-    });
-
-    await expect(app.toast.root).toContainText(
-      "Qwen3-4B-Instruct-2507 downloaded and verified.",
-    );
-    await app.toast.dismiss();
-    await expect(app.toast.root).toHaveCount(0);
   });
 
   test("7. Create Task 2-step wizard", async ({ app }) => {
@@ -321,12 +287,6 @@ test.describe("Smoke Suite (Built dist/ + Mocked Tauri IPC)", () => {
     await expect(
       app.settingsDialog.notificationSwitch("Toggle PR merged notifications"),
     ).toBeVisible();
-
-    await app.settingsDialog.openTab("LLMs");
-    await expect(
-      app.settingsDialog.llmModelHeading("Qwen3-4B-Instruct-2507"),
-    ).toBeVisible();
-    await expect(app.settingsDialog.root).toContainText("Profiler & Usage");
 
     await app.settingsDialog.close();
     await expect(app.settingsDialog.root).toBeHidden();

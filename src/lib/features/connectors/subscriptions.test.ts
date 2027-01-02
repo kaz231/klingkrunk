@@ -9,11 +9,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: listenMock,
 }));
 
-import {
-  onGithubCredentialsExpired,
-  onLlmDownloadProgress,
-  onLlmUsageRecorded,
-} from "./subscriptions.js";
+import { onGithubCredentialsExpired } from "./subscriptions.js";
 
 type ListenCallback = (event: {
   event: string;
@@ -37,20 +33,6 @@ afterEach(() => {
 
 describe("connectors/subscriptions.ts", () => {
   it.each([
-    [
-      "onLlmDownloadProgress",
-      onLlmDownloadProgress as (
-        handler: EventPayloadHandler<unknown>,
-      ) => () => void,
-      "llm-download-progress",
-    ],
-    [
-      "onLlmUsageRecorded",
-      onLlmUsageRecorded as (
-        handler: EventPayloadHandler<unknown>,
-      ) => () => void,
-      "llm-usage-recorded",
-    ],
     [
       "onGithubCredentialsExpired",
       onGithubCredentialsExpired as (

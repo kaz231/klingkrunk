@@ -7,7 +7,7 @@ pub mod window_state;
 
 use crate::os;
 use klingkrunk_core::db::{self, DbState};
-use klingkrunk_core::domains::{agents, llm, orchestrators, settings, tasks, terminal};
+use klingkrunk_core::domains::{agents, orchestrators, settings, tasks, terminal};
 use klingkrunk_core::http::HttpClientState;
 use klingkrunk_core::process_registry;
 use rusqlite::Connection;
@@ -17,6 +17,23 @@ const DB_FILENAME: &str = "klingkrunk.db";
 const LEGACY_DB_FILENAME: &str = "softwarefactory.db";
 const APP_IDENTIFIER: &str = "com.klingkrunk.app";
 const LEGACY_APP_IDENTIFIER: &str = "com.softwarefactory.app";
+const LEGACY_LLMS_SUBDIR: &str = "llms";
+
+fn cleanup_legacy_llms_dir(llms_dir: &std::path::Path) {
+    if !llms_dir.exists() {
+        return;
+    }
+    if let Err(err) = std::fs::remove_dir_all(llms_dir) {
+        klingkrunk_core::logging::warn(
+            "app::startup",
+            "Failed to delete legacy local LLM directory",
+            serde_json::json!({
+                "path": llms_dir.display().to_string(),
+                "origin_error": err.to_string(),
+            }),
+        );
+    }
+}
 
 fn copy_sqlite_with_sidecars(
     src_db: &std::path::Path,
@@ -71,6 +88,9 @@ pub fn run() {
             let data_dir = paths::resolve_data_dir(app)?;
             std::fs::create_dir_all(&data_dir)?;
             klingkrunk_core::logging::init_file_logger(&data_dir).map_err(std::io::Error::other)?;
+            if let Ok(llms_dir) = paths::app_dir(app.handle(), LEGACY_LLMS_SUBDIR) {
+                cleanup_legacy_llms_dir(&llms_dir);
+            }
             let db_path = resolve_and_migrate_db_path(&data_dir)?;
             let mut conn = Connection::open(db_path)?;
             db::configure_connection(&conn)?;
@@ -111,7 +131,6 @@ pub fn run() {
                 )),
             ));
             app.manage(std::sync::Arc::new(process_registry::ProcessRegistry::new()));
-            app.manage(std::sync::Arc::new(llm::LlmState::new()));
             app.manage(std::sync::Arc::new(agents::AiAgentJobRegistry::default()));
             app.manage(HttpClientState::new().map_err(std::io::Error::other)?);
             app.manage(adapters::StepLogState::new(app.handle().clone()));
@@ -279,13 +298,6 @@ pub fn run() {
             adapters::workflow::retry_issue_update_step,
             adapters::approval::resolve_approval,
             adapters::local_ipc::resolve_local_ipc_approval,
-            adapters::llm::list_llm_models,
-            adapters::llm::download_llm_model,
-            adapters::llm::cancel_llm_download,
-            adapters::llm::delete_llm_model,
-            adapters::llm::generate_branch_title,
-            adapters::llm::list_llm_usage_logs,
-            adapters::llm::clear_llm_usage_logs,
             commands::settings::get_pr_ready_notifications_enabled,
             commands::settings::set_pr_ready_notifications_enabled,
             commands::settings::get_pr_merged_notifications_enabled,
@@ -336,5 +348,21 @@ mod tests {
         std::fs::write(&resolved, b"updated-data").unwrap();
         let resolved_again = resolve_and_migrate_db_path(&new_dir).unwrap();
         assert_eq!(std::fs::read(&resolved_again).unwrap(), b"updated-data");
+    }
+
+    #[test]
+    fn cleanup_legacy_llms_dir_deletes_downloaded_model_files_and_ignores_missing() {
+        let tmp = test_support::tempdir().unwrap();
+        let missing = tmp.path().join("missing-llms");
+        cleanup_legacy_llms_dir(&missing);
+        assert!(!missing.exists());
+
+        let llms_dir = tmp.path().join(LEGACY_LLMS_SUBDIR);
+        std::fs::create_dir_all(&llms_dir).unwrap();
+        std::fs::write(llms_dir.join("Qwen3-4B-Instruct-2507-Q4_K_M.gguf"), b"gguf").unwrap();
+        std::fs::write(llms_dir.join("model.gguf.part"), b"partial").unwrap();
+
+        cleanup_legacy_llms_dir(&llms_dir);
+        assert!(!llms_dir.exists());
     }
 }

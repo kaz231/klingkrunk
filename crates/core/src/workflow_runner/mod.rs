@@ -251,34 +251,6 @@ pub trait TerminalSpawner: Send + Sync {
     ) -> Result<(), String>;
 }
 
-pub trait LlmCompleter: Send + Sync {
-    fn generate_commit_summary(
-        &self,
-        model_id: Option<&str>,
-        system_prompt: &str,
-        user_prompt: &str,
-    ) -> Result<String, String>;
-
-    fn generate_raw_completion(
-        &self,
-        model_id: Option<&str>,
-        task_type: &str,
-        system_prompt: &str,
-        user_prompt: &str,
-    ) -> Result<String, String>;
-
-    fn generate_json_completion(
-        &self,
-        model_id: Option<&str>,
-        task_type: &str,
-        system_prompt: &str,
-        user_prompt: &str,
-        _json_schema: &serde_json::Value,
-    ) -> Result<String, String> {
-        self.generate_raw_completion(model_id, task_type, system_prompt, user_prompt)
-    }
-}
-
 pub trait PrRefreshTrigger: Send + Sync {
     fn trigger_refresh(&self);
 }
@@ -428,7 +400,7 @@ pub use prompts::{
 #[cfg(test)]
 pub(crate) mod test_fixtures {
     use super::{
-        ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, SqliteWorkflowRepo, StepLogFlusher,
+        ClaudeHooksPreparer, PrRefreshTrigger, SqliteWorkflowRepo, StepLogFlusher,
         TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent, TaskStepUpdatedEvent,
         TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, WorkflowRunner,
     };
@@ -532,85 +504,6 @@ pub(crate) mod test_fixtures {
                 let _ = tx.send(self.exit_status);
             }
             res
-        }
-    }
-
-    pub(crate) struct FakeLlmCompleter {
-        pub(crate) commit_result: Mutex<Result<String, String>>,
-        pub(crate) raw_result: Mutex<Result<String, String>>,
-        pub(crate) raw_queue: Mutex<std::collections::VecDeque<Result<String, String>>>,
-        pub(crate) recorded_raw_requests: Mutex<Vec<(String, String, Option<serde_json::Value>)>>,
-        pub(crate) commit_calls: AtomicUsize,
-        pub(crate) raw_calls: AtomicUsize,
-    }
-
-    impl FakeLlmCompleter {
-        pub(crate) fn new(
-            commit_result: Result<String, String>,
-            raw_result: Result<String, String>,
-        ) -> Self {
-            Self {
-                commit_result: Mutex::new(commit_result),
-                raw_result: Mutex::new(raw_result),
-                raw_queue: Mutex::new(std::collections::VecDeque::new()),
-                recorded_raw_requests: Mutex::new(Vec::new()),
-                commit_calls: AtomicUsize::new(0),
-                raw_calls: AtomicUsize::new(0),
-            }
-        }
-
-        fn next_raw_response(&self) -> Result<String, String> {
-            let mut queue = self.raw_queue.lock().unwrap();
-            if let Some(next) = queue.pop_front() {
-                next
-            } else {
-                self.raw_result.lock().unwrap().clone()
-            }
-        }
-    }
-
-    impl LlmCompleter for FakeLlmCompleter {
-        fn generate_commit_summary(
-            &self,
-            _model_id: Option<&str>,
-            _system_prompt: &str,
-            _user_prompt: &str,
-        ) -> Result<String, String> {
-            self.commit_calls.fetch_add(1, Ordering::SeqCst);
-            self.commit_result.lock().unwrap().clone()
-        }
-
-        fn generate_raw_completion(
-            &self,
-            _model_id: Option<&str>,
-            _task_type: &str,
-            system_prompt: &str,
-            user_prompt: &str,
-        ) -> Result<String, String> {
-            self.raw_calls.fetch_add(1, Ordering::SeqCst);
-            self.recorded_raw_requests.lock().unwrap().push((
-                system_prompt.to_string(),
-                user_prompt.to_string(),
-                None,
-            ));
-            self.next_raw_response()
-        }
-
-        fn generate_json_completion(
-            &self,
-            _model_id: Option<&str>,
-            _task_type: &str,
-            system_prompt: &str,
-            user_prompt: &str,
-            json_schema: &serde_json::Value,
-        ) -> Result<String, String> {
-            self.raw_calls.fetch_add(1, Ordering::SeqCst);
-            self.recorded_raw_requests.lock().unwrap().push((
-                system_prompt.to_string(),
-                user_prompt.to_string(),
-                Some(json_schema.clone()),
-            ));
-            self.next_raw_response()
         }
     }
 
@@ -824,7 +717,6 @@ pub(crate) mod test_fixtures {
         pub(crate) conn: Arc<Mutex<rusqlite::Connection>>,
         pub(crate) events: Arc<FakeEventSink>,
         pub(crate) terminal: Arc<FakeTerminalSpawner>,
-        pub(crate) llm: Arc<FakeLlmCompleter>,
         pub(crate) pr_refresh: Arc<FakePrRefreshTrigger>,
         pub(crate) mcp: Arc<FakeMcpBridge>,
         pub(crate) runner: WorkflowRunner,
@@ -838,10 +730,6 @@ pub(crate) mod test_fixtures {
         let events = Arc::new(FakeEventSink::new());
         let flusher = Arc::new(StepLogFlusher::new(Arc::clone(&repo)));
         let terminal = Arc::new(FakeTerminalSpawner::succeeding(true));
-        let llm = Arc::new(FakeLlmCompleter::new(
-            Ok("feat: test summary".to_string()),
-            Ok(r#"{"title":"feat: PR title","summary":"PR summary"}"#.to_string()),
-        ));
         let pr_refresh = Arc::new(FakePrRefreshTrigger::new());
         let mcp = Arc::new(FakeMcpBridge::new());
         let hooks = Arc::new(FakeClaudeHooksPreparer {
@@ -854,7 +742,6 @@ pub(crate) mod test_fixtures {
             events: Arc::clone(&events) as Arc<dyn WorkflowEventSink>,
             log_flusher: Some(flusher),
             terminal: Arc::clone(&terminal) as Arc<dyn TerminalSpawner>,
-            llm: Arc::clone(&llm) as Arc<dyn LlmCompleter>,
             pr_refresh: Arc::clone(&pr_refresh) as Arc<dyn PrRefreshTrigger>,
             mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
             hooks,
@@ -867,7 +754,6 @@ pub(crate) mod test_fixtures {
             conn,
             events,
             terminal,
-            llm,
             pr_refresh,
             mcp,
             runner,

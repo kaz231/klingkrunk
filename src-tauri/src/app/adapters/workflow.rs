@@ -1,5 +1,4 @@
 use super::approval::ApprovalBrokerState;
-use super::llm::TauriLlmCompleter;
 use super::pr_poller::TauriGithubEventSink;
 use super::terminal::TauriTerminalEventSink;
 use crate::app;
@@ -719,7 +718,6 @@ pub fn build_tauri_workflow_runner(app: AppHandle) -> WorkflowRunner {
         events: Arc::new(TauriWorkflowEventSink::new(app.clone())),
         log_flusher,
         terminal: Arc::new(TauriTerminalSpawner::new(app.clone())),
-        llm: Arc::new(TauriLlmCompleter::new(app.clone())),
         pr_refresh: Arc::new(TauriPrRefreshTrigger::new(app.clone())),
         mcp: Arc::new(TauriWorkflowMcpBridge::new(app.clone())),
         hooks: Arc::new(TauriClaudeHooksPreparer::new(app)),

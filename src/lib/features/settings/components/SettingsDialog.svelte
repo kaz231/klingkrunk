@@ -3,8 +3,6 @@
   import type {
     ConnectorStatus,
     GithubAccountStatus,
-    LlmDownloadProgressEvent,
-    LlmModelInfo,
     SlackAccountStatus,
   } from "$lib/features/connectors";
   import {
@@ -16,7 +14,6 @@
   } from "$lib/ui";
   import AboutSettingsTab from "./AboutSettingsTab.svelte";
   import ConnectorsSettingsTab from "./ConnectorsSettingsTab.svelte";
-  import LlmSettingsTab from "./LlmSettingsTab.svelte";
   import NotificationsSettingsTab from "./NotificationsSettingsTab.svelte";
   import OsSettingsTab from "./OsSettingsTab.svelte";
   import { SETTINGS_SECTION, type SettingsSection } from "../types.js";
@@ -24,7 +21,6 @@
   const SECTIONS: ReadonlyArray<{ id: SettingsSection; label: string }> = [
     { id: SETTINGS_SECTION.CONNECTORS, label: "Connectors" },
     { id: SETTINGS_SECTION.NOTIFICATIONS, label: "Notifications" },
-    { id: SETTINGS_SECTION.LLMS, label: "LLMs" },
     { id: SETTINGS_SECTION.OS, label: "OS" },
     { id: SETTINGS_SECTION.ABOUT, label: "About" },
   ];
@@ -35,13 +31,10 @@
     connectorStatus?: ConnectorStatus | null;
     githubAccounts?: GithubAccountStatus[];
     slackAccounts?: SlackAccountStatus[];
-    llmModels?: LlmModelInfo[];
-    llmDownload?: LlmDownloadProgressEvent | null;
     updater?: UpdaterCapabilities | undefined;
     onConnectorChange?: ((status: ConnectorStatus) => void) | undefined;
     onGithubAccountsChange?: (() => Promise<unknown> | void) | undefined;
     onSlackAccountsChange?: (() => Promise<unknown> | void) | undefined;
-    onLlmChange?: (() => Promise<unknown> | void) | undefined;
     onClose?: (() => void) | undefined;
   }
 
@@ -51,13 +44,10 @@
     connectorStatus = null,
     githubAccounts = [],
     slackAccounts = [],
-    llmModels = [],
-    llmDownload = null,
     updater = undefined,
     onConnectorChange = undefined,
     onGithubAccountsChange = undefined,
     onSlackAccountsChange = undefined,
-    onLlmChange = undefined,
     onClose = undefined,
   }: Props = $props();
 
@@ -114,18 +104,7 @@
                   ? 'text-accent-hover'
                   : 'text-text-muted'}"
               >
-                {#if section.id === SETTINGS_SECTION.LLMS}
-                  <rect x="4" y="4" width="16" height="16" rx="2" />
-                  <rect x="9" y="9" width="6" height="6" />
-                  <path d="M15 2v2" />
-                  <path d="M15 20v2" />
-                  <path d="M2 15h2" />
-                  <path d="M2 9h2" />
-                  <path d="M20 15h2" />
-                  <path d="M20 9h2" />
-                  <path d="M9 2v2" />
-                  <path d="M9 20v2" />
-                {:else if section.id === SETTINGS_SECTION.NOTIFICATIONS}
+                {#if section.id === SETTINGS_SECTION.NOTIFICATIONS}
                   <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
                   <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
                 {:else if section.id === SETTINGS_SECTION.OS}
@@ -178,8 +157,6 @@
               {onGithubAccountsChange}
               {onSlackAccountsChange}
             />
-          {:else if activeSection === SETTINGS_SECTION.LLMS}
-            <LlmSettingsTab {open} {llmModels} {llmDownload} {onLlmChange} />
           {:else if activeSection === SETTINGS_SECTION.NOTIFICATIONS}
             <NotificationsSettingsTab {open} />
           {:else if activeSection === SETTINGS_SECTION.OS}

@@ -41,7 +41,6 @@ export class CreateTaskDialog {
     this.openConnectorSettingsButton = this.root.getByRole("button", {
       name: "Open Connector Settings",
     });
-    this.openLlmsButton = this.root.getByRole("button", { name: "Open LLMs" });
     this.nextButton = this.root.getByRole("button", { name: "Next" });
     this.backButton = this.root.getByRole("button", { name: "Back" });
     this.cancelButton = this.root.getByRole("button", { name: "Cancel" });

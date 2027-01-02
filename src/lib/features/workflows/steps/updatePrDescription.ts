@@ -1,6 +1,6 @@
 import {
   formatAgentLabel,
-  LOCAL_LLM_AGENT,
+  isSupportedCodingAgent,
 } from "$lib/shared/utils/codingAgents.js";
 import { BADGE_VARIANT } from "$lib/ui/components/Badge.svelte";
 import UpdatePrDescriptionStepFields from "../components/UpdatePrDescriptionStepFields.svelte";
@@ -12,7 +12,7 @@ import type {
 import { WORKFLOW_STEP_TYPE, type StepDefinition } from "./shared.js";
 
 function isValid(step: WorkflowStepAny): boolean {
-  return String(step?.agent ?? "").trim().length > 0;
+  return isSupportedCodingAgent(step?.agent);
 }
 
 export const updatePrDescriptionStep: StepDefinition = Object.freeze({
@@ -29,7 +29,6 @@ export const updatePrDescriptionStep: StepDefinition = Object.freeze({
     project: WorkflowProjectLike = null,
   ) => ({
     detectedAgents: context.detectedAgents ?? [],
-    llmModels: context.llmModels ?? [],
     agentModels: context.agentModels ?? {},
     remoteBranches: context.remoteBranches ?? [],
     projectId: project?.id ?? null,
@@ -42,7 +41,8 @@ export const updatePrDescriptionStep: StepDefinition = Object.freeze({
     }: { project?: WorkflowProjectLike; context?: WorkflowStepContext } = {},
   ) {
     const label = String(step?.label ?? "").trim();
-    const agentLabel = formatAgentLabel(step?.agent || LOCAL_LLM_AGENT);
+    const agent = String(step?.agent ?? "").trim();
+    const agentLabel = agent ? formatAgentLabel(agent) : "No agent selected";
     const target = String(step?.baseBranch ?? "").trim();
     return {
       typeLabel: "Update PR Description",

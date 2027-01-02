@@ -155,47 +155,6 @@ describe("StatusFooter", () => {
     expect(clearedIds).toContain(oneSecondIntervals[1]);
   });
 
-  it("renders LLM download progress and disables Cancel during verification", async () => {
-    const onCancelDownload = vi.fn();
-    const { rerender } = render(StatusFooter, {
-      llmDownload: {
-        modelId: "qwen",
-        modelName: "Qwen 7B",
-        status: "downloading",
-        downloadedBytes: 512,
-        totalBytes: 1024,
-        error: null,
-      },
-      onCancelDownload,
-    });
-
-    expect(screen.getByText("Downloading Qwen 7B")).toBeTruthy();
-    expect(screen.getByText("50%")).toBeTruthy();
-
-    const cancelBtn = screen.getByRole("button", { name: "Cancel" });
-    expect(cancelBtn.hasAttribute("disabled")).toBe(false);
-    await fireEvent.click(cancelBtn);
-    expect(onCancelDownload).toHaveBeenCalledTimes(1);
-
-    await rerender({
-      llmDownload: {
-        modelId: "qwen",
-        modelName: "Qwen 7B",
-        status: "verifying",
-        downloadedBytes: 1024,
-        totalBytes: 1024,
-        error: null,
-      },
-      onCancelDownload,
-    });
-
-    expect(screen.getByText("Verifying Qwen 7B...")).toBeTruthy();
-    expect(screen.getByText("100%")).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled"),
-    ).toBe(true);
-  });
-
   it("renders clickable offline button, triggers onRetryPrPoll on click, and clears on recovery", async () => {
     const onRetryPrPoll = vi.fn();
     const { rerender } = render(StatusFooter, {

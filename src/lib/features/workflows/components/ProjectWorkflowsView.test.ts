@@ -28,7 +28,6 @@ const apiMocks = vi.hoisted(() => ({
   listProjectGithubWorkflows: vi.fn(),
   listProjectRemoteBranches: vi.fn(),
   detectProjectTechnologies: vi.fn(),
-  listLlmModels: vi.fn(),
 }));
 
 vi.mock("../api.js", () => ({
@@ -48,15 +47,6 @@ vi.mock("$lib/features/projects", () => ({
   detectProjectTechnologies: apiMocks.detectProjectTechnologies,
   listProjectIssueStatuses: vi.fn().mockResolvedValue([]),
 }));
-
-vi.mock("$lib/features/connectors", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("$lib/features/connectors")>();
-  return {
-    ...actual,
-    listLlmModels: apiMocks.listLlmModels,
-  };
-});
 
 import type { Project, ProjectTechnologies } from "$lib/features/projects";
 import type {
@@ -339,10 +329,6 @@ beforeEach(() => {
   apiMocks.detectCodingAgents.mockResolvedValue([
     { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
   ]);
-  apiMocks.listLlmModels.mockResolvedValue([
-    { id: "qwen3-4b-instruct-2507", name: "Qwen 3 4B", status: "installed" },
-    { id: "llama-3-8b", name: "Llama 3 8B", status: "not_installed" },
-  ]);
   apiMocks.listProjectPrTemplates.mockResolvedValue([
     { name: "Default", relative_path: ".github/pull_request_template.md" },
   ]);
@@ -460,7 +446,6 @@ describe("ProjectWorkflowsView", () => {
   it("handles secondary fetch failures gracefully without setting errorMsg", async () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     apiMocks.detectCodingAgents.mockRejectedValueOnce(new Error("no cli"));
-    apiMocks.listLlmModels.mockRejectedValueOnce(new Error("no llm"));
     apiMocks.listProjectPrTemplates.mockRejectedValueOnce(new Error("no tmpl"));
     apiMocks.listProjectRemoteBranches.mockRejectedValueOnce(
       new Error("no branches"),
@@ -477,7 +462,7 @@ describe("ProjectWorkflowsView", () => {
     expect(
       (screen.getByLabelText("Workflow Name") as HTMLInputElement).value,
     ).toBe("CI Pipeline");
-    expect(screen.queryByText(/no cli|no llm|no tmpl|no tech/)).toBeNull();
+    expect(screen.queryByText(/no cli|no tmpl|no tech/)).toBeNull();
     await openStartEventMenu();
     await fireEvent.click(
       screen.getByTestId("workflow-event-menu-item-completed"),

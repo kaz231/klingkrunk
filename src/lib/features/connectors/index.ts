@@ -16,9 +16,6 @@ export type {
   JiraComment,
   JiraIssueDetail,
   JiraIssueSummary,
-  LlmDownloadProgressEvent,
-  LlmModelInfo,
-  LlmUsageLog,
   SlackAccountStatus,
 } from "./types.js";
 export {
@@ -37,24 +34,13 @@ export {
   listSlackAccounts,
   connectSlackMcp,
   disconnectSlackAccount,
-  listLlmModels,
-  downloadLlmModel,
-  cancelLlmDownload,
-  deleteLlmModel,
-  generateBranchTitle,
-  listLlmUsageLogs,
-  clearLlmUsageLogs,
 } from "./api.js";
 export type {
   ConnectSlackMcpParams,
   GetGithubIssueParams,
   SearchGithubIssuesParams,
 } from "./api.js";
-export {
-  onLlmDownloadProgress,
-  onLlmUsageRecorded,
-  onGithubCredentialsExpired,
-} from "./subscriptions.js";
+export { onGithubCredentialsExpired } from "./subscriptions.js";
 export {
   computeNextPollIntervalSecs,
   getPollDelayMs,

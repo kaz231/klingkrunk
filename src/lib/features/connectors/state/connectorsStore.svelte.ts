@@ -1,22 +1,15 @@
 import { logger } from "$lib/transport/index.js";
 import type { ToastType } from "$lib/ui/patterns/ToastBanner.svelte";
 import {
-  cancelLlmDownload,
   getAtlassianConnectorStatus,
   listGithubAccounts,
-  listLlmModels,
   listSlackAccounts,
 } from "../api.js";
-import {
-  onGithubCredentialsExpired,
-  onLlmDownloadProgress,
-} from "../subscriptions.js";
+import { onGithubCredentialsExpired } from "../subscriptions.js";
 import type {
   ConnectorStatus,
   GithubAccountStatus,
   GithubCredentialsExpiredEvent,
-  LlmDownloadProgressEvent,
-  LlmModelInfo,
   SlackAccountStatus,
 } from "../types.js";
 
@@ -30,8 +23,6 @@ export interface ConnectorsStore {
   readonly connectorStatus: ConnectorStatus | null;
   readonly githubAccounts: GithubAccountStatus[];
   readonly slackAccounts: SlackAccountStatus[];
-  readonly llmModels: LlmModelInfo[];
-  readonly llmDownload: LlmDownloadProgressEvent | null;
   readonly atlassianConnected: boolean;
   readonly githubConnected: boolean;
   setConnectorStatus: (status: ConnectorStatus | null) => void;
@@ -40,15 +31,12 @@ export interface ConnectorsStore {
   handleGithubAccountsChanged: () => Promise<void>;
   loadSlackAccounts: () => Promise<void>;
   handleSlackAccountsChanged: () => Promise<void>;
-  loadLlmModels: () => Promise<void>;
-  cancelBackgroundDownload: () => Promise<void>;
   init: () => () => void;
   dispose: () => void;
 }
 
 /**
- * Create a reactive store managing Atlassian/GitHub/Slack connector status,
- * local LLM models, and LLM download progress events.
+ * Create a reactive store managing Atlassian/GitHub/Slack connector status.
  */
 export function createConnectorsStore(
   deps: ConnectorsStoreDeps = {},
@@ -56,8 +44,6 @@ export function createConnectorsStore(
   let connectorStatus = $state<ConnectorStatus | null>(null);
   let githubAccounts = $state<GithubAccountStatus[]>([]);
   let slackAccounts = $state<SlackAccountStatus[]>([]);
-  let llmModels = $state<LlmModelInfo[]>([]);
-  let llmDownload = $state<LlmDownloadProgressEvent | null>(null);
 
   const atlassianConnected = $derived(connectorStatus?.status === "connected");
   const githubConnected = $derived(
@@ -70,8 +56,6 @@ export function createConnectorsStore(
   let connectorStatusReqSeq = 0;
   let githubAccountsReqSeq = 0;
   let slackAccountsReqSeq = 0;
-  let llmModelsReqSeq = 0;
-  let unsubDownload: (() => void) | null = null;
   let unsubGithubExpired: (() => void) | null = null;
 
   function setConnectorStatus(status: ConnectorStatus | null): void {
@@ -184,51 +168,10 @@ export function createConnectorsStore(
     if (disposed || reqEpoch !== epoch) return;
   }
 
-  async function loadLlmModels(): Promise<void> {
-    if (disposed) return;
-    const reqEpoch = epoch;
-    const reqSeq = ++llmModelsReqSeq;
-    try {
-      const models = await listLlmModels();
-      if (disposed || reqEpoch !== epoch || reqSeq !== llmModelsReqSeq) {
-        return;
-      }
-      llmModels = models;
-    } catch (err) {
-      if (disposed || reqEpoch !== epoch || reqSeq !== llmModelsReqSeq) {
-        return;
-      }
-      logger.warn(
-        "features.connectors",
-        "Failed to load LLM models",
-        undefined,
-        err,
-      );
-    }
-  }
-
-  async function cancelBackgroundDownload(): Promise<void> {
-    if (disposed || !llmDownload) return;
-    const reqEpoch = epoch;
-    try {
-      await cancelLlmDownload(llmDownload.modelId);
-    } catch (err) {
-      if (disposed || reqEpoch !== epoch) return;
-      logger.warn(
-        "features.connectors",
-        "Failed to cancel LLM download",
-        { model_id: llmDownload?.modelId ?? null },
-        err,
-      );
-    }
-  }
-
   function dispose(): void {
     disposed = true;
     epoch += 1;
     initialized = false;
-    unsubDownload?.();
-    unsubDownload = null;
     unsubGithubExpired?.();
     unsubGithubExpired = null;
   }
@@ -239,36 +182,10 @@ export function createConnectorsStore(
     disposed = false;
     epoch += 1;
     const initEpoch = epoch;
-    llmDownload = null;
 
     loadConnectorStatus();
     loadGithubAccounts();
     loadSlackAccounts();
-    loadLlmModels();
-
-    unsubDownload = onLlmDownloadProgress((payload) => {
-      if (disposed || initEpoch !== epoch) return;
-      if (payload.status === "downloading" || payload.status === "verifying") {
-        llmDownload = payload;
-      } else if (payload.status === "completed") {
-        llmDownload = null;
-        loadLlmModels();
-        deps.onToast?.(
-          `${payload.modelName} downloaded and verified.`,
-          "success",
-        );
-      } else if (payload.status === "cancelled") {
-        llmDownload = null;
-        loadLlmModels();
-      } else if (payload.status === "error") {
-        llmDownload = null;
-        loadLlmModels();
-        deps.onToast?.(
-          payload.error || `Failed to download ${payload.modelName}.`,
-          "error",
-        );
-      }
-    });
 
     unsubGithubExpired = onGithubCredentialsExpired((payload) => {
       if (disposed || initEpoch !== epoch) return;
@@ -289,12 +206,6 @@ export function createConnectorsStore(
     get slackAccounts() {
       return slackAccounts;
     },
-    get llmModels() {
-      return llmModels;
-    },
-    get llmDownload() {
-      return llmDownload;
-    },
     get atlassianConnected() {
       return atlassianConnected;
     },
@@ -307,8 +218,6 @@ export function createConnectorsStore(
     handleGithubAccountsChanged,
     loadSlackAccounts,
     handleSlackAccountsChanged,
-    loadLlmModels,
-    cancelBackgroundDownload,
     init,
     dispose,
   };

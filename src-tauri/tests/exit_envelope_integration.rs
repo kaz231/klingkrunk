@@ -12,7 +12,7 @@ use klingkrunk_core::domains::tasks;
 use klingkrunk_core::domains::telemetry;
 use klingkrunk_core::domains::workflows as workflow_spec;
 use klingkrunk_core::workflow_runner::{
-    ClaudeHooksPreparer, CreatePrOutcome, LlmCompleter, PrRefreshTrigger, ReviewExecutionQueue,
+    ClaudeHooksPreparer, CreatePrOutcome, PrRefreshTrigger, ReviewExecutionQueue,
     SqliteWorkflowRepo, TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent,
     TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowExecutionStep,
     WorkflowMcpBridge, WorkflowRunner, run_ai_agent_step_with_binary,
@@ -66,28 +66,6 @@ impl TerminalSpawner for NoopTerminal {
         _exit_tx: Option<mpsc::Sender<bool>>,
     ) -> Result<(), String> {
         Ok(())
-    }
-}
-
-struct NoopLlm;
-impl LlmCompleter for NoopLlm {
-    fn generate_commit_summary(
-        &self,
-        _model_id: Option<&str>,
-        _system_prompt: &str,
-        _user_prompt: &str,
-    ) -> Result<String, String> {
-        Ok(String::new())
-    }
-
-    fn generate_raw_completion(
-        &self,
-        _model_id: Option<&str>,
-        _task_type: &str,
-        _system_prompt: &str,
-        _user_prompt: &str,
-    ) -> Result<String, String> {
-        Ok(String::new())
     }
 }
 
@@ -249,7 +227,6 @@ fn build_harness(step_label: &str) -> IntegrationHarness {
         events: Arc::new(NoopWorkflowSink),
         log_flusher: None,
         terminal: Arc::new(NoopTerminal),
-        llm: Arc::new(NoopLlm),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(NoopMcp),
         hooks: Arc::new(BrokerHooksPreparer {

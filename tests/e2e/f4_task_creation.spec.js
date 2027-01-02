@@ -5,7 +5,6 @@ import {
   createGithubIssue,
   createJiraIssue,
   createJiraIssueDetail,
-  createLlmModel,
   createPopulatedSeed,
   createProject,
   createWorkflow,
@@ -294,7 +293,7 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
     });
   });
 
-  test("T1.5 AI branch title generation via generate_branch_title and manual edit override", async ({
+  test("T1.5 Branch template resolution from {key}-{title} and manual edit override", async ({
     app,
   }) => {
     await app.boot(
@@ -303,31 +302,20 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
           createWorkflow({
             id: 1,
             project_id: 1,
-            branch_template: "feat/{key}-{ai-title}",
+            branch_template: "feat/{key}-{title}",
           }),
         ],
-        llmModels: [createLlmModel({ status: "installed" })],
       }),
-      {
-        beforeGoto: () =>
-          app.overrideCommand("generate_branch_title", {
-            result: "oauth-backoff-slug",
-          }),
-      },
     );
 
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
     await dialog.selectIssue("SF-101");
-    expect(await app.getCalls("generate_branch_title")).toHaveLength(0);
     await dialog.next();
 
     await expect(dialog.branchInput).toHaveValue(
-      "feat/SF-101-oauth-backoff-slug",
+      "feat/SF-101-fix-authentication-redirect",
     );
-
-    expect(await app.getCalls("get_atlassian_issue")).toHaveLength(1);
-    expect(await app.getCalls("generate_branch_title")).toHaveLength(1);
 
     await dialog.branchInput.fill("custom/manual-branch");
     await expect(
@@ -494,85 +482,6 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
     await expect(appB.createTaskDialog.root).toBeHidden();
     await expect(appB.settingsDialog.root).toBeVisible();
     await expect(appB.settingsDialog.connectorsHeading).toBeVisible();
-  });
-
-  test("T2.3 Missing local LLM {ai-title} warning, fallback slug, and Open LLMs shortcut", async ({
-    app,
-  }) => {
-    await app.boot(
-      createPopulatedSeed({
-        workflows: [
-          createWorkflow({
-            id: 1,
-            project_id: 1,
-            branch_template: "feat/{key}-{ai-title}",
-          }),
-        ],
-        llmModels: [createLlmModel({ status: "not_installed" })],
-      }),
-    );
-
-    await app.sidebar.openNewTask();
-    const dialog = app.createTaskDialog;
-    await dialog.selectIssue("SF-101");
-    await dialog.next();
-
-    expect(await app.getCalls("generate_branch_title")).toHaveLength(0);
-    await expect(dialog.branchInput).toHaveValue(
-      "feat/SF-101-fix-authentication-redirect",
-    );
-    await expect(
-      dialog.root.getByText(
-        /This workflow uses .*\{ai-title\}.*no local LLM is installed/,
-      ),
-    ).toBeVisible();
-
-    await dialog.openLlmsButton.click();
-    await expect(app.settingsDialog.root).toBeVisible();
-    await expect(app.settingsDialog.llmsHeading).toBeVisible();
-
-    await app.settingsDialog.close();
-    await expect(app.settingsDialog.root).toBeHidden();
-    await expect(dialog.workflowStepHeading).toBeVisible();
-  });
-
-  test("T2.4 generate_branch_title IPC failure falls back cleanly to slugified title", async ({
-    app,
-  }) => {
-    await app.boot(
-      createPopulatedSeed({
-        workflows: [
-          createWorkflow({
-            id: 1,
-            project_id: 1,
-            branch_template: "feat/{key}-{ai-title}",
-          }),
-        ],
-        llmModels: [createLlmModel({ status: "installed" })],
-      }),
-      {
-        beforeGoto: () =>
-          app.failCommand("generate_branch_title", "GGUF runtime error"),
-      },
-    );
-
-    await app.sidebar.openNewTask();
-    const dialog = app.createTaskDialog;
-    await dialog.selectIssue("SF-101");
-    await dialog.next();
-
-    await expect(
-      dialog.root.getByText(
-        "AI branch title generation failed (GGUF runtime error). Using fallback title.",
-      ),
-    ).toBeVisible();
-    await expect(dialog.branchInput).toHaveValue(
-      "feat/SF-101-fix-authentication-redirect",
-    );
-
-    await expect(dialog.createTaskButton).toBeEnabled();
-    await dialog.submit();
-    await expect(dialog.root).toBeHidden();
   });
 
   test("T2.5 Whitespace query, zero results state, and search IPC error handling", async ({

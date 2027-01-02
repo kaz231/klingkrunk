@@ -1,4 +1,3 @@
-import type { LlmModelInfo } from "$lib/features/connectors";
 import type {
   GithubWorkflowInfo,
   JsInstallTarget,
@@ -516,7 +515,6 @@ export interface WorkflowStepContext {
   localKey?: number;
   retryLimit?: number | string | null;
   detectedAgents?: DetectedCodingAgent[];
-  llmModels?: LlmModelInfo[];
   agentModels?: DynamicModelsByAgent;
   prTemplates?: PrTemplateInfo[];
   githubWorkflows?: GithubWorkflowInfo[];

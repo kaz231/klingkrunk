@@ -16,16 +16,13 @@
   import {
     DEFAULT_BRANCH_TEMPLATE,
     formatBranchFromTemplate,
-    templateUsesAiTitle,
     type Workflow,
   } from "$lib/features/workflows";
   import {
     isConnectorConnected,
     type GithubAccountStatus,
-    type LlmModelInfo,
   } from "$lib/features/connectors";
   import {
-    generateAiBranchSlug,
     loadProjectBranches,
     loadProjectSetup,
     resolveGithubConnectorId,
@@ -53,10 +50,8 @@
     projects?: Project[];
     connectorStatus?: { status?: string } | null;
     githubAccounts?: GithubAccountStatus[];
-    llmModels?: LlmModelInfo[];
     prefill?: CreateTaskDialogPrefill | null;
     onOpenConnectors?: () => void;
-    onOpenLlmSettings?: () => void;
     onAddProject?: () =>
       Promise<Project | null | undefined> | Project | null | undefined;
     onCreated?: (task: Task) => Promise<void> | void;
@@ -68,10 +63,8 @@
     projects = [],
     connectorStatus = null,
     githubAccounts = [],
-    llmModels = [],
     prefill = null,
     onOpenConnectors,
-    onOpenLlmSettings,
     onAddProject,
     onCreated,
     onClose,
@@ -104,8 +97,6 @@
   let advancedOpen = $state(false);
   let branchEditedManually = $state(false);
   let lastGeneratedIssueKey = $state<string | null>(null);
-  let generatingAiTitle = $state(false);
-  let aiTitleError = $state("");
   let issueDetailCache: Record<string, CreateTaskIssueDetail> = {};
   let creating = $state(false);
   let createError = $state("");
@@ -114,7 +105,6 @@
   let projectMetaReqSeq = 0;
   let branchReqSeq = 0;
   let searchReqSeq = 0;
-  let aiTitleReqSeq = 0;
   let wasOpen = false;
   let lastConnectorProjectId: number | null = null;
   let activePrefill = $state<CreateTaskDialogPrefill | null>(null);
@@ -125,9 +115,6 @@
     githubAccounts.filter(isConnectorConnected),
   );
   let isGithubConnected = $derived(connectedGithubAccounts.length > 0);
-  let isLlmInstalled = $derived(
-    llmModels.some((m) => m.status === "installed"),
-  );
 
   let selectedProject = $derived(
     projects.find((p) => p.id === selectedProjectId) ?? null,
@@ -157,11 +144,6 @@
     (isPrefilledIssueActive ? resolvePrefillRepoPair(activePrefill) : null) ??
       detectedGithubRepo,
   );
-  let usesAiTitle = $derived(
-    templateUsesAiTitle(
-      selectedWorkflow?.branch_template ?? DEFAULT_BRANCH_TEMPLATE,
-    ),
-  );
 
   let steps = $derived(
     buildCreateTaskWizardSteps({
@@ -177,11 +159,9 @@
     projectMetaReqSeq += 1;
     branchReqSeq += 1;
     searchReqSeq += 1;
-    aiTitleReqSeq += 1;
     loadingWorkflows = false;
     loadingBranches = false;
     loadingIssues = false;
-    generatingAiTitle = false;
     creating = false;
   }
 
@@ -230,10 +210,7 @@
       worktreeName = "";
       branchEditedManually = false;
       lastGeneratedIssueKey = null;
-      aiTitleError = "";
       createError = "";
-      aiTitleReqSeq += 1;
-      generatingAiTitle = false;
     }
     if (nextQuery !== null) query = nextQuery;
   }
@@ -260,7 +237,6 @@
     baseBranchEditedManually = false;
     branchEditedManually = false;
     lastGeneratedIssueKey = null;
-    aiTitleError = "";
     issueDetailCache = {};
     creating = false;
     createError = "";
@@ -453,7 +429,6 @@
 
   $effect(() => {
     if (!selectedIssue) {
-      generatingAiTitle = false;
       return;
     }
     const compositeKey = `${selectedProject?.id ?? ""}:${issueProvider}:${selectedIssue.key}`;
@@ -462,65 +437,12 @@
       lastGeneratedIssueKey = compositeKey;
     }
     if (branchEditedManually) {
-      generatingAiTitle = false;
       return;
     }
 
     const template =
       selectedWorkflow?.branch_template ?? DEFAULT_BRANCH_TEMPLATE;
     worktreeName = formatBranchFromTemplate(template, selectedIssue);
-    aiTitleError = "";
-
-    if (!usesAiTitle || !isLlmInstalled || stepIndex !== 1) {
-      generatingAiTitle = false;
-      return;
-    }
-
-    let cancelled = false;
-    const aiSeq = ++aiTitleReqSeq;
-    const epoch = dialogEpoch;
-    const isStale = () =>
-      cancelled ||
-      branchEditedManually ||
-      aiSeq !== aiTitleReqSeq ||
-      epoch !== dialogEpoch;
-    generatingAiTitle = true;
-
-    generateAiBranchSlug({
-      issue: selectedIssue,
-      issueProvider,
-      detectedGithubRepo: effectiveGithubRepo,
-      selectedProject,
-      selectedGithubConnectorId,
-      issueDetailCache,
-      onDetailCached: (key, detail) => {
-        issueDetailCache = { ...issueDetailCache, [key]: detail };
-      },
-      isStale,
-    })
-      .then((aiSlug) => {
-        if (aiSlug != null && !isStale()) {
-          worktreeName = formatBranchFromTemplate(
-            template,
-            selectedIssue,
-            aiSlug,
-          );
-        }
-      })
-      .catch((err) => {
-        if (!cancelled && aiSeq === aiTitleReqSeq && epoch === dialogEpoch) {
-          aiTitleError = String(err);
-        }
-      })
-      .finally(() => {
-        if (!cancelled && aiSeq === aiTitleReqSeq && epoch === dialogEpoch) {
-          generatingAiTitle = false;
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
   });
 
   async function handleAddProjectInline() {
@@ -635,10 +557,6 @@
         {worktreeName}
         {additionalContext}
         bind:advancedOpen
-        {generatingAiTitle}
-        {usesAiTitle}
-        {isLlmInstalled}
-        {aiTitleError}
         {createError}
         disabled={creating}
         onSelectWorkflow={(id) => {
@@ -655,7 +573,6 @@
           branchEditedManually = true;
         }}
         onAdditionalContextInput={(val) => (additionalContext = val)}
-        {onOpenLlmSettings}
       />
     {/if}
   {/snippet}

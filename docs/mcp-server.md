@@ -25,10 +25,10 @@ When running from a source checkout without installing `KlingKrunk.app`:
 
 ```zsh
 # Build release binary -> target/release/klingkrunk-mcp
-cargo build -p klingkrunk-mcp-server --release --no-default-features --bin klingkrunk-mcp
+cargo build -p klingkrunk-mcp-server --release --bin klingkrunk-mcp
 
 # Or build debug binary -> target/debug/klingkrunk-mcp
-cargo build -p klingkrunk-mcp-server --no-default-features --bin klingkrunk-mcp
+cargo build -p klingkrunk-mcp-server --bin klingkrunk-mcp
 
 # Or build the full macOS .app bundle -> target/release/bundle/macos/KlingKrunk.app
 pnpm tauri build --bundles app
@@ -183,10 +183,10 @@ Run the unit, static lint, and task-selection audit suites for `klingkrunk-mcp-s
 
 ```zsh
 # Run unit tests, static tool lint, and task-selection fixture audits (no live IPC socket required)
-cargo test -p klingkrunk-mcp-server --no-default-features --lib --test tool_lint --test tool_selection
+cargo test -p klingkrunk-mcp-server --lib --test tool_lint --test tool_selection
 
 # Run the full klingkrunk-mcp-server test suite (includes live stdio-to-IPC integration tests)
-cargo test -p klingkrunk-mcp-server --no-default-features
+cargo test -p klingkrunk-mcp-server
 ```
 
 The audit tests cover:

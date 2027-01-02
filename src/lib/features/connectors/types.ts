@@ -179,51 +179,6 @@ export interface DisconnectSlackResult {
   assigned_project_count: number;
 }
 
-export interface LlmModelInfo {
-  id: string;
-  name: string;
-  description: string;
-  filename: string;
-  expectedSizeBytes: number;
-  sha256: string;
-  status: "installed" | "downloading" | "not_installed" | (string & {});
-  installedBytes: number | null;
-  downloadedBytes: number;
-  totalBytes: number;
-  localPath: string;
-}
-
-export interface LlmUsageLog {
-  id: number;
-  modelId: string;
-  taskType: string;
-  coldLoad: boolean;
-  modelLoadMs: number;
-  inferenceMs: number;
-  totalMs: number;
-  promptChars: number;
-  promptTokens: number | null;
-  completionTokens: number | null;
-  outputText: string | null;
-  error: string | null;
-  createdAt: string;
-}
-
-export interface LlmDownloadProgressEvent {
-  modelId: string;
-  modelName: string;
-  status:
-    | "downloading"
-    | "verifying"
-    | "completed"
-    | "cancelled"
-    | "error"
-    | (string & {});
-  downloadedBytes: number;
-  totalBytes: number;
-  error: string | null;
-}
-
 export interface GithubCredentialsExpiredEvent {
   connectorId: string | null;
   accountName: string | null;

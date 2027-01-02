@@ -11,7 +11,7 @@ use klingkrunk_core::domains::telemetry::{
 use klingkrunk_core::domains::terminal::{MAX_BACKLOG_BYTES, TerminalEventSink, TerminalState};
 use klingkrunk_core::domains::workflows::SlackNotificationConfig;
 use klingkrunk_core::workflow_runner::{
-    ClaudeHooksPreparer, CreatePrOutcome, LlmCompleter, PrRefreshTrigger, ReviewExecutionQueue,
+    ClaudeHooksPreparer, CreatePrOutcome, PrRefreshTrigger, ReviewExecutionQueue,
     SqliteWorkflowRepo, StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent,
     TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink,
     WorkflowExecutionStep, WorkflowMcpBridge, WorkflowRepo, WorkflowRunner,
@@ -73,28 +73,6 @@ impl TerminalSpawner for NoopTerminalSpawner {
         _exit_tx: Option<mpsc::Sender<bool>>,
     ) -> Result<(), String> {
         Ok(())
-    }
-}
-
-struct NoopLlmCompleter;
-impl LlmCompleter for NoopLlmCompleter {
-    fn generate_commit_summary(
-        &self,
-        _model_id: Option<&str>,
-        _system_prompt: &str,
-        _user_prompt: &str,
-    ) -> Result<String, String> {
-        Ok("chore: summary".to_string())
-    }
-
-    fn generate_raw_completion(
-        &self,
-        _model_id: Option<&str>,
-        _task_type: &str,
-        _system_prompt: &str,
-        _user_prompt: &str,
-    ) -> Result<String, String> {
-        Ok("ok".to_string())
     }
 }
 
@@ -340,7 +318,6 @@ fn workflow_multi_step_fail_fast_retry_and_slack_sidekick() {
         events: Arc::clone(&events) as Arc<dyn WorkflowEventSink>,
         log_flusher: Some(Arc::clone(&flusher)),
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::new(NoopLlmCompleter),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
         hooks: Arc::new(NoopClaudeHooks),
@@ -1143,7 +1120,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
             template_path: None,
             custom_template: "## Summary".to_string(),
             prompt: "Write PR".to_string(),
-            agent: "local".to_string(),
+            agent: "claude".to_string(),
             model: None,
             effort: None,
             base_branch: Some("main".to_string()),
@@ -1195,7 +1172,6 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
         events: Arc::clone(&sink) as Arc<dyn WorkflowEventSink>,
         log_flusher: None,
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::new(NoopLlmCompleter),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
@@ -1677,31 +1653,51 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         }
     }
 
-    struct RecordingLlm {
-        raw_prompts: Mutex<Vec<String>>,
+    let codex_stub = tmp.path().join("mock-codex-review.sh");
+    let update_prompt_log = tmp.path().join("update_pr_prompt.txt");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = format!(
+            r###"#!/bin/sh
+case "$*" in
+  *"Updated PR description"*|*"Update PR"*|*"Current PR Description"*)
+    printf '%s\n' "$@" > "{prompt_log}"
+    printf '%s\n' '{{"type":"thread.started","thread_id":"thr-rev-2"}}'
+    printf '%s\n' '{{"type":"item.completed","item":{{"id":"i2","type":"agent_message","text":"## Summary\nUpdated PR description pass #1"}}}}'
+    printf '%s\n' '{{"type":"turn.completed"}}'
+    ;;
+  *)
+    printf '%s\n' '{{"type":"thread.started","thread_id":"thr-rev-1"}}'
+    printf '%s\n' '{{"type":"item.completed","item":{{"id":"i1","type":"agent_message","text":"apply requested PR changes"}}}}'
+    printf '%s\n' '{{"type":"turn.completed"}}'
+    ;;
+esac
+"###,
+            prompt_log = update_prompt_log.display(),
+        );
+        fs::write(&codex_stub, script).unwrap();
+        let mut perms = fs::metadata(&codex_stub).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&codex_stub, perms).unwrap();
     }
-    impl LlmCompleter for RecordingLlm {
-        fn generate_commit_summary(
-            &self,
-            _model_id: Option<&str>,
-            _system_prompt: &str,
-            _user_prompt: &str,
-        ) -> Result<String, String> {
-            Ok("apply requested PR changes".to_string())
+    struct ReviewCodexHooks {
+        codex_bin: PathBuf,
+    }
+    impl ClaudeHooksPreparer for ReviewCodexHooks {
+        fn prepare_claude_hooks(&self, _task_id: i64, _step_key: &str) -> (u16, Option<PathBuf>) {
+            (0, None)
         }
-        fn generate_raw_completion(
+        fn collect_worktree_transcripts(
             &self,
-            _model_id: Option<&str>,
-            _task_type: &str,
-            _system_prompt: &str,
-            user_prompt: &str,
-        ) -> Result<String, String> {
-            self.raw_prompts
-                .lock()
-                .unwrap()
-                .push(user_prompt.to_string());
-            let count = self.raw_prompts.lock().unwrap().len();
-            Ok(format!("## Summary\nUpdated PR description pass #{count}"))
+            _task_id: i64,
+            _step_key: &str,
+            _worktree_path: &str,
+            _since: std::time::SystemTime,
+        ) -> Vec<klingkrunk_core::domains::telemetry::CollectedWorktreeTranscript> {
+            Vec::new()
+        }
+        fn resolve_agent_binary(&self, agent: &str) -> Option<PathBuf> {
+            (agent == "codex").then(|| self.codex_bin.clone())
         }
     }
 
@@ -1716,7 +1712,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
     commit_push_step.commit_push_config = Some(CommitPushStepConfig {
         message_template: "{task.key}: {ai_summary}".to_string(),
         summary_prompt: None,
-        agent: "local".to_string(),
+        agent: "codex".to_string(),
         model: None,
         effort: None,
     });
@@ -1725,7 +1721,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         make_step(STEP_TYPE_UPDATE_PR_DESCRIPTION, "Update PR Description", "");
     update_pr_step.update_pr_description_config = Some(UpdatePrDescriptionStepConfig {
         prompt: "Keep PR body accurate.".to_string(),
-        agent: "local".to_string(),
+        agent: "codex".to_string(),
         model: None,
         effort: None,
         base_branch: None,
@@ -1736,7 +1732,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
             template_path: None,
             custom_template: "## Summary\n{summary}".to_string(),
             prompt: "Summarize".to_string(),
-            agent: "local".to_string(),
+            agent: "codex".to_string(),
             model: None,
             effort: None,
             base_branch: Some("main".to_string()),
@@ -1769,9 +1765,6 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
 
     let (tx, rx) = mpsc::channel();
     let sink = Arc::new(RecordingWorkflowSink::new(tx));
-    let llm = Arc::new(RecordingLlm {
-        raw_prompts: Mutex::new(Vec::new()),
-    });
     let mcp = Arc::new(RealGithubRestMcpBridge {
         conn: Arc::clone(&conn),
         http: reqwest::Client::new(),
@@ -1786,10 +1779,11 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         events: Arc::clone(&sink) as Arc<dyn WorkflowEventSink>,
         log_flusher: None,
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::clone(&llm) as Arc<dyn LlmCompleter>,
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp,
-        hooks: Arc::new(NoopClaudeHooks),
+        hooks: Arc::new(ReviewCodexHooks {
+            codex_bin: codex_stub,
+        }),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
@@ -1869,11 +1863,10 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         "## Summary\nUpdated PR description pass #1"
     );
     {
-        let prompts = llm.raw_prompts.lock().unwrap();
-        assert_eq!(prompts.len(), 1);
-        assert!(prompts[0].contains("Initial PR description"));
-        assert!(prompts[0].contains("REV-20: apply requested PR changes"));
-        assert!(prompts[0].contains("+review-fix"));
+        let prompt_recorded = fs::read_to_string(&update_prompt_log).unwrap();
+        assert!(prompt_recorded.contains("Initial PR description"));
+        assert!(prompt_recorded.contains("REV-20: apply requested PR changes"));
+        assert!(prompt_recorded.contains("+review-fix"));
     }
 
     {
@@ -2128,7 +2121,6 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         events: Arc::clone(&events) as Arc<dyn WorkflowEventSink>,
         log_flusher: Some(Arc::clone(&flusher)),
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::new(NoopLlmCompleter),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
         hooks: Arc::new(NoopClaudeHooks),
@@ -2275,7 +2267,6 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         events: sink1,
         log_flusher: Some(Arc::clone(&flusher1)),
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::new(NoopLlmCompleter),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
@@ -2463,7 +2454,6 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         events: sink2,
         log_flusher: Some(Arc::clone(&flusher2)),
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::new(NoopLlmCompleter),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
@@ -2567,7 +2557,6 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         events: sink3,
         log_flusher: Some(Arc::clone(&flusher3)),
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::new(NoopLlmCompleter),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
@@ -2860,7 +2849,6 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
         events: Arc::clone(&events) as Arc<dyn WorkflowEventSink>,
         log_flusher: Some(Arc::clone(&flusher)),
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::new(NoopLlmCompleter),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
         hooks: Arc::new(NoopClaudeHooks),
@@ -3024,7 +3012,6 @@ fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() 
             events: Arc::clone(&events) as Arc<dyn WorkflowEventSink>,
             log_flusher: Some(Arc::clone(&flusher)),
             terminal: Arc::new(NoopTerminalSpawner),
-            llm: Arc::new(NoopLlmCompleter),
             pr_refresh: Arc::new(NoopPrRefresh),
             mcp: Arc::new(FailingSlackMcpBridge::new()),
             hooks: Arc::new(NoopClaudeHooks),
@@ -3092,7 +3079,6 @@ fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() 
         events: Arc::clone(&events2) as Arc<dyn WorkflowEventSink>,
         log_flusher: Some(Arc::clone(&flusher2)),
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::new(NoopLlmCompleter),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
@@ -3337,7 +3323,6 @@ fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_arc
         events: events as Arc<dyn WorkflowEventSink>,
         log_flusher: Some(Arc::clone(&flusher)),
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::new(NoopLlmCompleter),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
@@ -3595,7 +3580,6 @@ fn nested_failure_sub_workflow_does_not_fire_workflow_sequence_finished_prematur
         events: Arc::new(FinishOnlySink { finished_tx }),
         log_flusher: None,
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::new(NoopLlmCompleter),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
@@ -3811,24 +3795,41 @@ fn orchestrator_parallel_stacked_prs_5_limit_pr_advancement_and_failure_isolatio
         }
     }
 
-    struct LocalJsonLlm;
-    impl LlmCompleter for LocalJsonLlm {
-        fn generate_commit_summary(
-            &self,
-            _: Option<&str>,
-            _: &str,
-            _: &str,
-        ) -> Result<String, String> {
-            Ok("summary".into())
+    let codex_stacked_stub = dir.path().join("mock-codex-stacked.sh");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(
+            &codex_stacked_stub,
+            concat!(
+                "#!/bin/sh\n",
+                "printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"thr-stack\"}'\n",
+                "printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"id\":\"i1\",\"type\":\"agent_message\",\"text\":\"{\\\"title\\\":\\\"Stacked PR\\\",\\\"summary\\\":\\\"Stacked PR body\\\"}\"}}'\n",
+                "printf '%s\\n' '{\"type\":\"turn.completed\"}'\n",
+            ),
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&codex_stacked_stub).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&codex_stacked_stub, perms).unwrap();
+    }
+    struct StackedCodexHooks {
+        codex_bin: PathBuf,
+    }
+    impl ClaudeHooksPreparer for StackedCodexHooks {
+        fn prepare_claude_hooks(&self, _task_id: i64, _step_key: &str) -> (u16, Option<PathBuf>) {
+            (0, None)
         }
-        fn generate_raw_completion(
+        fn collect_worktree_transcripts(
             &self,
-            _: Option<&str>,
-            _: &str,
-            _: &str,
-            _: &str,
-        ) -> Result<String, String> {
-            Ok(r#"{"title":"Stacked PR","summary":"Stacked PR body"}"#.into())
+            _task_id: i64,
+            _step_key: &str,
+            _worktree_path: &str,
+            _since: std::time::SystemTime,
+        ) -> Vec<klingkrunk_core::domains::telemetry::CollectedWorktreeTranscript> {
+            Vec::new()
+        }
+        fn resolve_agent_binary(&self, agent: &str) -> Option<PathBuf> {
+            (agent == "codex").then(|| self.codex_bin.clone())
         }
     }
 
@@ -4021,10 +4022,11 @@ fn orchestrator_parallel_stacked_prs_5_limit_pr_advancement_and_failure_isolatio
         events: sink,
         log_flusher: Some(flusher),
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::new(LocalJsonLlm),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: pr_bridge.clone(),
-        hooks: Arc::new(NoopClaudeHooks),
+        hooks: Arc::new(StackedCodexHooks {
+            codex_bin: codex_stacked_stub,
+        }),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
@@ -4042,7 +4044,7 @@ fn orchestrator_parallel_stacked_prs_5_limit_pr_advancement_and_failure_isolatio
         commit_push_config: None,
         create_pr_config: Some(CreatePullRequestStepConfig {
             prompt: "Make PR".into(),
-            agent: "local".into(),
+            agent: "codex".into(),
             model: None,
             effort: None,
             base_branch: Some("main".into()),
@@ -4415,7 +4417,6 @@ fn runtime_workflow_graph_execution_covers_events_fan_out_loop_groups_and_multip
         events: Arc::clone(&sink) as Arc<dyn WorkflowEventSink>,
         log_flusher: Some(Arc::clone(&flusher)),
         terminal: Arc::new(NoopTerminalSpawner),
-        llm: Arc::new(NoopLlmCompleter),
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(GraphHooks { bin: fake_claude }),

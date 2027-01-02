@@ -4,8 +4,8 @@ use super::exit_envelope::{
     AgentTurnOutput, append_exit_envelope_instruction, run_agent_session_loop, stream_agent_command,
 };
 use crate::domains::agents::{
-    APPROVAL_AGENT_CLAUDE, CodingAgentId, PERMISSION_MODE_DEFAULT, augmented_path_env,
-    build_approval_env_vars, resolve_claude_binary,
+    AGENT_ID_CLAUDE, APPROVAL_AGENT_CLAUDE, CodingAgentId, PERMISSION_MODE_DEFAULT,
+    augmented_path_env, build_approval_env_vars, resolve_claude_binary,
 };
 use crate::domains::workflows as workflow_spec;
 use serde::Deserialize;
@@ -299,10 +299,14 @@ pub(crate) fn run_claude_oneshot_prompt(
     effort: Option<&str>,
     prompt: &str,
 ) -> Result<String, String> {
-    let binary = resolve_claude_binary().ok_or_else(|| {
-        "Claude Code CLI (`claude`) was not found in PATH or standard install directories."
-            .to_string()
-    })?;
+    let binary = runner
+        .hooks
+        .resolve_agent_binary(AGENT_ID_CLAUDE)
+        .or_else(resolve_claude_binary)
+        .ok_or_else(|| {
+            "Claude Code CLI (`claude`) was not found in PATH or standard install directories."
+                .to_string()
+        })?;
     let path_env = augmented_path_env(&binary);
 
     let mut cmd = Command::new(&binary);

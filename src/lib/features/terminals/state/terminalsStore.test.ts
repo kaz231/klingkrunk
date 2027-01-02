@@ -129,7 +129,7 @@ describe("terminalsStore", () => {
     );
     store.resumeAgentSession(
       task,
-      { config_json: JSON.stringify({ agent: "local" }) },
+      { config_json: JSON.stringify({ agent: "unknown" }) },
       { claude_session_id: "sess-invalid-agent" },
     );
 

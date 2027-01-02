@@ -765,8 +765,7 @@ pub fn format_subtask_branch_name(branch_template: &str, subtask: &OrchestratorS
         .replace("{task.key}", &key)
         .replace("{key}", &key)
         .replace("{task.title}", &title_slug)
-        .replace("{title}", &title_slug)
-        .replace("{ai-title}", &title_slug);
+        .replace("{title}", &title_slug);
 
     rendered = rendered
         .chars()

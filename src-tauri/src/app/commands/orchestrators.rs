@@ -1402,26 +1402,6 @@ mod tests {
                 Ok(())
             }
         }
-        struct NoopLlm;
-        impl LlmCompleter for NoopLlm {
-            fn generate_commit_summary(
-                &self,
-                _: Option<&str>,
-                _: &str,
-                _: &str,
-            ) -> Result<String, String> {
-                Err("unused".to_string())
-            }
-            fn generate_raw_completion(
-                &self,
-                _: Option<&str>,
-                _: &str,
-                _: &str,
-                _: &str,
-            ) -> Result<String, String> {
-                Err("unused".to_string())
-            }
-        }
         struct NoopPr;
         impl PrRefreshTrigger for NoopPr {
             fn trigger_refresh(&self) {}
@@ -1512,7 +1492,6 @@ mod tests {
             events: Arc::new(NoopSink),
             log_flusher: Some(flusher),
             terminal: Arc::new(NoopTerm),
-            llm: Arc::new(NoopLlm),
             pr_refresh: Arc::new(NoopPr),
             mcp: Arc::new(NoopMcp),
             hooks: Arc::new(NoopHooks),

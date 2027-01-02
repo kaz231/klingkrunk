@@ -2,8 +2,7 @@ mod repository;
 mod service;
 
 pub use repository::{
-    LlmUsageLog, NewLlmUsageLog, SkillUsage, StepTelemetry, clear_llm_usage_logs,
-    get_earliest_task_base_commit, get_step_telemetry, insert_llm_usage_log, list_llm_usage_logs,
+    SkillUsage, StepTelemetry, get_earliest_task_base_commit, get_step_telemetry,
     list_task_telemetry, mark_step_mcp_used, record_step_skill, reset_steps_telemetry,
     reset_task_telemetry, set_step_base_commit, set_step_diff_snapshot, update_step_cost,
     upsert_step_session,
