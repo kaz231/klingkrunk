@@ -1,7 +1,6 @@
 use super::command::{
-    ensure_git_work_tree, git_command, is_hermetic_git_enabled, resolve_git_commit,
-    resolve_ssh_auth_sock, run_git, run_git_checked, run_git_checked_with_env,
-    validate_git_ref_input,
+    ensure_git_work_tree, git_command, resolve_git_commit, run_git, run_git_checked,
+    run_git_checked_with_env, validate_git_ref_input,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -482,6 +481,12 @@ fn format_git_fetch_error(remote: &str, output: &std::process::Output) -> String
     format!("Failed to fetch from '{remote}': {summary}")
 }
 
+fn build_branch_sync_fetch_command(path: &Path, fetch_args: &[&str]) -> std::process::Command {
+    let mut cmd = git_command(Some(path));
+    cmd.args(fetch_args).env("GIT_TERMINAL_PROMPT", "0");
+    cmd
+}
+
 fn check_branch_sync_status(path: &Path) -> BranchSyncStatus {
     let Some(branch) = run_git(path, &["symbolic-ref", "--short", "HEAD"]) else {
         return BranchSyncStatus::error(
@@ -510,13 +515,7 @@ fn check_branch_sync_status(path: &Path) -> BranchSyncStatus {
         if let Some(remote_branch) = merge_ref.strip_prefix("refs/heads/") {
             fetch_args.push(remote_branch);
         }
-        let mut cmd = git_command(Some(path));
-        cmd.args(&fetch_args).env("GIT_TERMINAL_PROMPT", "0");
-        if !is_hermetic_git_enabled()
-            && let Some(sock) = resolve_ssh_auth_sock()
-        {
-            cmd.env("SSH_AUTH_SOCK", sock);
-        }
+        let mut cmd = build_branch_sync_fetch_command(path, &fetch_args);
         match cmd.output() {
             Ok(output) if output.status.success() => {}
             Ok(output) => {
@@ -1623,5 +1622,25 @@ mod tests {
         git(&alt_work, &["add", "alt.txt"]);
         git(&alt_work, &["commit", "-m", "alt commit"]);
         assert!(has_unpushed_commits(alt_str, None).unwrap());
+    }
+
+    #[test]
+    fn test_branch_sync_fetch_command_does_not_override_ssh_auth_sock() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let cmd = build_branch_sync_fetch_command(tmp.path(), &["fetch", "--no-tags", "origin"]);
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|s| s.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(!envs.contains_key("SSH_AUTH_SOCK"));
+        assert_eq!(
+            envs.get("GIT_TERMINAL_PROMPT").and_then(|v| v.as_deref()),
+            Some("0")
+        );
     }
 }

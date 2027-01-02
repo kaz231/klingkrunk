@@ -13,8 +13,8 @@ pub use branches::{
     push_head_with_upstream, stage_all, switch_local_branch,
 };
 pub use command::{
-    HERMETIC_GIT_ENV, check_ssh_agent_ready, enable_hermetic_git_for_process, git_command,
-    git_command_hermetic, origin_uses_ssh, resolve_ssh_auth_sock,
+    HERMETIC_GIT_ENV, enable_hermetic_git_for_process, git_command, git_command_hermetic,
+    origin_uses_ssh,
 };
 pub use diff::{
     capture_worktree_diff, get_commit_log_since_base, get_diff_since_base, get_pr_diff,

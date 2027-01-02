@@ -6,7 +6,6 @@ use super::blackboard::Blackboard;
 use super::claude::run_claude_oneshot_prompt;
 use super::codex::{run_codex_oneshot_prompt, run_codex_oneshot_prompt_with_binary};
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
-use super::git_step::ensure_ssh_agent_ready_for_remote;
 use super::github_step::detect_current_git_branch;
 use super::prompts::{
     BlackboardScope, MAX_COMMIT_DIFF_CHARS, MAX_PR_UPDATE_DIFF_CHARS,
@@ -295,12 +294,6 @@ where
             return fail("Could not detect current git branch (detached HEAD or not a git repo).");
         }
     };
-
-    if let Err(err) =
-        ensure_ssh_agent_ready_for_remote(runner, task_id, &item.step_key, worktree_path)
-    {
-        return fail(&err);
-    }
 
     runner.emit_and_append_log(
         task_id,
@@ -592,12 +585,6 @@ fn run_update_pr_description_step_inner(
             return fail("Could not detect current git branch (detached HEAD or not a git repo).");
         }
     };
-
-    if let Err(err) =
-        ensure_ssh_agent_ready_for_remote(runner, task_id, &item.step_key, worktree_path)
-    {
-        return fail(&err);
-    }
 
     runner.emit_and_append_log(
         task_id,
@@ -2418,5 +2405,195 @@ printf '%s\n' '{{"type":"turn.completed"}}'
         assert!(recorded[0].1.contains("Commits (main..HEAD):"));
         assert!(recorded[0].1.contains("release: base commit"));
         assert!(recorded[0].1.contains("feat: only on feature"));
+    }
+
+    #[cfg(unix)]
+    fn write_pr_ssh_stub(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_pr_and_update_pr_description_invoke_ssh_remote_directly_without_ssh_add_preflight() {
+        let h = build_test_runner_harness();
+        let (tmp, work, task_id) = setup_create_pr_test_repo(&h);
+        let work_str = work.to_str().unwrap();
+        let bare_path = tmp.path().join("origin.git");
+        let ssh_url = format!("ssh://git@example.com{}", bare_path.display());
+        let ssh_calls_log = tmp.path().join("ssh-pr-calls.log");
+        let ssh_stub = write_pr_ssh_stub(
+            tmp.path(),
+            "ssh-pr-proxy.sh",
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nfor last; do :; done\nexec sh -c \"$last\"\n",
+                ssh_calls_log.display()
+            ),
+        );
+
+        run_git(&work, &["remote", "set-url", "origin", &ssh_url]);
+        run_git(
+            &work,
+            &["config", "core.sshCommand", ssh_stub.to_str().unwrap()],
+        );
+        assert!(git::origin_uses_ssh(work_str));
+
+        // 1. Create Pull Request over SSH remote invokes git ls-remote directly without ssh-add preflight.
+        *h.llm.raw_result.lock().unwrap() =
+            Ok(r#"{"title":"feat: ssh pr","summary":"Created over SSH"}"#.to_string());
+        let (create_cfg, create_item) = make_create_pr_step_config(None);
+        let mut imported_diff = None;
+        assert!(run_create_pr_step_with_repo_detector(
+            &h.runner,
+            task_id,
+            &create_item,
+            work_str,
+            &create_cfg,
+            &mut imported_diff,
+            |_| Some(("acme".to_string(), "web".to_string())),
+        ));
+        let create_ssh_calls = std::fs::read_to_string(&ssh_calls_log).unwrap();
+        assert!(create_ssh_calls.contains("git-upload-pack"));
+
+        // 2. Update PR Description over SSH remote invokes git ls-remote directly without ssh-add preflight.
+        std::fs::write(&ssh_calls_log, "").unwrap();
+        {
+            let conn = h.conn.lock().unwrap();
+            db::update_task_pr_url(&conn, task_id, "https://github.com/acme/web/pull/101").unwrap();
+            db::upsert_task_step_with_config(
+                &conn,
+                task_id,
+                "review_1_step_2",
+                workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION,
+                "Update PR Description",
+                "in_progress",
+                Some("Update PR Description (Local)"),
+                "",
+                None,
+                true,
+                false,
+            )
+            .unwrap();
+        }
+        *h.mcp.pr_metadata_result.lock().unwrap() =
+            Ok(crate::domains::pull_requests::GithubPullRequestMetadata {
+                html_url: "https://github.com/acme/web/pull/101".to_string(),
+                title: "feat: ssh pr".to_string(),
+                body: "Old body".to_string(),
+                base_ref: "main".to_string(),
+                head_ref: "feat/pr-step".to_string(),
+                state: "open".to_string(),
+            });
+        *h.mcp.update_pr_body_result.lock().unwrap() =
+            Ok("https://github.com/acme/web/pull/101".to_string());
+        *h.llm.raw_result.lock().unwrap() = Ok("## Summary\nUpdated over SSH".to_string());
+
+        let update_cfg = workflow_spec::UpdatePrDescriptionStepConfig {
+            prompt: "Refresh PR body".to_string(),
+            agent: AGENT_ID_LOCAL.to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+        };
+        let update_item = WorkflowExecutionStep {
+            step_key: "review_1_step_2".to_string(),
+            step_type: workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
+            title: "Update PR Description".to_string(),
+            command: "Update PR Description (Local)".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: Some(update_cfg.clone()),
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            mergeability_check_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+            failure_sub_workflow: Vec::new(),
+        };
+
+        assert!(run_update_pr_description_step_inner(
+            &h.runner,
+            task_id,
+            &update_item,
+            work_str,
+            &update_cfg,
+            None,
+        ));
+        let update_ssh_calls = std::fs::read_to_string(&ssh_calls_log).unwrap();
+        assert!(update_ssh_calls.contains("git-upload-pack"));
+
+        let conn = h.conn.lock().unwrap();
+        let create_step = db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(create_step.status, "completed");
+        assert!(!create_step.logs.contains("SSH agent"));
+        assert!(!create_step.logs.contains("ssh-add"));
+
+        let update_step = db::get_task_step(&conn, task_id, "review_1_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(update_step.status, "completed");
+        assert!(!update_step.logs.contains("SSH agent"));
+        assert!(!update_step.logs.contains("ssh-add"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_pr_step_logs_clear_git_stderr_on_ssh_auth_failure() {
+        let h = build_test_runner_harness();
+        let (tmp, work, task_id) = setup_create_pr_test_repo(&h);
+        let work_str = work.to_str().unwrap();
+        let ssh_stub = write_pr_ssh_stub(
+            tmp.path(),
+            "ssh-pr-fail.sh",
+            "#!/bin/sh\necho 'git@example.com: Permission denied (publickey).' >&2\nexit 255\n",
+        );
+
+        run_git(
+            &work,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "ssh://git@example.com/acme/repo.git",
+            ],
+        );
+        run_git(
+            &work,
+            &["config", "core.sshCommand", ssh_stub.to_str().unwrap()],
+        );
+
+        let (create_cfg, create_item) = make_create_pr_step_config(None);
+        let mut imported_diff = None;
+        assert!(!run_create_pr_step_with_repo_detector(
+            &h.runner,
+            task_id,
+            &create_item,
+            work_str,
+            &create_cfg,
+            &mut imported_diff,
+            |_| Some(("acme".to_string(), "web".to_string())),
+        ));
+
+        let conn = h.conn.lock().unwrap();
+        let step = db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, "failed");
+        assert!(step.logs.contains("Permission denied (publickey)."));
+        assert!(step.logs.contains("git ls-remote"));
+        assert!(!step.logs.contains("SSH agent"));
+        assert!(!step.logs.contains("ssh-add"));
     }
 }
