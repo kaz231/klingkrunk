@@ -33,6 +33,8 @@
     prDetails?: PullRequestDetails | null;
     prLoading?: boolean;
     prError?: string | null;
+    checkVscodeAvailable?: (() => Promise<boolean>) | undefined;
+    openInVscode?: ((path: string) => Promise<unknown>) | undefined;
     onArchive?: () => void;
     onExport?: () => void;
     onOpenFolder?: (path: string) => void;
@@ -71,6 +73,8 @@
     prDetails = null,
     prLoading = false,
     prError = null,
+    checkVscodeAvailable = undefined,
+    openInVscode = undefined,
     onArchive,
     onExport,
     onOpenFolder,
@@ -120,6 +124,8 @@
     {archiving}
     {exporting}
     {refreshingIssue}
+    {checkVscodeAvailable}
+    {openInVscode}
     {onArchive}
     {onExport}
     {onOpenFolder}

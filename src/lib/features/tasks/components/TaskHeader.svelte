@@ -2,6 +2,9 @@
   import {
     ActionMenu,
     ACTION_MENU_ITEM_VARIANT,
+    Alert,
+    ALERT_SIZE,
+    ALERT_VARIANT,
     Badge,
     BADGE_SIZE,
     BADGE_VARIANT,
@@ -10,6 +13,7 @@
     BUTTON_VARIANT,
     ExternalLinkIcon,
     GitIcon,
+    OpenInVscodeButton,
     type ActionMenuEntry,
   } from "$lib/ui";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
@@ -27,6 +31,8 @@
     archiving?: boolean;
     exporting?: boolean;
     refreshingIssue?: boolean;
+    checkVscodeAvailable?: (() => Promise<boolean>) | undefined;
+    openInVscode?: ((path: string) => Promise<unknown>) | undefined;
     onArchive?: () => void;
     onExport?: () => void;
     onOpenFolder?: (path: string) => void;
@@ -42,6 +48,8 @@
     archiving = false,
     exporting = false,
     refreshingIssue = false,
+    checkVscodeAvailable = undefined,
+    openInVscode = undefined,
     onArchive,
     onExport,
     onOpenFolder,
@@ -50,8 +58,11 @@
     onDelete,
   }: TaskHeaderProps = $props();
 
+  let vscodeError = $state("");
+
   let safeIssueUrl = $derived(safeHttpUrl(task?.issue_url));
   let trimmedIssueStatus = $derived(task?.issue_status?.trim() || "");
+  let trimmedWorktreePath = $derived(task?.worktree_path?.trim() ?? "");
   let canOpenProject = $derived(
     typeof task?.project_id === "number" && typeof onOpenProject === "function",
   );
@@ -164,17 +175,28 @@
             </span>
           {/if}
         </span>
-        {#if !task.archived_at && task.worktree_path}
-          <span>
-            Worktree:
+        {#if !task.archived_at && trimmedWorktreePath}
+          <span class="inline-flex max-w-full min-w-0 items-center gap-ui-1-5">
+            <span class="shrink-0">Worktree:</span>
             <button
               type="button"
+              data-testid="task-worktree-path"
               onclick={() => onOpenFolder?.(task.worktree_path)}
               title="Open worktree folder in Finder"
-              class="cursor-pointer rounded-ui-sm font-ui-mono text-accent-hover transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
+              class="max-w-full cursor-pointer truncate rounded-ui-sm font-ui-mono text-accent-hover transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
             >
               {task.worktree_path}
             </button>
+            <OpenInVscodeButton
+              path={trimmedWorktreePath}
+              checkAvailable={checkVscodeAvailable}
+              {openInVscode}
+              scopeKey={task?.id ?? null}
+              bind:error={vscodeError}
+              fallbackError="Failed to open worktree in VS Code."
+              class="shrink-0"
+              data-testid="task-open-vscode"
+            />
           </span>
         {/if}
         <span>
@@ -208,4 +230,15 @@
       />
     </div>
   </div>
+
+  {#if vscodeError && !task.archived_at && trimmedWorktreePath}
+    <Alert
+      variant={ALERT_VARIANT.DANGER}
+      size={ALERT_SIZE.SM}
+      class="mt-ui-3"
+      data-testid="task-vscode-error"
+    >
+      {vscodeError}
+    </Alert>
+  {/if}
 </header>

@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/svelte";
 import TaskView from "./TaskView.svelte";
@@ -171,5 +172,160 @@ describe("TaskView.svelte", () => {
     expect(tabs).toHaveLength(1);
     expect(tabs[0].title).toBe("Antigravity Session");
     expect(tabs[0].initialCommand).toBe("agy --conversation 'conv-agy-42'");
+  });
+
+  it("checks VS Code availability, opens trimmed worktree path, disables during launch, and handles errors and task switching", async () => {
+    const terminalsStore = createTerminalsStore();
+    const checkVscodeAvailable = vi.fn().mockResolvedValue(true);
+    let resolveFirstLaunch!: () => void;
+    const firstLaunchPromise = new Promise<void>((resolve) => {
+      resolveFirstLaunch = resolve;
+    });
+    const openInVscode = vi
+      .fn()
+      .mockReturnValueOnce(firstLaunchPromise)
+      .mockRejectedValueOnce(new Error("Folder does not exist: /tmp/wt-1"))
+      .mockResolvedValueOnce(undefined);
+
+    const { rerender } = render(TaskView, {
+      props: {
+        task: {
+          ...sampleTask,
+          worktree_path: "  /tmp/wt-1  ",
+        },
+        steps: sampleSteps,
+        checkVscodeAvailable,
+        openInVscode,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const vscodeButton = await screen.findByRole("button", {
+      name: "Open in VS Code",
+    });
+    expect(checkVscodeAvailable).toHaveBeenCalledTimes(1);
+
+    // First click disables button while launch is in flight and ignores duplicate click
+    await fireEvent.click(vscodeButton);
+    expect(vscodeButton.hasAttribute("disabled")).toBe(true);
+    await fireEvent.click(vscodeButton);
+    expect(openInVscode).toHaveBeenCalledTimes(1);
+    expect(openInVscode).toHaveBeenCalledWith("/tmp/wt-1");
+
+    resolveFirstLaunch();
+    await waitFor(() => {
+      expect(vscodeButton.hasAttribute("disabled")).toBe(false);
+    });
+    expect(screen.queryByTestId("task-vscode-error")).toBeNull();
+
+    // Second click fails and displays launch error alert
+    await fireEvent.click(vscodeButton);
+    await waitFor(() => {
+      expect(screen.getByTestId("task-vscode-error").textContent).toContain(
+        "Folder does not exist: /tmp/wt-1",
+      );
+    });
+    expect(vscodeButton.hasAttribute("disabled")).toBe(false);
+
+    // Retry clears error immediately and succeeds
+    await fireEvent.click(vscodeButton);
+    await waitFor(() => {
+      expect(screen.queryByTestId("task-vscode-error")).toBeNull();
+    });
+    expect(openInVscode).toHaveBeenCalledTimes(3);
+
+    // Fail again, then switch task -> error clears
+    openInVscode.mockRejectedValueOnce(new Error("VS Code crashed"));
+    await fireEvent.click(vscodeButton);
+    await waitFor(() => {
+      expect(screen.getByTestId("task-vscode-error").textContent).toContain(
+        "VS Code crashed",
+      );
+    });
+
+    await rerender({
+      task: {
+        ...sampleTask,
+        id: 2,
+        issue_key: "SF-202",
+        worktree_path: "/tmp/wt-2",
+      },
+      steps: sampleSteps,
+      checkVscodeAvailable,
+      openInVscode,
+    });
+    expect(screen.queryByTestId("task-vscode-error")).toBeNull();
+
+    // Archived task or empty worktree_path hides the button
+    await rerender({
+      task: {
+        ...sampleTask,
+        id: 2,
+        archived_at: "2026-11-28T12:00:00Z",
+      },
+      steps: sampleSteps,
+      checkVscodeAvailable,
+      openInVscode,
+    });
+    expect(
+      screen.queryByRole("button", { name: "Open in VS Code" }),
+    ).toBeNull();
+
+    await rerender({
+      task: {
+        ...sampleTask,
+        id: 3,
+        worktree_path: "",
+        archived_at: null,
+      },
+      steps: sampleSteps,
+      checkVscodeAvailable,
+      openInVscode,
+    });
+    expect(
+      screen.queryByRole("button", { name: "Open in VS Code" }),
+    ).toBeNull();
+  });
+
+  it("hides Open in VS Code button when checkVscodeAvailable resolves false or rejects", async () => {
+    const terminalsStore = createTerminalsStore();
+    const checkUnavailable = vi.fn().mockResolvedValue(false);
+
+    render(TaskView, {
+      props: {
+        task: sampleTask,
+        steps: sampleSteps,
+        checkVscodeAvailable: checkUnavailable,
+        openInVscode: vi.fn(),
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    await waitFor(() => {
+      expect(checkUnavailable).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      screen.queryByRole("button", { name: "Open in VS Code" }),
+    ).toBeNull();
+
+    cleanup();
+
+    const checkRejects = vi.fn().mockRejectedValue(new Error("check failed"));
+    render(TaskView, {
+      props: {
+        task: sampleTask,
+        steps: sampleSteps,
+        checkVscodeAvailable: checkRejects,
+        openInVscode: vi.fn(),
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    await waitFor(() => {
+      expect(checkRejects).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      screen.queryByRole("button", { name: "Open in VS Code" }),
+    ).toBeNull();
   });
 });

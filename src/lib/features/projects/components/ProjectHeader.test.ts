@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/svelte";
 import ProjectHeader from "./ProjectHeader.svelte";
@@ -167,18 +168,19 @@ describe("ProjectHeader", () => {
   });
 
   it("renders Open in VS Code icon button next to the directory path when code CLI is available and triggers callback on click", async () => {
-    const onOpenInVscode = vi.fn();
+    const checkVscodeAvailable = vi.fn().mockResolvedValue(true);
+    const openInVscode = vi.fn().mockResolvedValue(undefined);
 
     render(ProjectHeader, {
       project: sampleProject,
       info: makeInfo(),
-      vscodeAvailable: true,
-      onOpenInVscode,
+      checkVscodeAvailable,
+      openInVscode,
     });
 
     const header = screen.getByRole("banner");
     const pathEl = within(header).getByTestId("project-page-path");
-    const vscodeButton = within(header).getByRole("button", {
+    const vscodeButton = await within(header).findByRole("button", {
       name: "Open in VS Code",
     });
 
@@ -195,44 +197,73 @@ describe("ProjectHeader", () => {
     ).toBeTruthy();
 
     await fireEvent.click(vscodeButton);
-    expect(onOpenInVscode).toHaveBeenCalledTimes(1);
-    expect(onOpenInVscode).toHaveBeenCalledWith(sampleProject.path);
+    expect(openInVscode).toHaveBeenCalledTimes(1);
+    expect(openInVscode).toHaveBeenCalledWith(sampleProject.path);
   });
 
   it("hides the Open in VS Code icon button when code CLI is unavailable or project has no directory path", async () => {
-    const { rerender } = render(ProjectHeader, {
+    const checkUnavailable = vi.fn().mockResolvedValue(false);
+    render(ProjectHeader, {
       project: sampleProject,
       info: makeInfo(),
-      vscodeAvailable: false,
+      checkVscodeAvailable: checkUnavailable,
     });
 
     const header = screen.getByRole("banner");
+    await waitFor(() => {
+      expect(checkUnavailable).toHaveBeenCalledTimes(1);
+    });
     expect(
       within(header).queryByRole("button", { name: "Open in VS Code" }),
     ).toBeNull();
+
+    cleanup();
+
+    const checkAvailable = vi.fn().mockResolvedValue(true);
+    const { rerender } = render(ProjectHeader, {
+      project: sampleProject,
+      info: makeInfo(),
+      checkVscodeAvailable: checkAvailable,
+    });
+
+    const nextHeader = screen.getByRole("banner");
+    await within(nextHeader).findByRole("button", { name: "Open in VS Code" });
 
     await rerender({
       project: { ...sampleProject, path: "" },
       info: buildProjectPageInfo({ ...sampleProject, path: "" }, null),
-      vscodeAvailable: true,
+      checkVscodeAvailable: checkAvailable,
     });
     expect(
-      within(header).queryByRole("button", { name: "Open in VS Code" }),
+      within(nextHeader).queryByRole("button", { name: "Open in VS Code" }),
     ).toBeNull();
   });
 
-  it("displays an error alert when vscodeError is provided", () => {
+  it("displays an error alert when launching VS Code fails", async () => {
+    const openInVscode = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error("Folder does not exist: /Users/dev/Projects/klingkrunk"),
+      );
+
     render(ProjectHeader, {
       project: sampleProject,
       info: makeInfo(),
-      vscodeAvailable: true,
-      vscodeError: "Folder does not exist: /Users/dev/Projects/klingkrunk",
+      checkVscodeAvailable: vi.fn().mockResolvedValue(true),
+      openInVscode,
     });
 
-    const errorAlert = screen.getByTestId("project-vscode-error");
-    expect(errorAlert.textContent).toContain(
-      "Folder does not exist: /Users/dev/Projects/klingkrunk",
-    );
+    const vscodeButton = await screen.findByRole("button", {
+      name: "Open in VS Code",
+    });
+    await fireEvent.click(vscodeButton);
+
+    await waitFor(() => {
+      const errorAlert = screen.getByTestId("project-vscode-error");
+      expect(errorAlert.textContent).toContain(
+        "Folder does not exist: /Users/dev/Projects/klingkrunk",
+      );
+    });
   });
 
   it("renders GitHub icon button to the right of the project title when githubRepo is provided and invokes callback on click", async () => {

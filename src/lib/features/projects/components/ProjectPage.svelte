@@ -310,9 +310,6 @@
   let detectedAgents = $state<DetectedCodingAgent[]>([]);
   let agentModels = $state<DynamicModelsByAgent>({});
   let savingNewSpec = $state(false);
-  let vscodeAvailable = $state(false);
-  let openingInVscode = $state(false);
-  let vscodeError = $state("");
   let githubRepo = $state<[string, string] | null>(null);
   let openingGithubRepo = $state(false);
   let githubRepoError = $state("");
@@ -320,21 +317,6 @@
   let orchestratorError = $state("");
 
   onMount(() => {
-    if (typeof checkVscodeAvailable === "function") {
-      void (async () => {
-        try {
-          const available = await checkVscodeAvailable();
-          if (!disposed) {
-            vscodeAvailable = Boolean(available);
-          }
-        } catch {
-          if (!disposed) {
-            vscodeAvailable = false;
-          }
-        }
-      })();
-    }
-
     void loadCodingAgentsAndModels({
       detectCodingAgents,
       listCodingAgentModels,
@@ -441,16 +423,6 @@
     setError: (msg) => {
       gitActionError = msg;
     },
-  });
-  const vscodeAction = createGuardedAction({
-    ...projectActionBase,
-    setBusy: (val) => {
-      openingInVscode = val;
-    },
-    setError: (msg) => {
-      vscodeError = msg;
-    },
-    fallbackError: "Failed to open project in VS Code.",
   });
   const githubRepoAction = createGuardedAction({
     ...projectActionBase,
@@ -610,7 +582,6 @@
       slackConnectorAction.reset();
       deleteAction.reset();
       gitAction.reset();
-      vscodeAction.reset();
       githubRepoAction.reset();
       archivedReqSeq += 1;
       workflowsReqSeq += 1;
@@ -738,14 +709,6 @@
         pullingBranch = val;
       },
     });
-  }
-
-  async function handleOpenInVscode(targetPath: string): Promise<void> {
-    const trimmedPath = typeof targetPath === "string" ? targetPath.trim() : "";
-    if (!trimmedPath || openingInVscode || typeof openInVscode !== "function") {
-      return;
-    }
-    await vscodeAction.run(async () => openInVscode(trimmedPath));
   }
 
   async function handleOpenGithubRepo(
@@ -885,18 +848,14 @@
     {gitActionError}
     {deletingProject}
     {deleteError}
-    {vscodeAvailable}
-    {openingInVscode}
-    {vscodeError}
+    {checkVscodeAvailable}
+    {openInVscode}
     {githubRepo}
     {openingGithubRepo}
     {githubRepoError}
     {onBack}
     {onOpenWorkflows}
     {onOpenFolder}
-    onOpenInVscode={typeof openInVscode === "function"
-      ? handleOpenInVscode
-      : undefined}
     onOpenGithubRepo={typeof openExternal === "function"
       ? handleOpenGithubRepo
       : undefined}

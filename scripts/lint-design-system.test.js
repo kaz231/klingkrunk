@@ -37,13 +37,15 @@ describe("lint-design-system helpers", () => {
   });
 });
 
-describe("design system ESLint rules", { timeout: 15_000 }, () => {
+describe("design system ESLint rules", { timeout: 30_000 }, () => {
   beforeAll(async () => {
     // Warm up ESLint and eslint-plugin-better-tailwindcss's Tailwind v4 workers
-    // (multiple classes ensure ordering/conflict workers initialize too)
-    // so cold-start compilation on slower CI runners does not time out a test.
-    await lintText('<div class="flex items-center"></div>');
-  }, 30_000);
+    // (including custom @theme tokens) so cold-start compilation on slower or
+    // CPU-contended CI runners does not time out a test.
+    await lintText(
+      '<button type="button" class="inline-flex items-center rounded-ui-md border border-border-default bg-surface-elevated text-text-primary">Warmup</button>',
+    );
+  }, 45_000);
   it("allows valid design token classes with zero errors or warnings", async () => {
     const messages = await lintText(`
       <button
