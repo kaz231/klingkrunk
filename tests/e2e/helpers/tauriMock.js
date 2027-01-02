@@ -2937,24 +2937,36 @@ function tauriMockInitScript(initialSeed) {
       return null;
     },
 
-    // --- G. Notifications (5) ---
-    get_pr_ready_notifications_enabled: () =>
-      Boolean(state.notifications.prReady),
-    set_pr_ready_notifications_enabled: (args) => {
-      state.notifications.prReady = Boolean(args?.enabled);
-      return null;
+    // --- G. Notifications (3) ---
+    get_notification_enabled: (args) => {
+      const notification = String(args?.notification ?? "");
+      switch (notification) {
+        case "pr_ready":
+          return Boolean(state.notifications.prReady);
+        case "pr_merged":
+          return Boolean(state.notifications.prMerged);
+        case "approval":
+          return Boolean(state.notifications.approval);
+        default:
+          throw new Error(`Unknown desktop notification: ${notification}`);
+      }
     },
-    get_pr_merged_notifications_enabled: () =>
-      Boolean(state.notifications.prMerged),
-    set_pr_merged_notifications_enabled: (args) => {
-      state.notifications.prMerged = Boolean(args?.enabled);
-      return null;
-    },
-    get_approval_notifications_enabled: () =>
-      Boolean(state.notifications.approval),
-    set_approval_notifications_enabled: (args) => {
-      state.notifications.approval = Boolean(args?.enabled);
-      return null;
+    set_notification_enabled: (args) => {
+      const notification = String(args?.notification ?? "");
+      const enabled = Boolean(args?.enabled);
+      switch (notification) {
+        case "pr_ready":
+          state.notifications.prReady = enabled;
+          return null;
+        case "pr_merged":
+          state.notifications.prMerged = enabled;
+          return null;
+        case "approval":
+          state.notifications.approval = enabled;
+          return null;
+        default:
+          throw new Error(`Unknown desktop notification: ${notification}`);
+      }
     },
     send_test_notification: () => null,
 

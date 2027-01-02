@@ -168,8 +168,11 @@ impl ApprovalEventSink for TauriApprovalEventSink {
                 };
                 match db.lock("approval_notification_context") {
                     Ok(conn) => {
-                        let enabled =
-                            settings::is_approval_notifications_enabled(&conn).unwrap_or(true);
+                        let enabled = settings::is_notification_enabled(
+                            &conn,
+                            settings::DesktopNotification::Approval,
+                        )
+                        .unwrap_or(true);
                         let task = if enabled {
                             tasks::get_task(&conn, task_id).ok().flatten()
                         } else {

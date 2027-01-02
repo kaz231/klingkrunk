@@ -13,13 +13,10 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import {
-  getApprovalNotificationsEnabled,
-  getPrMergedNotificationsEnabled,
-  getPrReadyNotificationsEnabled,
+  DESKTOP_NOTIFICATION,
+  getNotificationEnabled,
   sendTestNotification,
-  setApprovalNotificationsEnabled,
-  setPrMergedNotificationsEnabled,
-  setPrReadyNotificationsEnabled,
+  setNotificationEnabled,
 } from "./notifications.js";
 
 describe("desktop/notifications.ts", () => {
@@ -31,51 +28,57 @@ describe("desktop/notifications.ts", () => {
     vi.restoreAllMocks();
   });
 
-  it("maps native notification preference and test commands accurately", async () => {
+  it("maps notification-agnostic preference and test commands accurately", async () => {
     invokeMock.mockResolvedValueOnce(true);
-    await expect(getPrReadyNotificationsEnabled()).resolves.toBe(true);
-    expect(invokeMock).toHaveBeenCalledWith(
-      "get_pr_ready_notifications_enabled",
-    );
+    await expect(
+      getNotificationEnabled(DESKTOP_NOTIFICATION.PR_READY),
+    ).resolves.toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith("get_notification_enabled", {
+      notification: "pr_ready",
+    });
 
     invokeMock.mockResolvedValueOnce(undefined);
     await expect(
-      setPrReadyNotificationsEnabled(false),
+      setNotificationEnabled(DESKTOP_NOTIFICATION.PR_READY, false),
     ).resolves.toBeUndefined();
-    expect(invokeMock).toHaveBeenCalledWith(
-      "set_pr_ready_notifications_enabled",
-      { enabled: false },
-    );
+    expect(invokeMock).toHaveBeenCalledWith("set_notification_enabled", {
+      notification: "pr_ready",
+      enabled: false,
+    });
 
     invokeMock.mockResolvedValueOnce(false);
-    await expect(getPrMergedNotificationsEnabled()).resolves.toBe(false);
-    expect(invokeMock).toHaveBeenCalledWith(
-      "get_pr_merged_notifications_enabled",
-    );
+    await expect(
+      getNotificationEnabled(DESKTOP_NOTIFICATION.PR_MERGED),
+    ).resolves.toBe(false);
+    expect(invokeMock).toHaveBeenCalledWith("get_notification_enabled", {
+      notification: "pr_merged",
+    });
 
     invokeMock.mockResolvedValueOnce(undefined);
     await expect(
-      setPrMergedNotificationsEnabled(true),
+      setNotificationEnabled(DESKTOP_NOTIFICATION.PR_MERGED, true),
     ).resolves.toBeUndefined();
-    expect(invokeMock).toHaveBeenCalledWith(
-      "set_pr_merged_notifications_enabled",
-      { enabled: true },
-    );
+    expect(invokeMock).toHaveBeenCalledWith("set_notification_enabled", {
+      notification: "pr_merged",
+      enabled: true,
+    });
 
     invokeMock.mockResolvedValueOnce(true);
-    await expect(getApprovalNotificationsEnabled()).resolves.toBe(true);
-    expect(invokeMock).toHaveBeenCalledWith(
-      "get_approval_notifications_enabled",
-    );
+    await expect(
+      getNotificationEnabled(DESKTOP_NOTIFICATION.APPROVAL),
+    ).resolves.toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith("get_notification_enabled", {
+      notification: "approval",
+    });
 
     invokeMock.mockResolvedValueOnce(undefined);
     await expect(
-      setApprovalNotificationsEnabled(false),
+      setNotificationEnabled(DESKTOP_NOTIFICATION.APPROVAL, false),
     ).resolves.toBeUndefined();
-    expect(invokeMock).toHaveBeenCalledWith(
-      "set_approval_notifications_enabled",
-      { enabled: false },
-    );
+    expect(invokeMock).toHaveBeenCalledWith("set_notification_enabled", {
+      notification: "approval",
+      enabled: false,
+    });
 
     invokeMock.mockResolvedValueOnce(undefined);
     await expect(sendTestNotification()).resolves.toBeUndefined();

@@ -10,13 +10,11 @@
     Switch,
   } from "$lib/ui";
   import {
-    getApprovalNotificationsEnabled,
-    getPrMergedNotificationsEnabled,
-    getPrReadyNotificationsEnabled,
+    DESKTOP_NOTIFICATION,
+    type DesktopNotification,
+    getNotificationEnabled,
     sendTestNotification as sendTestNotificationApi,
-    setApprovalNotificationsEnabled,
-    setPrMergedNotificationsEnabled,
-    setPrReadyNotificationsEnabled,
+    setNotificationEnabled,
   } from "$lib/desktop/notifications.js";
 
   interface Props {
@@ -25,9 +23,11 @@
 
   let { open = false }: Props = $props();
 
-  let prReadyNotificationsEnabled = $state(true);
-  let prMergedNotificationsEnabled = $state(true);
-  let approvalNotificationsEnabled = $state(true);
+  let enabledByNotification = $state<Record<DesktopNotification, boolean>>({
+    [DESKTOP_NOTIFICATION.APPROVAL]: true,
+    [DESKTOP_NOTIFICATION.PR_READY]: true,
+    [DESKTOP_NOTIFICATION.PR_MERGED]: true,
+  });
   let notificationsLoading = $state(false);
   let notificationsSaving = $state(false);
   let notificationsError = $state("");
@@ -45,15 +45,16 @@
     notificationsLoading = true;
     notificationsError = "";
     try {
-      const [readyEnabled, mergedEnabled, approvalEnabled] = await Promise.all([
-        getPrReadyNotificationsEnabled(),
-        getPrMergedNotificationsEnabled(),
-        getApprovalNotificationsEnabled(),
-      ]);
+      const notifications = Object.values(DESKTOP_NOTIFICATION);
+      const values = await Promise.all(
+        notifications.map((notification) =>
+          getNotificationEnabled(notification),
+        ),
+      );
       if (disposed || !isOpen || seq !== loadSeq) return;
-      prReadyNotificationsEnabled = readyEnabled;
-      prMergedNotificationsEnabled = mergedEnabled;
-      approvalNotificationsEnabled = approvalEnabled;
+      enabledByNotification = Object.fromEntries(
+        notifications.map((notification, idx) => [notification, values[idx]]),
+      ) as Record<DesktopNotification, boolean>;
     } catch (err) {
       if (!disposed && seq === loadSeq) {
         notificationsError = String(err);
@@ -71,18 +72,16 @@
   });
 
   async function toggleNotificationSetting(
-    current: boolean,
-    persist: (next: boolean) => Promise<void>,
-    apply: (next: boolean) => void,
+    notification: DesktopNotification,
   ): Promise<void> {
     if (notificationsSaving) return;
-    const next = !current;
+    const next = !enabledByNotification[notification];
     notificationsSaving = true;
     notificationsError = "";
     try {
-      await persist(next);
+      await setNotificationEnabled(notification, next);
       if (!disposed) {
-        apply(next);
+        enabledByNotification[notification] = next;
       }
     } catch (err) {
       if (!disposed) {
@@ -123,17 +122,10 @@
         </p>
       </div>
       <Switch
-        checked={approvalNotificationsEnabled}
+        checked={enabledByNotification[DESKTOP_NOTIFICATION.APPROVAL]}
         disabled={notificationsLoading || notificationsSaving}
         ariaLabel="Toggle AI agent approval notifications"
-        onclick={() =>
-          toggleNotificationSetting(
-            approvalNotificationsEnabled,
-            setApprovalNotificationsEnabled,
-            (next) => {
-              approvalNotificationsEnabled = next;
-            },
-          )}
+        onclick={() => toggleNotificationSetting(DESKTOP_NOTIFICATION.APPROVAL)}
       />
     </div>
   </div>
@@ -156,17 +148,10 @@
         </p>
       </div>
       <Switch
-        checked={prReadyNotificationsEnabled}
+        checked={enabledByNotification[DESKTOP_NOTIFICATION.PR_READY]}
         disabled={notificationsLoading || notificationsSaving}
         ariaLabel="Toggle PR ready-to-merge notifications"
-        onclick={() =>
-          toggleNotificationSetting(
-            prReadyNotificationsEnabled,
-            setPrReadyNotificationsEnabled,
-            (next) => {
-              prReadyNotificationsEnabled = next;
-            },
-          )}
+        onclick={() => toggleNotificationSetting(DESKTOP_NOTIFICATION.PR_READY)}
       />
     </div>
     {#if notificationsError}
@@ -196,17 +181,11 @@
         </p>
       </div>
       <Switch
-        checked={prMergedNotificationsEnabled}
+        checked={enabledByNotification[DESKTOP_NOTIFICATION.PR_MERGED]}
         disabled={notificationsLoading || notificationsSaving}
         ariaLabel="Toggle PR merged notifications"
         onclick={() =>
-          toggleNotificationSetting(
-            prMergedNotificationsEnabled,
-            setPrMergedNotificationsEnabled,
-            (next) => {
-              prMergedNotificationsEnabled = next;
-            },
-          )}
+          toggleNotificationSetting(DESKTOP_NOTIFICATION.PR_MERGED)}
       />
     </div>
   </div>

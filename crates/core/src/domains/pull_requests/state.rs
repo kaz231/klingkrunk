@@ -13,9 +13,7 @@ use crate::domains::connectors::mcp::{
     HttpFallbackTransport, HttpRequestLogSnapshot, HttpResponseData, log_http_exchange,
     send_built_reqwest,
 };
-use crate::domains::settings::{
-    is_pr_merged_notifications_enabled, is_pr_ready_notifications_enabled,
-};
+use crate::domains::settings::{DesktopNotification, is_notification_enabled};
 use crate::domains::tasks::{Task, TaskStep, get_task, list_task_steps};
 use crate::domains::workflows::{
     PrActionFailureStepConfig, PrConflictStepConfig, PrMergedStepConfig,
@@ -211,11 +209,12 @@ pub fn get_notification_context_with_conn(
     task_id: i64,
     for_merged: bool,
 ) -> Option<(bool, Option<String>)> {
-    let enabled = if for_merged {
-        is_pr_merged_notifications_enabled(conn).unwrap_or(true)
+    let notification = if for_merged {
+        DesktopNotification::PrMerged
     } else {
-        is_pr_ready_notifications_enabled(conn).unwrap_or(true)
+        DesktopNotification::PrReady
     };
+    let enabled = is_notification_enabled(conn, notification).unwrap_or(true);
     let summary = get_task(conn, task_id)
         .ok()
         .flatten()

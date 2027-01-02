@@ -23,12 +23,8 @@ const apiMocks = vi.hoisted(() => ({
   disconnectGithubAccount: vi.fn(),
   connectSlackMcp: vi.fn(),
   disconnectSlackAccount: vi.fn(),
-  getPrReadyNotificationsEnabled: vi.fn(),
-  setPrReadyNotificationsEnabled: vi.fn(),
-  getPrMergedNotificationsEnabled: vi.fn(),
-  setPrMergedNotificationsEnabled: vi.fn(),
-  getApprovalNotificationsEnabled: vi.fn(),
-  setApprovalNotificationsEnabled: vi.fn(),
+  getNotificationEnabled: vi.fn(),
+  setNotificationEnabled: vi.fn(),
   sendTestNotification: vi.fn(),
   getPreventSystemSleepEnabled: vi.fn(),
   setPreventSystemSleepEnabled: vi.fn(),
@@ -56,12 +52,13 @@ vi.mock("$lib/features/connectors", async (importOriginal) => {
 });
 
 vi.mock("$lib/desktop/notifications.js", () => ({
-  getPrReadyNotificationsEnabled: apiMocks.getPrReadyNotificationsEnabled,
-  setPrReadyNotificationsEnabled: apiMocks.setPrReadyNotificationsEnabled,
-  getPrMergedNotificationsEnabled: apiMocks.getPrMergedNotificationsEnabled,
-  setPrMergedNotificationsEnabled: apiMocks.setPrMergedNotificationsEnabled,
-  getApprovalNotificationsEnabled: apiMocks.getApprovalNotificationsEnabled,
-  setApprovalNotificationsEnabled: apiMocks.setApprovalNotificationsEnabled,
+  DESKTOP_NOTIFICATION: {
+    PR_READY: "pr_ready",
+    PR_MERGED: "pr_merged",
+    APPROVAL: "approval",
+  },
+  getNotificationEnabled: apiMocks.getNotificationEnabled,
+  setNotificationEnabled: apiMocks.setNotificationEnabled,
   sendTestNotification: apiMocks.sendTestNotification,
 }));
 
@@ -111,12 +108,11 @@ beforeAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  apiMocks.getPrReadyNotificationsEnabled.mockResolvedValue(true);
-  apiMocks.getPrMergedNotificationsEnabled.mockResolvedValue(false);
-  apiMocks.getApprovalNotificationsEnabled.mockResolvedValue(true);
-  apiMocks.setPrReadyNotificationsEnabled.mockResolvedValue(undefined);
-  apiMocks.setPrMergedNotificationsEnabled.mockResolvedValue(undefined);
-  apiMocks.setApprovalNotificationsEnabled.mockResolvedValue(undefined);
+  apiMocks.getNotificationEnabled.mockImplementation(async (notification) => {
+    if (notification === "pr_merged") return false;
+    return true;
+  });
+  apiMocks.setNotificationEnabled.mockResolvedValue(undefined);
   apiMocks.sendTestNotification.mockResolvedValue(undefined);
   apiMocks.getPreventSystemSleepEnabled.mockResolvedValue(false);
   apiMocks.getPreventDisplaySleepEnabled.mockResolvedValue(false);
@@ -396,19 +392,26 @@ describe("SettingsDialog", () => {
 
     await fireEvent.click(approvalSwitch);
     await flushUi();
-    expect(apiMocks.setApprovalNotificationsEnabled).toHaveBeenCalledWith(
+    expect(apiMocks.setNotificationEnabled).toHaveBeenCalledWith(
+      "approval",
       false,
     );
     expect(approvalSwitch.getAttribute("aria-checked")).toBe("false");
 
     await fireEvent.click(readySwitch);
     await flushUi();
-    expect(apiMocks.setPrReadyNotificationsEnabled).toHaveBeenCalledWith(false);
+    expect(apiMocks.setNotificationEnabled).toHaveBeenCalledWith(
+      "pr_ready",
+      false,
+    );
     expect(readySwitch.getAttribute("aria-checked")).toBe("false");
 
     await fireEvent.click(mergedSwitch);
     await flushUi();
-    expect(apiMocks.setPrMergedNotificationsEnabled).toHaveBeenCalledWith(true);
+    expect(apiMocks.setNotificationEnabled).toHaveBeenCalledWith(
+      "pr_merged",
+      true,
+    );
     expect(mergedSwitch.getAttribute("aria-checked")).toBe("true");
 
     await fireEvent.click(

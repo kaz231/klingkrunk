@@ -3,61 +3,41 @@ use klingkrunk_core::db::DbState;
 use klingkrunk_core::domains::settings;
 use tauri::State;
 
-/// Returns whether PR-ready desktop notifications are enabled.
-#[tauri::command]
-pub fn get_pr_ready_notifications_enabled(state: State<'_, DbState>) -> Result<bool, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("get_pr_ready_notifications_enabled");
-    let conn = state.lock("get_pr_ready_notifications_enabled")?;
-    settings::is_pr_ready_notifications_enabled(&conn).map_err(|e| e.to_string())
+fn get_notification_enabled_in_db(db: &DbState, notification: &str) -> Result<bool, String> {
+    let kind = settings::DesktopNotification::parse(notification)?;
+    let conn = db.lock("get_notification_enabled")?;
+    settings::is_notification_enabled(&conn, kind).map_err(|e| e.to_string())
 }
 
-/// Enables or disables PR-ready desktop notifications.
+fn set_notification_enabled_in_db(
+    db: &DbState,
+    notification: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let kind = settings::DesktopNotification::parse(notification)?;
+    let conn = db.lock("set_notification_enabled")?;
+    settings::set_notification_enabled(&conn, kind, enabled).map_err(|e| e.to_string())
+}
+
+/// Returns whether the given desktop notification is enabled.
 #[tauri::command]
-pub fn set_pr_ready_notifications_enabled(
+pub fn get_notification_enabled(
+    notification: String,
+    state: State<'_, DbState>,
+) -> Result<bool, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_notification_enabled");
+    get_notification_enabled_in_db(&state, &notification)
+}
+
+/// Enables or disables the given desktop notification.
+#[tauri::command]
+pub fn set_notification_enabled(
+    notification: String,
     enabled: bool,
     state: State<'_, DbState>,
 ) -> Result<(), String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("set_pr_ready_notifications_enabled");
-    let conn = state.lock("set_pr_ready_notifications_enabled")?;
-    settings::set_pr_ready_notifications_enabled(&conn, enabled).map_err(|e| e.to_string())
-}
-
-/// Returns whether PR-merged desktop notifications are enabled.
-#[tauri::command]
-pub fn get_pr_merged_notifications_enabled(state: State<'_, DbState>) -> Result<bool, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("get_pr_merged_notifications_enabled");
-    let conn = state.lock("get_pr_merged_notifications_enabled")?;
-    settings::is_pr_merged_notifications_enabled(&conn).map_err(|e| e.to_string())
-}
-
-/// Enables or disables PR-merged desktop notifications.
-#[tauri::command]
-pub fn set_pr_merged_notifications_enabled(
-    enabled: bool,
-    state: State<'_, DbState>,
-) -> Result<(), String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("set_pr_merged_notifications_enabled");
-    let conn = state.lock("set_pr_merged_notifications_enabled")?;
-    settings::set_pr_merged_notifications_enabled(&conn, enabled).map_err(|e| e.to_string())
-}
-
-/// Returns whether AI agent approval desktop notifications are enabled.
-#[tauri::command]
-pub fn get_approval_notifications_enabled(state: State<'_, DbState>) -> Result<bool, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("get_approval_notifications_enabled");
-    let conn = state.lock("get_approval_notifications_enabled")?;
-    settings::is_approval_notifications_enabled(&conn).map_err(|e| e.to_string())
-}
-
-/// Enables or disables AI agent approval desktop notifications.
-#[tauri::command]
-pub fn set_approval_notifications_enabled(
-    enabled: bool,
-    state: State<'_, DbState>,
-) -> Result<(), String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("set_approval_notifications_enabled");
-    let conn = state.lock("set_approval_notifications_enabled")?;
-    settings::set_approval_notifications_enabled(&conn, enabled).map_err(|e| e.to_string())
+    let _ipc_guard = crate::diagnostics::ipc_guard("set_notification_enabled");
+    set_notification_enabled_in_db(&state, &notification, enabled)
 }
 
 /// Dispatches a test desktop notification via the active OS notification adapter.
@@ -115,4 +95,35 @@ pub fn set_prevent_display_sleep_enabled(
     }
     sleep_inhibitor.set_prevent_display_sleep(enabled);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use klingkrunk_core::db::init_schema;
+    use rusqlite::Connection;
+
+    #[test]
+    fn notification_commands_validate_existence_and_roundtrip() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let db = DbState::new(conn);
+
+        for name in ["pr_ready", "pr_merged", "approval"] {
+            assert!(get_notification_enabled_in_db(&db, name).unwrap());
+            set_notification_enabled_in_db(&db, name, false).unwrap();
+            assert!(!get_notification_enabled_in_db(&db, name).unwrap());
+            set_notification_enabled_in_db(&db, name, true).unwrap();
+            assert!(get_notification_enabled_in_db(&db, name).unwrap());
+        }
+
+        assert_eq!(
+            get_notification_enabled_in_db(&db, "unknown"),
+            Err("Unknown desktop notification: unknown".to_string())
+        );
+        assert_eq!(
+            set_notification_enabled_in_db(&db, "unknown", false),
+            Err("Unknown desktop notification: unknown".to_string())
+        );
+    }
 }

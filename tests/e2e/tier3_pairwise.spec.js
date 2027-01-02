@@ -924,9 +924,10 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     );
     await readySwitch.click();
     await expect(readySwitch).toHaveAttribute("aria-checked", "false");
-    expect(
-      (await app.getCalls("set_pr_ready_notifications_enabled"))[0].args,
-    ).toEqual({ enabled: false });
+    expect((await app.getCalls("set_notification_enabled"))[0].args).toEqual({
+      notification: "pr_ready",
+      enabled: false,
+    });
     await settings.close();
 
     // Standalone GitHub Issues unlocked -> search #42
