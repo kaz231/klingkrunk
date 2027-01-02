@@ -5,6 +5,7 @@ pub const PR_MERGED_NOTIFICATIONS_SETTING_KEY: &str = "pr_merged_notifications_e
 pub const APPROVAL_NOTIFICATIONS_SETTING_KEY: &str = "approval_notifications_enabled";
 pub const PREVENT_SYSTEM_SLEEP_SETTING_KEY: &str = "prevent_system_sleep_during_workflows";
 pub const PREVENT_DISPLAY_SLEEP_SETTING_KEY: &str = "prevent_display_sleep_during_workflows";
+pub const DEBUG_LOGS_SETTING_KEY: &str = "debug_logs_enabled";
 
 pub fn get_app_setting(conn: &Connection, key: &str) -> Result<Option<String>, rusqlite::Error> {
     conn.query_row(
@@ -131,6 +132,14 @@ pub fn set_prevent_display_sleep_enabled(
     enabled: bool,
 ) -> Result<(), rusqlite::Error> {
     set_bool_app_setting_enabled(conn, PREVENT_DISPLAY_SLEEP_SETTING_KEY, enabled)
+}
+
+pub fn is_debug_logs_enabled(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    is_bool_app_setting_enabled(conn, DEBUG_LOGS_SETTING_KEY, false)
+}
+
+pub fn set_debug_logs_enabled(conn: &Connection, enabled: bool) -> Result<(), rusqlite::Error> {
+    set_bool_app_setting_enabled(conn, DEBUG_LOGS_SETTING_KEY, enabled)
 }
 
 #[cfg(test)]
@@ -261,5 +270,40 @@ mod tests {
         assert!(is_prevent_system_sleep_enabled(&conn).unwrap());
         set_app_setting(&conn, PREVENT_SYSTEM_SLEEP_SETTING_KEY, "0").unwrap();
         assert!(!is_prevent_system_sleep_enabled(&conn).unwrap());
+    }
+
+    #[test]
+    fn debug_logs_setting_defaults_to_false_and_persists() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        assert!(!is_debug_logs_enabled(&conn).unwrap());
+        assert_eq!(
+            get_app_setting(&conn, DEBUG_LOGS_SETTING_KEY).unwrap(),
+            None
+        );
+
+        set_debug_logs_enabled(&conn, true).unwrap();
+        assert!(is_debug_logs_enabled(&conn).unwrap());
+        assert_eq!(
+            get_app_setting(&conn, DEBUG_LOGS_SETTING_KEY)
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
+
+        set_debug_logs_enabled(&conn, false).unwrap();
+        assert!(!is_debug_logs_enabled(&conn).unwrap());
+        assert_eq!(
+            get_app_setting(&conn, DEBUG_LOGS_SETTING_KEY)
+                .unwrap()
+                .as_deref(),
+            Some("false")
+        );
+
+        set_app_setting(&conn, DEBUG_LOGS_SETTING_KEY, "1").unwrap();
+        assert!(is_debug_logs_enabled(&conn).unwrap());
+        set_app_setting(&conn, DEBUG_LOGS_SETTING_KEY, "0").unwrap();
+        assert!(!is_debug_logs_enabled(&conn).unwrap());
     }
 }

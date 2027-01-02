@@ -99,6 +99,8 @@ pub fn run() {
             orchestrators::reconcile_interrupted_orchestrators(&mut conn)
                 .map_err(std::io::Error::other)?;
             let saved_window_state = window_state::load_window_state(&conn);
+            let debug_logs_enabled = settings::is_debug_logs_enabled(&conn).unwrap_or(false);
+            klingkrunk_core::logging::set_debug_logs_enabled(debug_logs_enabled);
             let initial_sleep_settings = os::SleepSettings {
                 prevent_system_sleep: settings::is_prevent_system_sleep_enabled(&conn)
                     .unwrap_or(false),
@@ -305,6 +307,8 @@ pub fn run() {
             commands::settings::set_prevent_system_sleep_enabled,
             commands::settings::get_prevent_display_sleep_enabled,
             commands::settings::set_prevent_display_sleep_enabled,
+            commands::settings::get_debug_logs_enabled,
+            commands::settings::set_debug_logs_enabled,
             commands::logging::write_frontend_log
         ])
         .build(tauri::generate_context!())

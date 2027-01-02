@@ -35,6 +35,13 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     );
     await expect(settings.osHeading).toBeVisible();
 
+    await settings.openTab("Logs");
+    await expect(settings.tabButton("Logs")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(settings.logsHeading).toBeVisible();
+
     await settings.openTab("About");
     await expect(settings.tabButton("About")).toHaveAttribute(
       "aria-current",
@@ -278,6 +285,40 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     await settings.openTab("OS");
     await expect(systemSwitch).toHaveAttribute("aria-checked", "true");
     await expect(displaySwitch).toHaveAttribute("aria-checked", "true");
+  });
+
+  test("T1.10 Logs tab defaults off, toggles debug logs, and persists", async ({
+    app,
+  }) => {
+    await app.boot(createEmptySeed());
+
+    await app.sidebar.openSettings();
+    const settings = app.settingsDialog;
+    await settings.openTab("Logs");
+    await expect(settings.logsHeading).toBeVisible();
+
+    const debugSwitch = settings.logsSwitch();
+    await expect(debugSwitch).toHaveAttribute("aria-checked", "false");
+
+    await debugSwitch.click();
+    await expect(debugSwitch).toHaveAttribute("aria-checked", "true");
+    expect((await app.getCalls("set_debug_logs_enabled"))[0].args).toEqual({
+      enabled: true,
+    });
+
+    // Close and reopen Settings -> Logs tab preserves persisted state
+    await settings.close();
+    await expect(settings.root).toBeHidden();
+
+    await app.sidebar.openSettings();
+    await settings.openTab("Logs");
+    await expect(debugSwitch).toHaveAttribute("aria-checked", "true");
+
+    await debugSwitch.click();
+    await expect(debugSwitch).toHaveAttribute("aria-checked", "false");
+    expect((await app.getCalls("set_debug_logs_enabled"))[1].args).toEqual({
+      enabled: false,
+    });
   });
 
   test("T1.8 About tab displays the app version", async ({ app }) => {
@@ -775,5 +816,36 @@ test.describe("Tier 2 — F9 Settings Dialog Boundary & Error Cases", () => {
     await expect(settings.aboutUpdateError).toContainText(
       "Update server unreachable",
     );
+  });
+
+  test("T2.11 Logs settings IPC failure shows inline alert and preserves switch state", async ({
+    app,
+  }) => {
+    await app.boot(
+      createEmptySeed({
+        logSettings: { debugLogsEnabled: false },
+      }),
+      {
+        beforeGoto: async () => {
+          await app.failCommand(
+            "set_debug_logs_enabled",
+            "Failed to persist debug logs setting",
+          );
+        },
+      },
+    );
+
+    await app.sidebar.openSettings();
+    const settings = app.settingsDialog;
+    await settings.openTab("Logs");
+
+    const debugSwitch = settings.logsSwitch();
+    await expect(debugSwitch).toHaveAttribute("aria-checked", "false");
+
+    await debugSwitch.click();
+    await expect(settings.root.getByRole("alert")).toContainText(
+      "Failed to persist debug logs setting",
+    );
+    await expect(debugSwitch).toHaveAttribute("aria-checked", "false");
   });
 });

@@ -3,6 +3,7 @@ export type { SettingsSection } from "./types.js";
 export { default as AboutSettingsTab } from "./components/AboutSettingsTab.svelte";
 export { default as SettingsDialog } from "./components/SettingsDialog.svelte";
 export { default as ConnectorsSettingsTab } from "./components/ConnectorsSettingsTab.svelte";
+export { default as LogsSettingsTab } from "./components/LogsSettingsTab.svelte";
 export { default as NotificationsSettingsTab } from "./components/NotificationsSettingsTab.svelte";
 export { default as OsSettingsTab } from "./components/OsSettingsTab.svelte";
 export { default as AtlassianConnectorCard } from "./components/AtlassianConnectorCard.svelte";

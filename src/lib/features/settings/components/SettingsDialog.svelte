@@ -14,6 +14,7 @@
   } from "$lib/ui";
   import AboutSettingsTab from "./AboutSettingsTab.svelte";
   import ConnectorsSettingsTab from "./ConnectorsSettingsTab.svelte";
+  import LogsSettingsTab from "./LogsSettingsTab.svelte";
   import NotificationsSettingsTab from "./NotificationsSettingsTab.svelte";
   import OsSettingsTab from "./OsSettingsTab.svelte";
   import { SETTINGS_SECTION, type SettingsSection } from "../types.js";
@@ -22,6 +23,7 @@
     { id: SETTINGS_SECTION.CONNECTORS, label: "Connectors" },
     { id: SETTINGS_SECTION.NOTIFICATIONS, label: "Notifications" },
     { id: SETTINGS_SECTION.OS, label: "OS" },
+    { id: SETTINGS_SECTION.LOGS, label: "Logs" },
     { id: SETTINGS_SECTION.ABOUT, label: "About" },
   ];
 
@@ -111,6 +113,13 @@
                   <rect x="2" y="3" width="20" height="14" rx="2" />
                   <path d="M8 21h8" />
                   <path d="M12 17v4" />
+                {:else if section.id === SETTINGS_SECTION.LOGS}
+                  <path
+                    d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"
+                  />
+                  <path d="M14 2v6h6" />
+                  <path d="M8 13h8" />
+                  <path d="M8 17h5" />
                 {:else if section.id === SETTINGS_SECTION.ABOUT}
                   <circle cx="12" cy="12" r="10" />
                   <path d="M12 16v-4" />
@@ -161,6 +170,8 @@
             <NotificationsSettingsTab {open} />
           {:else if activeSection === SETTINGS_SECTION.OS}
             <OsSettingsTab {open} />
+          {:else if activeSection === SETTINGS_SECTION.LOGS}
+            <LogsSettingsTab {open} />
           {:else if activeSection === SETTINGS_SECTION.ABOUT}
             <AboutSettingsTab {open} {updater} />
           {/if}

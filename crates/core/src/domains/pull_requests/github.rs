@@ -2669,26 +2669,30 @@ mod tests {
             .build()
             .unwrap();
 
-        let (_, logs) = rt.block_on(crate::logging::capture_logs_async(async {
-            let meta = fetch_pull_request_metadata_with_endpoints_and_sink(
-                &http,
-                &conn_mutex,
-                project.id,
-                "acme",
-                "web",
-                12,
-                &endpoints,
-                None,
-            )
-            .await
-            .unwrap();
-            assert_eq!(meta.title, "feat: bounded logs");
-
-            let diff = fetch_pr_diff_via_rest(&http, secret_token, "acme", "web", 12, &endpoints)
+        let (_, logs) = rt.block_on(crate::logging::with_scoped_debug_logs_async(
+            true,
+            crate::logging::capture_logs_async(async {
+                let meta = fetch_pull_request_metadata_with_endpoints_and_sink(
+                    &http,
+                    &conn_mutex,
+                    project.id,
+                    "acme",
+                    "web",
+                    12,
+                    &endpoints,
+                    None,
+                )
                 .await
                 .unwrap();
-            assert!(diff.len() > 5_000);
-        }));
+                assert_eq!(meta.title, "feat: bounded logs");
+
+                let diff =
+                    fetch_pr_diff_via_rest(&http, secret_token, "acme", "web", 12, &endpoints)
+                        .await
+                        .unwrap();
+                assert!(diff.len() > 5_000);
+            }),
+        ));
 
         let pr_rest_logs: Vec<_> = logs
             .iter()

@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -726,9 +727,54 @@ impl LogSink for RecordingLogSink {
 }
 
 static GLOBAL_LOG_SINK: OnceLock<Arc<dyn LogSink>> = OnceLock::new();
+static DEBUG_LOGS_ENABLED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static SCOPED_LOG_SINK: RefCell<Option<Arc<dyn LogSink>>> = const { RefCell::new(None) };
+    static SCOPED_DEBUG_LOGS_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Returns whether `LogLevel::Debug` entries are currently enabled for emission.
+pub fn is_debug_logs_enabled() -> bool {
+    SCOPED_DEBUG_LOGS_OVERRIDE
+        .with(|cell| cell.get())
+        .unwrap_or_else(|| DEBUG_LOGS_ENABLED.load(Ordering::Relaxed))
+}
+
+/// Enables or disables `LogLevel::Debug` log emission at runtime.
+pub fn set_debug_logs_enabled(enabled: bool) {
+    DEBUG_LOGS_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+/// Runs `f` with a thread-local debug log toggle override (for deterministic unit tests).
+pub fn with_scoped_debug_logs<R>(enabled: bool, f: impl FnOnce() -> R) -> R {
+    let prev = SCOPED_DEBUG_LOGS_OVERRIDE.with(|cell| cell.replace(Some(enabled)));
+    struct Reset(Option<bool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            SCOPED_DEBUG_LOGS_OVERRIDE.with(|cell| cell.set(prev));
+        }
+    }
+    let _reset = Reset(prev);
+    f()
+}
+
+/// Runs an async future on the current thread with a thread-local debug log toggle override.
+pub async fn with_scoped_debug_logs_async<F, R>(enabled: bool, fut: F) -> R
+where
+    F: std::future::Future<Output = R>,
+{
+    let prev = SCOPED_DEBUG_LOGS_OVERRIDE.with(|cell| cell.replace(Some(enabled)));
+    struct Reset(Option<bool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            SCOPED_DEBUG_LOGS_OVERRIDE.with(|cell| cell.set(prev));
+        }
+    }
+    let _reset = Reset(prev);
+    fut.await
 }
 
 /// Initializes the global combined JSONL file sink under `<data_dir>/logs/klingkrunk.jsonl`.
@@ -778,6 +824,10 @@ where
 
 /// Emits a canonical log entry to any active scoped test sink and the global file sink.
 pub fn emit_entry(entry: LogEntry) {
+    if entry.level == LogLevel::Debug && !is_debug_logs_enabled() {
+        return;
+    }
+
     let mut recorded_scoped = false;
     SCOPED_LOG_SINK.with(|cell| {
         if let Some(sink) = cell.borrow().as_ref() {
@@ -801,6 +851,9 @@ pub fn emit_entry(entry: LogEntry) {
 }
 
 pub fn log_backend(level: LogLevel, target: &str, message: &str, context: Value) {
+    if level == LogLevel::Debug && !is_debug_logs_enabled() {
+        return;
+    }
     emit_entry(LogEntry::new(
         level,
         LogSource::Backend,
@@ -1040,5 +1093,60 @@ mod tests {
             "https://api.github.com/repos/a/b?access_token=[REDACTED]&token=[REDACTED] Bearer [REDACTED]"
         );
         assert_eq!(redact_string(&once), once);
+    }
+
+    #[test]
+    fn debug_logs_default_to_false_and_emit_entry_filters_debug_when_disabled() {
+        assert!(!is_debug_logs_enabled());
+
+        let (_, disabled_entries) = with_scoped_debug_logs(false, || {
+            capture_logs(|| {
+                emit_entry(LogEntry::new(
+                    LogLevel::Debug,
+                    LogSource::Backend,
+                    "logging.test",
+                    "Should be dropped",
+                    json!({ "k": "v" }),
+                ));
+                debug("logging.test", "Also dropped", json!({}));
+                info("logging.test", "Info kept", json!({ "ok": true }));
+                warn("logging.test", "Warn kept", json!({}));
+                error("logging.test", "Error kept", json!({}));
+            })
+        });
+        assert_eq!(disabled_entries.len(), 3);
+        assert_eq!(
+            disabled_entries.iter().map(|e| e.level).collect::<Vec<_>>(),
+            vec![LogLevel::Info, LogLevel::Warn, LogLevel::Error]
+        );
+
+        let (_, enabled_entries) = with_scoped_debug_logs(true, || {
+            capture_logs(|| {
+                emit_entry(LogEntry::new(
+                    LogLevel::Debug,
+                    LogSource::Backend,
+                    "logging.test",
+                    "Debug kept",
+                    json!({ "k": "v" }),
+                ));
+                info("logging.test", "Info kept", json!({}));
+            })
+        });
+        assert_eq!(enabled_entries.len(), 2);
+        assert_eq!(enabled_entries[0].level, LogLevel::Debug);
+        assert_eq!(enabled_entries[1].level, LogLevel::Info);
+
+        // Verify global atomic setter toggles and restores false.
+        struct RestoreFalse;
+        impl Drop for RestoreFalse {
+            fn drop(&mut self) {
+                set_debug_logs_enabled(false);
+            }
+        }
+        let _restore = RestoreFalse;
+        set_debug_logs_enabled(true);
+        assert!(is_debug_logs_enabled());
+        set_debug_logs_enabled(false);
+        assert!(!is_debug_logs_enabled());
     }
 }

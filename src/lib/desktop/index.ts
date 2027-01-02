@@ -22,6 +22,7 @@ export {
   getPreventDisplaySleepEnabled,
   setPreventDisplaySleepEnabled,
 } from "./os.js";
+export { getDebugLogsEnabled, setDebugLogsEnabled } from "./logs.js";
 export { isMacPlatform } from "../shared/utils/platform.js";
 export {
   SHORTCUT_ID,
